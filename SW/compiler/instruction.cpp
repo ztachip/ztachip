@@ -293,15 +293,6 @@ bool cInstruction::isMuParmValid(int oc,cConfig::eMuOpcodeDefDataType dataType,c
 {
    if(!x->isKindOf(cTerm_MU::getCLID()))
       return false;
-#if 0
-   if(oc != cConfig::OPCODE_CONV && oc != cConfig::OPCODE_ASSIGN_RAW)
-   {
-      if(x->isKindOf(cTerm_MU_Integer::getCLID()))
-      {
-         return false;
-      }
-   }
-#endif
    if(dataType==cConfig::eMuOpcodeDefDataTypeFloat)
    {
       if(x->isKindOf(cTerm_MU_Null::getCLID()))
@@ -588,9 +579,6 @@ bool cInstruction::simplifyMU(Instruction_alu *_mu)
       case cConfig::OPCODE_ASSIGN:
          assert(0);
          break;
-      case cConfig::OPCODE_CONV:
-         assert(0);
-         break;
       case cConfig::OPCODE_CMP_LT:
          // x1 < x2
          result=(_mu->x1->getConstant() < _mu->x2->getConstant())?1:0;
@@ -663,7 +651,8 @@ bool cInstruction::simplifyMU(Instruction_alu *_mu)
       case cConfig::OPCODE_B1:
          assert(0);
          break;
-      case cConfig::OPCODE_CONV_BFLOAT:
+      case cConfig::OPCODE_ACC_LO:
+      case cConfig::OPCODE_ACC_HI:
          assert(0);
       default:
          assert(0);
@@ -2200,6 +2189,7 @@ bool cInstruction::compressInstruction(cInstruction *begin_of_func,cInstruction 
 bool cInstruction::compressSubFieldAssignment(cInstruction *begin)
 {
    cInstruction *instruction,*instruction2,*end,*next;
+   eTermMU_subfield sf=eTermMU_subfield_full;
 
    end=GetFunctionEnd(begin);
    if(begin==end)
@@ -2225,27 +2215,32 @@ bool cInstruction::compressSubFieldAssignment(cInstruction *begin)
                {
                   instruction2->m_alu1.x1 = instruction->m_alu1.x1;
                   instruction->m_alu1.x1 = 0;
-                  switch(instruction->m_alu1.oc) 
-                  {
+                  switch(instruction->m_alu1.oc) {
                      case cConfig::OPCODE_N0:
-                        CAST(cTerm_MU_Storage,instruction2->m_alu1.x1)->m_sf = eTermMU_subfield_n0;
+                        sf = eTermMU_subfield_n0;
                         break;
                      case cConfig::OPCODE_N1:
-                        CAST(cTerm_MU_Storage,instruction2->m_alu1.x1)->m_sf = eTermMU_subfield_n1;
+                        sf = eTermMU_subfield_n1;
                         break;
                      case cConfig::OPCODE_N2:
-                        CAST(cTerm_MU_Storage,instruction2->m_alu1.x1)->m_sf = eTermMU_subfield_n2;
+                        sf = eTermMU_subfield_n2;
                         break;
                      case cConfig::OPCODE_N3:
-                        CAST(cTerm_MU_Storage,instruction2->m_alu1.x1)->m_sf = eTermMU_subfield_n3;
+                        sf = eTermMU_subfield_n3;
                         break;
                      case cConfig::OPCODE_B0:
-                        CAST(cTerm_MU_Storage,instruction2->m_alu1.x1)->m_sf = eTermMU_subfield_b0;
+                        sf = eTermMU_subfield_b0;
                         break;
                      case cConfig::OPCODE_B1:
-                        CAST(cTerm_MU_Storage,instruction2->m_alu1.x1)->m_sf = eTermMU_subfield_b1;
+                        sf = eTermMU_subfield_b1;
                         break;
+                     default:
+                        assert(0);
                   }
+                  if(instruction2->m_alu1.x1->isKindOf(cTerm_MU_Storage::getCLID()))
+                     CAST(cTerm_MU_Storage,instruction2->m_alu1.x1)->m_sf = sf;
+                  else
+                     CAST(cTerm_MU_StorageWithIndex,instruction2->m_alu1.x1)->m_sf = sf;
                   break;
                }
                if(instruction2->m_alu1.x2 && 
@@ -2254,27 +2249,32 @@ bool cInstruction::compressSubFieldAssignment(cInstruction *begin)
                {
                   instruction2->m_alu1.x2 = instruction->m_alu1.x1;
                   instruction->m_alu1.x1 = 0;
-                  switch(instruction->m_alu1.oc) 
-                  {
+                  switch(instruction->m_alu1.oc) {
                      case cConfig::OPCODE_N0:
-                        CAST(cTerm_MU_Storage,instruction2->m_alu1.x2)->m_sf = eTermMU_subfield_n0;
+                        sf = eTermMU_subfield_n0;
                         break;
                      case cConfig::OPCODE_N1:
-                        CAST(cTerm_MU_Storage,instruction2->m_alu1.x2)->m_sf = eTermMU_subfield_n1;
+                        sf = eTermMU_subfield_n1;
                         break;
                      case cConfig::OPCODE_N2:
-                        CAST(cTerm_MU_Storage,instruction2->m_alu1.x2)->m_sf = eTermMU_subfield_n2;
+                        sf = eTermMU_subfield_n2;
                         break;
                      case cConfig::OPCODE_N3:
-                        CAST(cTerm_MU_Storage,instruction2->m_alu1.x2)->m_sf = eTermMU_subfield_n3;
+                        sf = eTermMU_subfield_n3;
                         break;
                      case cConfig::OPCODE_B0:
-                        CAST(cTerm_MU_Storage,instruction2->m_alu1.x2)->m_sf = eTermMU_subfield_b0;
+                        sf = eTermMU_subfield_b0;
                         break;
                      case cConfig::OPCODE_B1:
-                        CAST(cTerm_MU_Storage,instruction2->m_alu1.x2)->m_sf = eTermMU_subfield_b1;
+                        sf = eTermMU_subfield_b1;
                         break;
+                     default:
+                        assert(0);
                   }
+                  if(instruction2->m_alu1.x2->isKindOf(cTerm_MU_Storage::getCLID()))
+                     CAST(cTerm_MU_Storage,instruction2->m_alu1.x2)->m_sf = sf;
+                  else
+                     CAST(cTerm_MU_StorageWithIndex,instruction2->m_alu1.x2)->m_sf = sf;
                   break;
                }
             }
@@ -2288,6 +2288,7 @@ bool cInstruction::compressSubFieldAssignment(cInstruction *begin)
    }
    return true;
 }
+
 
 // Compress instruction
 // Try to combine instructions if this donot change the behaviour of the program
@@ -2600,11 +2601,20 @@ bool cInstruction::fm_post(cInstruction *begin)
          instruction->m_alu1.x2= new cTerm_MU_Null();
          instruction->m_alu1.xacc=xacc;
       }
-      else if (instruction->m_alu1.oc == cConfig::OPCODE_CONV_BFLOAT)
+      else if (instruction->m_alu1.oc == cConfig::OPCODE_ACC_LO)
       {
          if(!x->isKindOf(cTerm_MU_Null::getCLID()))
             error(instruction->getBeginFunc()->m_lineNo,"Invalid operations involved double");
-         instruction->m_alu1.oc=cConfig::OPCODE_CONV;
+         instruction->m_alu1.oc=cConfig::OPCODE_ACC_LO;
+         instruction->m_alu1.x1=new cTerm_MU_Null();
+         instruction->m_alu1.x2= new cTerm_MU_Null();
+         instruction->m_alu1.xacc=xacc;
+      }
+      else if (instruction->m_alu1.oc == cConfig::OPCODE_ACC_HI)
+      {
+         if(!x->isKindOf(cTerm_MU_Null::getCLID()))
+            error(instruction->getBeginFunc()->m_lineNo,"Invalid operations involved double");
+         instruction->m_alu1.oc=cConfig::OPCODE_ACC_HI;
          instruction->m_alu1.x1=new cTerm_MU_Null();
          instruction->m_alu1.x2= new cTerm_MU_Null();
          instruction->m_alu1.xacc=xacc;

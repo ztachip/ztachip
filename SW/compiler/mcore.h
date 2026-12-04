@@ -61,6 +61,7 @@
 #define TOKEN_EXPORT          "EXPORT"
 #define TOKEN_VAR             "VAR"
 #define TOKEN_DTYPE           "DTYPE"
+#define TOKEN_PACK32          "PACK32"
 #define TOKEN_REMAP           "REMAP"
 #define TOKEN_FPU             "FPU"
 #define TOKEN_FPU_VECTOR      ".V"
@@ -198,6 +199,7 @@ public:
    bool m_isSource;
    int m_spuCount;
    bool m_scatter; 
+   bool m_pack32;
    std::vector<cMcoreSpecifier> m_remap;
 };
 

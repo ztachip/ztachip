@@ -34,7 +34,7 @@ cConfig::sMuOpcodeDef cConfig::mu_opcode_def[MAX_NUM_OPCODE]=
 {2,0,   "ASN_RAW",     cConfig::eMuOpcodeDefAlu1,        cConfig::eMuOpcodeDefDataTypeInt,true,     cConfig::eMuOpcodeDefDataTypeFloat,true,     cConfig::eMuOpcodeDefDataTypeNull,true,       -1,0,0,-1}, //OPCODE_ASSIGN_RAW
 {3,0,   "ADD",         cConfig::eMuOpcodeDefAlu1,        cConfig::eMuOpcodeDefDataTypeFloat,true,   cConfig::eMuOpcodeDefDataTypeFloat,true,   cConfig::eMuOpcodeDefDataTypeFloat,true,      -1,0,0,-1}, //OPCODE_ADD 
 {4,0,   "SUB",         cConfig::eMuOpcodeDefAlu1,        cConfig::eMuOpcodeDefDataTypeFloat,true,   cConfig::eMuOpcodeDefDataTypeFloat,true,   cConfig::eMuOpcodeDefDataTypeFloat,true,      -1,0,0,-1}, //OPCODE_SUB 
-{5,0,   "CONV",        cConfig::eMuOpcodeDefAlu1,        cConfig::eMuOpcodeDefDataTypeFloat,true,     cConfig::eMuOpcodeDefDataTypeFloat,true,     cConfig::eMuOpcodeDefDataTypeNull,false,       -1,0,0,-1}, //OPCODE_CONV
+{5,0,   "ACC_HI",      cConfig::eMuOpcodeDefAlu1,        cConfig::eMuOpcodeDefDataTypeFloat,false,  cConfig::eMuOpcodeDefDataTypeFloat,false,   cConfig::eMuOpcodeDefDataTypeNull,false,  -1,0,0,-1}, //OPCODE_ACC_HI
 {6,0,   "LT",          cConfig::eMuOpcodeDefAlu1,        cConfig::eMuOpcodeDefDataTypeInt,false,    cConfig::eMuOpcodeDefDataTypeFloat,true,   cConfig::eMuOpcodeDefDataTypeFloat,true,      -1,0,0,-1}, //OPCODE_CMP_LT
 {7,0,   "LE",          cConfig::eMuOpcodeDefAlu1,        cConfig::eMuOpcodeDefDataTypeInt,false,    cConfig::eMuOpcodeDefDataTypeFloat,true,   cConfig::eMuOpcodeDefDataTypeFloat,true,      -1,0,0,-1}, //OPCODE_CMP_LE
 {8,0,   "GT",          cConfig::eMuOpcodeDefAlu1,        cConfig::eMuOpcodeDefDataTypeInt,false,    cConfig::eMuOpcodeDefDataTypeFloat,true,   cConfig::eMuOpcodeDefDataTypeFloat,true,      -1,0,0,-1}, //OPCODE_CMP_GT
@@ -46,7 +46,7 @@ cConfig::sMuOpcodeDef cConfig::mu_opcode_def[MAX_NUM_OPCODE]=
 {14,0,  "B1",          cConfig::eMuOpcodeDefAlu1,        cConfig::eMuOpcodeDefDataTypeFloat,true,     cConfig::eMuOpcodeDefDataTypeFloat,true,   cConfig::eMuOpcodeDefDataTypeNull,true,       -1,0,0,-1}, //OPCODE_N3
 {15,0,  "N0",          cConfig::eMuOpcodeDefAlu1,        cConfig::eMuOpcodeDefDataTypeFloat,true,     cConfig::eMuOpcodeDefDataTypeFloat,true,   cConfig::eMuOpcodeDefDataTypeNull,true,       -1,0,0,-1}, //OPCODE_N3
 {16,0,  "N1",          cConfig::eMuOpcodeDefAlu1,        cConfig::eMuOpcodeDefDataTypeFloat,true,     cConfig::eMuOpcodeDefDataTypeFloat,true,   cConfig::eMuOpcodeDefDataTypeNull,true,       -1,0,0,-1}, //OPCODE_N3
-{17,0,  "CONV_BFLOAT", cConfig::eMuOpcodeDefAlu1,        cConfig::eMuOpcodeDefDataTypeFloat,false,     cConfig::eMuOpcodeDefDataTypeFloat,false,   cConfig::eMuOpcodeDefDataTypeNull,false,       -1,0,0,-1}, //OPCODE_CONV_BFLOAT
+{17,0,  "ACC_LO",      cConfig::eMuOpcodeDefAlu1,        cConfig::eMuOpcodeDefDataTypeFloat,false,     cConfig::eMuOpcodeDefDataTypeFloat,false,   cConfig::eMuOpcodeDefDataTypeNull,false,       -1,0,0,-1}, //OPCODE_ACC_LO
 {18,0,  "N2",          cConfig::eMuOpcodeDefAlu1,        cConfig::eMuOpcodeDefDataTypeFloat,true,     cConfig::eMuOpcodeDefDataTypeFloat,true,   cConfig::eMuOpcodeDefDataTypeNull,true,       -1,0,0,-1}, //OPCODE_N3
 #if 1
 {19,0,   "SHL",        cConfig::eMuOpcodeDefAlu1,        cConfig::eMuOpcodeDefDataTypeFloat,true,   cConfig::eMuOpcodeDefDataTypeFloat,true,   cConfig::eMuOpcodeDefDataTypeFloat,true,   -1,0,0,-1}, // Shift left
@@ -128,7 +128,6 @@ bool cConfig::IsMuCommutative(int opcode)
    case cConfig::OPCODE_SUB: return false;
    case cConfig::OPCODE_MUL: return true;
    case cConfig::OPCODE_ASSIGN: return false;
-   case cConfig::OPCODE_CONV: return false;
    case cConfig::OPCODE_CMP_LT: return false;
    case cConfig::OPCODE_CMP_LE: return false;
    case cConfig::OPCODE_CMP_GT: return false;
@@ -150,7 +149,8 @@ bool cConfig::IsMuCommutative(int opcode)
    case cConfig::OPCODE_N3: return false;
    case cConfig::OPCODE_B0: return false;
    case cConfig::OPCODE_B1: return false;
-   case cConfig::OPCODE_CONV_BFLOAT: return false;
+   case cConfig::OPCODE_ACC_LO: return false;
+   case cConfig::OPCODE_ACC_HI: return false;
    case cConfig::OPCODE_SHL: return false;
    case cConfig::OPCODE_SHR: return false;
    case cConfig::OPCODE_SHLA: return false;

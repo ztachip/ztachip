@@ -239,6 +239,7 @@ cMcoreTerm::cMcoreTerm()
    m_dataModel = 0;
    m_repeat = false;
    m_scatter = false;
+   m_pack32 = false;
    m_latest = false;
    m_stream = false;
    m_datatype = "";
@@ -846,6 +847,22 @@ int cMcoreTerm::Validate()
       m_index[i].validate((char *)range_min[i].c_str(), (char *)range_max[i].c_str());
    }
    // Check parameter list. This is only applied to PCORE memory reference
+   if (m_pack32)
+   {
+      if (m_id != eMcoreTermTypePCORE || m_datatype != "INT16" ||
+          m_identifier->isKindOf(cIdentifierShared::getCLID()) ||
+          m_identifier->getVectorWidth() != VECTOR_DEPTH)
+         error(cMcore::M_currLine, "PACK32 requires a private INT16 PCORE vector");
+      if ((m_identifier->getByteOffset() % (2*VECTOR_WIDTH)) != 0)
+         error(cMcore::M_currLine, "PACK32 source must start on a two-vector boundary");
+      int n = (int)m_parm.size();
+      if (n < 2 || n != GetNumDim(m_identifier))
+         error(cMcore::M_currLine, "PACK32 requires trailing [2][VECTOR_WIDTH] dimensions selected with [:][:]");
+      for (int j = n-2; j < n; j++)
+         if (m_parm[j].m_item.size() != 2 ||
+             m_parm[j].m_item[0] != "" || m_parm[j].m_item[1] != "")
+            error(cMcore::M_currLine, "PACK32 requires complete trailing vectors selected with [:][:]");
+   }
    if (m_parm.size() > 0)
    {
       // Validate parameter field
@@ -1509,6 +1526,15 @@ int cMcoreTerm::Gen(FILE *out, int _parm, cMcoreRange *_parmRange)
    maskStr[0] = 0;
    maskMode = MCAST_FILTER_MASK;
 
+   if (m_pack32)
+   {
+      // Reshape dimensions may be C macros. Check them when the generated C
+      // is compiled; an enum also rejects nonconstant dimensions in C builds.
+      int n = (int)m_parm.size();
+      fprintf(out, "enum { zta_pack32_shape = 1 / (((%s)==2 && (%s)==%d)?1:0) };",
+         GetDim(m_identifier,n-2).c_str(), GetDim(m_identifier,n-1).c_str(), VECTOR_WIDTH);
+   }
+
    switch (m_id) {
    case cMcoreTerm::eMcoreTermTypeVar:
       GenVariableTensor(out, _parm, _parmRange);
@@ -1557,11 +1583,11 @@ int cMcoreTerm::Gen(FILE *out, int _parm, cMcoreRange *_parmRange)
    }
    if (!maskStr[0]) {
       mode |= (((1 << MCAST_WIDTH) - 1) << DP_MODE_MCAST);
-      sprintf(temp, "(%d|(%s<<%d))", mode, m_datatype.c_str(), DP_MODE_DOUBLEPRECISION);
+      sprintf(temp, "(%d|(%s<<%d))", mode, m_pack32 ? "DP_DATA_TYPE_PACK32" : m_datatype.c_str(), DP_MODE_DOUBLEPRECISION);
    }
    else {
       sprintf(temp, "((%d|(%s<<%d))|((((%s)&((1<<(MCAST_WIDTH-1))-1))+(%d<<(MCAST_WIDTH-1)))<<%d))",
-         mode, m_datatype.c_str(), DP_MODE_DOUBLEPRECISION, maskStr, maskMode, DP_MODE_MCAST);
+         mode, m_pack32 ? "DP_DATA_TYPE_PACK32" : m_datatype.c_str(), DP_MODE_DOUBLEPRECISION, maskStr, maskMode, DP_MODE_MCAST);
    }
    sprintf(&temp[strlen(temp)], "|((%d)<<%d)", m_dataModel, DP_MODE_DATA_MODEL);
    if (m_var >= 0)
@@ -2281,6 +2307,8 @@ char *cMcore::scan_define(FILE *out, char *line)
    line = skipWS(line);
    varLine = line;
    line = scan_term(line,M_vars[var].m_term);
+   if (M_vars[var].m_term->m_pack32)
+      error(cMcore::M_currLine, "PACK32 is only supported in a direct transfer, not a tensor alias");
    M_vars[var].m_term->m_var = var;
    M_vars[var].m_term->Validate();
    M_vars[var].m_line = varLine;
@@ -2601,7 +2629,14 @@ char *cMcore::scan_term(char *line, cMcoreTerm *term)
 
    for (;;)
    {
-      if (strcasecmp(token, TOKEN_REPEAT) == 0)
+      if (strcasecmp(token, TOKEN_PACK32) == 0)
+      {
+         if (term->m_pack32)
+            error(cMcore::M_currLine, "Multiple PACK32");
+         term->m_pack32 = true;
+         line = scan_name(line, token);
+      }
+      else if (strcasecmp(token, TOKEN_REPEAT) == 0)
       {
          if (term->m_repeat)
             error(cMcore::M_currLine, "Multiple REPEAT");
@@ -2803,6 +2838,48 @@ char *cMcore::scan_transfer(FILE *out, char *line)
 
    left.Validate();
    right.Validate();
+
+   if (left.m_pack32)
+      error(cMcore::M_currLine, "PACK32 is a source-only modifier");
+   if (right.m_pack32)
+   {
+      if (left.m_id != cMcoreTerm::eMcoreTermTypeSRAM || left.m_name != TOKEN_SRAM ||
+          left.m_datatype != "INT16")
+         error(cMcore::M_currLine, "PACK32 destination must be DTYPE(INT16)SCRATCH");
+      cMcoreTerm *terms[] = { &left, &right };
+      for (int i = 0; i < 2; i++)
+      {
+         cMcoreTerm *t = terms[i];
+         if (t->m_repeat || t->m_scatter || t->m_concurrent.size() ||
+             t->m_remap.size() || t->m_pad.size() || t->m_forRange.size() ||
+             t->m_forkCount.length())
+            error(cMcore::M_currLine, "PACK32 does not support REPEAT, SCATTER, CONCURRENT, REMAP, PAD, FOR or forks");
+      }
+      // Contiguous destination words are [low,high] pairs. Outer rows may
+      // still have gaps (e.g. the last output tile in the linear kernels).
+      int n = (int)left.m_index.size();
+      if (n < 2 || left.m_index[n-1].m_type != cMcoreRange::eMcoreRangeTypeRange ||
+          left.m_index[n-1].m_item[0] != "0" || left.m_index[n-1].m_item[1] != "1" ||
+          left.m_index[n-1].m_item[2] != "(("+left.m_specifier.back().m_v+")-1)" ||
+          left.m_index[n-2].m_item[1] != "1")
+         error(cMcore::M_currLine, "PACK32 requires a contiguous SCRATCH [...][output][:] destination");
+      fprintf(out, "{enum { zta_pack32_destination = 1 / (((%s)==2)?1:0) };}",
+         left.m_specifier.back().m_v.c_str());
+
+      // The DP vector detector examines the innermost loop only. Flatten
+      // [output][low/high] into one contiguous halfword burst; keeping a
+      // two-word inner loop would limit this transfer to 32 bits.
+      cMcoreRange &row = left.m_index[n-2];
+      row.m_item[0] = "("+row.m_item[0]+")*2";
+      row.m_item[2] = "("+row.m_item[2]+")*2+1";
+      row.m_type = cMcoreRange::eMcoreRangeTypeRange;
+      left.m_specifier[n-2+SPECIFIER_SRAM_DIM].m_v =
+         "("+left.m_specifier[n-2+SPECIFIER_SRAM_DIM].m_v+")*2";
+      left.m_specifier.pop_back();
+      left.m_index.pop_back();
+      left.m_dim.pop_back();
+      left.m_dim.back() = "1";
+   }
 
    // Left and right hand side must have same daat types
 
