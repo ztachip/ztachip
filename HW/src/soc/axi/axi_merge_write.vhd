@@ -767,7 +767,7 @@ process(pend_data_empty,pend_data_read,
         slave_wstrbs_S0,slave_wstrbs_S1,slave_wstrbs_S2,
         slavew_wvalid,slavew_wlast,slavew_wdata,
         slavew_wstrb,
-        master_wready,master_awready,curr)
+        master_wready,master_awready,curr,align_r)
 variable align_v:unsigned(1 downto 0);
 variable align2_v:unsigned(0 downto 0);
 begin

@@ -63,10 +63,13 @@ ENTITY falu_core IS
         SIGNAL A_floor              : IN STD_LOGIC;
         SIGNAL A_abs                : IN STD_LOGIC;
         SIGNAL B_in                 : IN fp32_t;
+        SIGNAL B_int                : IN STD_LOGIC;
         SIGNAL C_in                 : IN fp32_t;
         SIGNAL C2_in                : IN fp32_t;
         SIGNAL X_in                 : IN fp32_t;
+        SIGNAL X_int                : IN STD_LOGIC;
         SIGNAL Y_in                 : IN fp32_t;
+        SIGNAL Y_int                : IN STD_LOGIC;
 
         SIGNAL output_ena_out       : OUT STD_LOGIC;
         SIGNAL output_opcode_out    : OUT fpu_opcode_t;
@@ -163,7 +166,40 @@ SIGNAL C2_r:fp32_t;
 SIGNAL X_r:fp32_t;
 SIGNAL Y_r:fp32_t;
 
+SIGNAL step_rr:unsigned(sram_depth_c-1 DOWNTO 0);
+SIGNAL opcode_rr:fpu_opcode_t;
+SIGNAL input_ena_rr:STD_LOGIC;
+SIGNAL input_eof_rr:STD_LOGIC;
+SIGNAL input_bof_rr:STD_LOGIC;
+SIGNAL input_job_rr:fpu_job_t;
+SIGNAL input_last_rr:STD_LOGIC;
+SIGNAL input_last_be_rr:STD_LOGIC_VECTOR(fpu_data_width_c/8-1 DOWNTO 0);
+SIGNAL input_fast_rr:STD_LOGIC;
+SIGNAL input_vector_rr:fpu_vector_t;
+SIGNAL A_addr_rr:unsigned(sram_depth_c-1 DOWNTO 0);
+SIGNAL A_precision_rr:unsigned(2 downto 0);
+SIGNAL A_int_rr:STD_LOGIC;
+SIGNAL A_floor_rr:STD_LOGIC;
+SIGNAL A_abs_rr:STD_LOGIC;
+SIGNAL B_rr:fp32_t;
+SIGNAL C_rr:fp32_t;
+SIGNAL C2_rr:fp32_t;
+SIGNAL X_rr:fp32_t;
+SIGNAL Y_rr:fp32_t;
+SIGNAL B:fp32_t;
+SIGNAL X:fp32_t;
+SIGNAL Y:fp32_t;
+
 BEGIN
+
+int2fp_X_i:int2fp
+    port map (
+        clock_in=>clock_in,
+        reset_in=>reset_in,
+        ena_in=>X_int,
+        input_in=>X_in,
+        output_out=>X
+    );
 
 process(clock_in,reset_in)
 begin
@@ -188,6 +224,27 @@ begin
         C2_r <= (others=>'0');
         X_r <= (others=>'0');
         Y_r <= (others=>'0');
+
+        step_rr <= (others=>'0');
+        opcode_rr <= (others=>'0');
+        input_ena_rr <= '0';
+        input_eof_rr <= '0';
+        input_bof_rr <= '0';
+        input_job_rr <= (others=>'0');
+        input_last_rr <= '0';
+        input_last_be_rr <= (others=>'0');
+        input_fast_rr <= '0';
+        input_vector_rr <= (others=>'0');
+        A_addr_rr <= (others=>'0');
+        A_precision_rr <= (others=>'0');
+        A_floor_rr <= '0';
+        A_abs_rr <= '0';
+        A_int_rr <= '0';
+        B_rr <= (others=>'0');
+        C_rr <= (others=>'0');
+        C2_rr <= (others=>'0');
+        X_rr <= (others=>'0');
+        Y_rr <= (others=>'0');
     else
         if clock_in'event and clock_in='1' then
             step_r <= step_in;
@@ -210,20 +267,41 @@ begin
             C2_r <= C2_in;
             X_r <= X_in;
             Y_r <= Y_in;
+
+            step_rr <= step_r;
+            opcode_rr <= opcode_r;
+            input_ena_rr <= input_ena_r;
+            input_eof_rr <= input_eof_r;
+            input_bof_rr <= input_bof_r;
+            input_job_rr <= input_job_r;
+            input_last_rr <= input_last_r;
+            input_last_be_rr <= input_last_be_r;
+            input_fast_rr <= input_fast_r;
+            input_vector_rr <= input_vector_r;
+            A_addr_rr <= A_addr_r;
+            A_precision_rr <= A_precision_r;
+            A_floor_rr <= A_floor_r;
+            A_abs_rr <= A_abs_r;
+            A_int_rr <= A_int_r;
+            B_rr <= B_r;
+            C_rr <= C_r;
+            C2_rr <= C2_r;
+            X_rr <= X;
+            Y_rr <= Y_r;
         end if;
     end if;
 end process;
 
-process(input_ena_r,B_r,alu_output,
-        step_r,opcode_r,input_eof_r,input_bof_r,input_job_r,input_last_be_r,
-        input_last_r,input_fast_r,input_vector_r,A_addr_r,A_precision_r,
+process(input_ena_rr,B_rr,alu_output,
+        step_rr,opcode_rr,input_eof_rr,input_bof_rr,input_job_rr,input_last_be_rr,
+        input_last_rr,input_fast_rr,input_vector_rr,A_addr_rr,A_precision_rr,
         alu_output_step,alu_output_ena,
         alu_output_eof,alu_output_bof,alu_output_job,alu_output_opcode,alu_output_last,alu_output_last_be,
         alu_output_fast,alu_output_vector,
         alu_output_addr,alu_output_precision )
 begin
-if(input_ena_r='1' and 
-    (opcode_r=register2_fpu_exe_sum_c or opcode_r=register2_fpu_exe_max_c or opcode_r=register2_fpu_exe_group_max_c)) then
+if(input_ena_rr='1' and 
+    (opcode_rr=register2_fpu_exe_sum_c or opcode_rr=register2_fpu_exe_max_c or opcode_rr=register2_fpu_exe_group_max_c)) then
     alu_step <= (others=>'0');
     alu_opcode <= (others=>'0');
     alu_input_ena <= '0';
@@ -235,35 +313,35 @@ if(input_ena_r='1' and
     alu_input_fast <= '0';
     alu_input_vector <= (others=>'0');
 else
-    alu_step <= step_r;
-    alu_opcode <= opcode_r;
-    alu_input_ena <= input_ena_r;
-    alu_input_eof <= input_eof_r;
-    alu_input_bof <= input_bof_r;
-    alu_input_job <= input_job_r;
-    alu_input_last <= input_last_r;
-    alu_input_last_be <= input_last_be_r;
-    alu_input_fast <= input_fast_r;
-    alu_input_vector <= input_vector_r;
+    alu_step <= step_rr;
+    alu_opcode <= opcode_rr;
+    alu_input_ena <= input_ena_rr;
+    alu_input_eof <= input_eof_rr;
+    alu_input_bof <= input_bof_rr;
+    alu_input_job <= input_job_rr;
+    alu_input_last <= input_last_rr;
+    alu_input_last_be <= input_last_be_rr;
+    alu_input_fast <= input_fast_rr;
+    alu_input_vector <= input_vector_rr;
 end if;
 
-if(input_ena_r='1' and 
-    (opcode_r=register2_fpu_exe_sum_c or opcode_r=register2_fpu_exe_max_c or opcode_r=register2_fpu_exe_group_max_c)) then
-    alu2_step <= step_r;
-    alu2_opcode <= opcode_r;
-    alu2_ena <= input_ena_r;
-    alu2_eof <= input_eof_r;
-    alu2_bof <= input_bof_r;
-    alu2_job <= input_job_r;
-    alu2_abs <= A_abs_r;
-    alu2_last <= input_last_r;
-    alu2_last_be <= input_last_be_r;
-    alu2_fast <= input_fast_r;
-    alu2_vector <= input_vector_r;
-    alu2_addr <= A_addr_r;
-    alu2_precision <= A_precision_r;
-    alu2_C2 <= C_r;
-    alu2_B <= B_r;
+if(input_ena_rr='1' and 
+    (opcode_rr=register2_fpu_exe_sum_c or opcode_rr=register2_fpu_exe_max_c or opcode_rr=register2_fpu_exe_group_max_c)) then
+    alu2_step <= step_rr;
+    alu2_opcode <= opcode_rr;
+    alu2_ena <= input_ena_rr;
+    alu2_eof <= input_eof_rr;
+    alu2_bof <= input_bof_rr;
+    alu2_job <= input_job_rr;
+    alu2_abs <= A_abs_rr;
+    alu2_last <= input_last_rr;
+    alu2_last_be <= input_last_be_rr;
+    alu2_fast <= input_fast_rr;
+    alu2_vector <= input_vector_rr;
+    alu2_addr <= A_addr_rr;
+    alu2_precision <= A_precision_rr;
+    alu2_C2 <= C_rr;
+    alu2_B <= B_rr;
 elsif(alu_output_ena='1' and alu_output_opcode=register2_fpu_exe_fma_c) then
     alu2_step <= alu_output_step;
     alu2_opcode <= alu_output_opcode;
@@ -386,16 +464,16 @@ falu_i: falu
         input_last_be_in => alu_input_last_be,
         input_fast_in => alu_input_fast,
         input_vector_in => alu_input_vector,
-        A_addr => A_addr_r,
-        A_precision => A_precision_r,
-		A_int => A_int_r,
-        A_floor => A_floor_r,
-        A_abs => A_abs_r,
-        B_in => B_r,
-        C_in => C_r,
-        C2_in => C2_r,
-        X_in => X_r,
-        Y_in => Y_r,
+        A_addr => A_addr_rr,
+        A_precision => A_precision_rr,
+		A_int => A_int_rr,
+        A_floor => A_floor_rr,
+        A_abs => A_abs_rr,
+        B_in => B_rr,
+        C_in => C_rr,
+        C2_in => C2_rr,
+        X_in => X_rr,
+        Y_in => Y_rr,
         output_ena_out => alu_output_ena,
         output_step_out => alu_output_step,
         output_opcode_out => alu_output_opcode,

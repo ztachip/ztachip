@@ -44,6 +44,8 @@ end delay;
 architecture delay_behaviour of delay is
 type fifo_t is array(natural range <>) of std_logic;
 signal fifo_r:fifo_t(DEPTH-1 downto 0);
+attribute shreg_extract : string;
+attribute shreg_extract of fifo_r : signal is "no";
 begin
 out_out <= fifo_r(0);
 process(reset_in,clock_in)

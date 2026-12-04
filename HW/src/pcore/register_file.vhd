@@ -59,6 +59,9 @@ ENTITY register_file IS
         SIGNAL dp_rd_gen_valid_in      : IN STD_LOGIC;
         SIGNAL dp_rd_data_flow_in      : IN data_flow_t;
         SIGNAL dp_rd_data_type_in      : IN dp_data_type_t;
+        -- Registered predecoded PACK32 address: upper bits = low-pair BRAM
+        -- address, bit 1 = original-address half, bit 0 = PACK32 enable.
+        SIGNAL dp_rd_pair_stride_in    : IN STD_LOGIC_VECTOR(register_file_depth_c-1 DOWNTO 0);
         SIGNAL dp_rd_stream_in         : IN std_logic;
         SIGNAL dp_rd_stream_id_in      : stream_id_t;
         SIGNAL dp_rd_addr_in           : IN STD_LOGIC_VECTOR(bus_width_c-1 DOWNTO 0);
@@ -109,6 +112,14 @@ SIGNAL q1_ram:STD_LOGIC_VECTOR(ram_register_width_c*vector_width_c-1 DOWNTO 0);
 SIGNAL q1_ram_r:STD_LOGIC_VECTOR(ram_register_width_c*vector_width_c-1 DOWNTO 0);
 SIGNAL q2_ram:STD_LOGIC_VECTOR(ram_register_width_c*vector_width_c-1 DOWNTO 0);
 SIGNAL q2_ram_r:STD_LOGIC_VECTOR(ram_register_width_c*vector_width_c-1 DOWNTO 0);
+
+-- PACK32 shares both read ports of the inactive HART page.  All DP
+-- address alignment/stride computation is registered upstream in pcore.
+SIGNAL pack32:STD_LOGIC;
+SIGNAL pack32_r:STD_LOGIC;
+SIGNAL pack32_rr:STD_LOGIC;
+SIGNAL pack32_half_r:STD_LOGIC;
+SIGNAL pack32_half_rr:STD_LOGIC;
 
 constant all_zeros_c:std_logic_vector(core_vector_depth_c-1 downto 0):=(others=>'0');
 
@@ -177,13 +188,40 @@ wr_lane <= wr_lane_in when (wr_en_in='1') else (others=>'1');
 
 -- Set write data ans its byteena
 
-rd_x1_addr <= rd_x1_addr_in(register_file_depth_c-1 downto vector_depth_c);
+-- Only ALU/DP port arbitration remains on the BRAM address path.
+-- There is no PACK32 mode decode, pair alignment or stride arithmetic here.
+pack32 <= dp_rd_pair_stride_in(0) and dp_read_in and (not rd_en_in);
 
-rd_x2_addr <= rd_x2_addr_in(register_file_depth_c-1 downto vector_depth_c) when (rd_en_in='1') else dp_rd_addr(register_file_depth_c-1 downto vector_depth_c);
+rd_x1_addr <= dp_rd_pair_stride_in(register_file_depth_c-1 downto vector_depth_c)
+              when pack32='1'
+              else rd_x1_addr_in(register_file_depth_c-1 downto vector_depth_c);
+
+rd_x2_addr <= rd_x2_addr_in(register_file_depth_c-1 downto vector_depth_c)
+              when rd_en_in='1'
+              else dp_rd_addr(register_file_depth_c-1 downto vector_depth_c);
 
 dp_writedata <= dp_writedata_in;
 
-dp_readdata_out <= q2;
+-- Two requests to a [low vector][high vector] pair return, respectively,
+-- lanes 0..3 and lanes 4..7 as [low0,high0,low1,high1,...]. No extra read latency.
+process(pack32_rr,pack32_half_rr,q1,q2)
+variable lane_v:integer;
+begin
+   if pack32_rr='1' then
+      for I in 0 to vector_width_c/2-1 loop
+         lane_v := I;
+         if pack32_half_rr='1' then
+            lane_v := lane_v+vector_width_c/2;
+         end if;
+         dp_readdata_out((2*I+1)*register_width_c-1 downto 2*I*register_width_c) <=
+            q1((lane_v+1)*register_width_c-1 downto lane_v*register_width_c);
+         dp_readdata_out((2*I+2)*register_width_c-1 downto (2*I+1)*register_width_c) <=
+            q2((lane_v+1)*register_width_c-1 downto lane_v*register_width_c);
+      end loop;
+   else
+      dp_readdata_out <= q2;
+   end if;
+end process;
 
 --
 -- Set byte enable lanes for write access
@@ -235,12 +273,21 @@ begin
       rd_en_rr <= '0';
       q1_ram_r <= (others=>'0');
       q2_ram_r <= (others=>'0');
+      pack32_r <= '0';
+      pack32_rr <= '0';
+      pack32_half_r <= '0';
+      pack32_half_rr <= '0';
    else
       if clock_in'event and clock_in='1' then
          rd_en_r <= rd_en_in;
          rd_en_rr <= rd_en_r;
          q1_ram_r <= q1_ram;
          q2_ram_r <= q2_ram;
+         pack32_r <= pack32;
+         pack32_rr <= pack32_r;
+         -- Half-select is also predecoded before the PCORE address latch.
+         pack32_half_r <= dp_rd_pair_stride_in(1);
+         pack32_half_rr <= pack32_half_r;
       end if;
    end if;
 end process;

@@ -52,10 +52,13 @@ ENTITY falu_vector IS
         SIGNAL A_floor              : IN STD_LOGIC;
         SIGNAL A_abs                : IN STD_LOGIC;
         SIGNAL B_in                 : IN fp32s_t(fpu_gen_max_c-1 downto 0);
+        SIGNAL B_int                : IN STD_LOGIC_VECTOR(fpu_gen_max_c-1 downto 0);
         SIGNAL C_in                 : IN fp32_t;
         SIGNAL C2_in                : IN fp32_t;
         SIGNAL X_in                 : IN fp32s_t(fpu_gen_max_c-1 downto 0);
+        SIGNAL X_int                : IN STD_LOGIC_VECTOR(fpu_gen_max_c-1 downto 0);
         SIGNAL Y_in                 : IN fp32s_t(fpu_gen_max_c-1 downto 0);
+        SIGNAL Y_int                : IN STD_LOGIC_VECTOR(fpu_gen_max_c-1 downto 0);
 
         SIGNAL output_ena_out       : OUT STD_LOGIC;
         SIGNAL output_opcode_out    : OUT fpu_opcode_t;
@@ -151,10 +154,13 @@ falu_core_i : falu_core
         A_floor => A_floor,
         A_abs => A_abs,
         B_in => B_in(I),
+        B_int => B_int(I),
         C_in => C,
         C2_in => C2(I),
         X_in => X_in(I),
+        X_int => X_int(I),
         Y_in => Y_in(I),
+        Y_int => Y_int(I),
         output_ena_out => output_ena,
         output_opcode_out => output_opcode,
         output_addr_out => output_addr,

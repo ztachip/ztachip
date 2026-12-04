@@ -204,7 +204,7 @@ pready <= (s_axi_rvalid or s_axi_bvalid);
 
 pslverror <= '0';
 
-process(clock_in)
+process(reset_in,clock_in)
 begin
    if reset_in = '0' then
       awvalid_sent_r <= '0';

@@ -108,8 +108,6 @@ signal shift_direction_rrr:std_logic; -- 1 for right shift; 0 for left shift
 signal shift_direction_rrrr:std_logic; -- 1 for right shift; 0 for left shift
 signal add_x1:std_logic_vector(accumulator_width_c-1 downto 0);
 
-signal fp12_value:fp12_t;
-
 -------
 -- Perform capping if result is saturated
 ------
@@ -194,8 +192,10 @@ begin
       y_r <= y_shift_r;
    end if;
 
-   if(mu_opcode_rrrr=mu_opcode_conv_c) then
-      y3_r(fp12_value'length-1 downto 0) <= fp12_value;
+   if(mu_opcode_rrrr=mu_opcode_acc_lo_c) then
+      y3_r <= y_shift_r(register_width_c-1 downto 0);
+   elsif(mu_opcode_rrrr=mu_opcode_acc_hi_c) then
+      y3_r <= y_shift_r(2*register_width_c-1 downto register_width_c);
    else
       y3_r <= saturation(y_shift_r);
    end if;
@@ -248,26 +248,6 @@ shifter_i : barrel_shifter_a
       data_out=>y_shift
    );
 
------
--- Convert integer to FP12
------
-
-GEN1: IF(FPU_ENABLED = TRUE) GENERATE
-fp12_inst: fp12
-	generic map(
-		INT_WIDTH => FP12_INT_WIDTH -- This is enough for now to do LLM with 4-bit quantization
-		)
-	port map(
-      clock_in=>clock_in,
-      reset_in=>reset_in,
-      input_in=>xreg_r(FP12_INT_WIDTH-1 downto 0),
-      output_out=>fp12_value
-	);
-END GENERATE GEN1;
-
-GEN2: IF(FPU_ENABLED = FALSE) GENERATE
-fp12_value <= (others=>'0');
-END GENERATE GEN2;
 
 add_x1 <= y_mul;
 
@@ -275,19 +255,26 @@ process(clock_in,reset_in)
 begin
    if reset_in = '0' then
       mul_x2_r <= (others=>'0');
+      x2_r <= (others=>'0');
    else
    if clock_in'event and clock_in='1' then
       if mu_opcode_in=mu_opcode_mul_c then
          mul_x2_r <= x1;
+         x2_r <= x2;
       elsif mu_opcode_in(fm_oc_hi_c downto fm_oc_lo_c)=mu_opcode_fm_c(fm_oc_hi_c downto fm_oc_lo_c) then
          mul_x2_r <= x1;
+         x2_r <= x2;
       elsif mu_opcode_in=mu_opcode_assign_raw_c or
          mu_opcode_in=mu_opcode_assign_c or
          mu_opcode_in=mu_opcode_shla_c or
-         mu_opcode_in=mu_opcode_shra_c then
+         mu_opcode_in=mu_opcode_shra_c or
+         mu_opcode_in=mu_opcode_acc_lo_c or
+         mu_opcode_in=mu_opcode_acc_hi_c then
          mul_x2_r <= (others=>'0');
+         x2_r <= (others=>'0');
       else
          mul_x2_r <= std_logic_vector(to_unsigned(1,register_width_c));
+         x2_r <= x2;
       end if;
    end if;
    end if;
@@ -339,7 +326,7 @@ end process;
 -- these opcodes extract nibble or byte field from a 16-bitw word
 ---------------------
 
-process(mu_opcode_in,x1_in,x1_sf_in,x2_sf_in,x1_in,x2_in)
+process(mu_opcode_in,x1_sf_in,x2_sf_in,x1_in,x2_in)
 begin
    case x1_sf_in is
          when register_sf_nibble0 =>
@@ -403,9 +390,9 @@ begin
         mu_opcode_rrrr <= (others=>'0');
         mu_opcode_rrrrr <= (others=>'0');
         mu_opcode_rrrrrr <= (others=>'0');
- 
+
         x1_r <= (others=>'0');
-        x2_r <= (others=>'0');
+
         x_scalar_r <= (others=>'0');
 
         y_add_r <= (others=>'0');
@@ -422,7 +409,6 @@ begin
             mu_opcode_rrrrrr <= mu_opcode_rrrrr;
 
             x1_r <= x1;
-            x2_r <= x2;
             x_scalar_r <= x_scalar_in;
             xreg_r <= xreg_in;                     
             y_add_r <= y_add;
@@ -435,6 +421,8 @@ begin
             else
                case mu_opcode_r is
                   when mu_opcode_shla_c|mu_opcode_shra_c =>
+                     xreg_rr <= std_logic_vector(resize(signed(xreg_r),shift_width_c));
+                  when mu_opcode_acc_lo_c|mu_opcode_acc_hi_c =>
                      xreg_rr <= std_logic_vector(resize(signed(xreg_r),shift_width_c));
                   when mu_opcode_mul_c|mu_opcode_shl_c|mu_opcode_shr_c =>
                      xreg_rr <= (others=>'0');

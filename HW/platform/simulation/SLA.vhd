@@ -42,7 +42,7 @@ signal output:bit_vector((DATA_WIDTH-1) downto 0);
 begin
 
 input <= To_BitVector(data_in);
-output <= input sla to_integer(distance_in);
+output <= input sll to_integer(distance_in);
 data_out <= To_StdLogicVector(output);
 
 end rtl;

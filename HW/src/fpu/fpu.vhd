@@ -451,76 +451,6 @@ begin
 end pack_instruction;
 
 ----
--- Convert proprietary float format to float32
--- Proprietary format is optimized to transfer int32 value from pcore in 16-bit float format
---     1-bit sign
---     4-bit exponent
---     11-bit mantissa
-----
-
-subtype zfp2float_retval_t is std_logic_vector(31 downto 0);
-function zfp2float(
-        int_in:std_logic_vector(15 downto 0)) 
-        return zfp2float_retval_t is
-variable float_v:std_logic_vector(31 downto 0);
-variable exp_v:std_logic_vector(7 downto 0);
-variable mantissa_v:std_logic_vector(fp12_mantissa_width_c-1 downto 0);
-begin
-   exp_v(fp12_exp_width_c-1 downto 0) := int_in(14 downto 14-fp12_exp_width_c+1);
-   exp_v(7 downto fp12_exp_width_c) := (others=>'0');
-   mantissa_v := int_in(fp12_mantissa_width_c-1 downto 0);
-   if(exp_v=std_logic_vector(to_unsigned(0,exp_v'length))) then
-      if(mantissa_v=std_logic_vector(to_unsigned(0,fp12_mantissa_width_c))) then
-         float_v := (others=>'0');
-      else
-         float_v(31) := int_in(15);
-         float_v(30 downto 0) := (others=>'0');
-         if mantissa_v(10) = '1' then
-            float_v(22 downto 13) := mantissa_v(9 downto 0);
-            float_v(30 downto 23) := std_logic_vector(to_unsigned(137,8));
-         elsif mantissa_v(9) = '1' then
-            float_v(22 downto 14) := mantissa_v(8 downto 0);
-            float_v(30 downto 23) := std_logic_vector(to_unsigned(136,8));
-         elsif mantissa_v(8) = '1' then
-            float_v(22 downto 15) := mantissa_v(7 downto 0);
-            float_v(30 downto 23) := std_logic_vector(to_unsigned(135,8));
-         elsif mantissa_v(7) = '1' then
-            float_v(22 downto 16) := mantissa_v(6 downto 0);
-            float_v(30 downto 23) := std_logic_vector(to_unsigned(134,8));
-         elsif mantissa_v(6) = '1' then
-            float_v(22 downto 17) := mantissa_v(5 downto 0);
-            float_v(30 downto 23) := std_logic_vector(to_unsigned(133,8));
-         elsif mantissa_v(5) = '1' then
-            float_v(22 downto 18) := mantissa_v(4 downto 0);
-            float_v(30 downto 23) := std_logic_vector(to_unsigned(132,8));
-         elsif mantissa_v(4) = '1' then
-            float_v(22 downto 19) := mantissa_v(3 downto 0);
-            float_v(30 downto 23) := std_logic_vector(to_unsigned(131,8));
-         elsif mantissa_v(3) = '1' then
-            float_v(22 downto 20) := mantissa_v(2 downto 0);
-            float_v(30 downto 23) := std_logic_vector(to_unsigned(130,8));
-         elsif mantissa_v(2) = '1' then
-            float_v(22 downto 21) := mantissa_v(1 downto 0);
-            float_v(30 downto 23) := std_logic_vector(to_unsigned(129,8));
-         elsif mantissa_v(1) = '1' then
-            float_v(22 downto 22) := mantissa_v(0 downto 0);
-            float_v(30 downto 23) := std_logic_vector(to_unsigned(128,8));
-         elsif mantissa_v(0) = '1' then
-            float_v(30 downto 23) := std_logic_vector(to_unsigned(127,8));
-         else
-            float_v := (others=>'0');
-         end if;
-      end if;
-   else
-      float_v(31) := int_in(15); -- Sign bit
-      float_v(30 downto 23) := std_logic_vector(unsigned(exp_v)+to_unsigned(126+fp12_mantissa_width_c,8));
-      float_v(22 downto 22-fp12_mantissa_width_c+1) := mantissa_v;
-      float_v(22-fp12_mantissa_width_c downto 0) := (others=>'0');
-   end if;
-   return float_v;
-end function zfp2float;
-
-----
 -- Convert float16 to float32
 ----
 
@@ -554,6 +484,57 @@ begin
         mant32 := mant16 & "0000000000000";
     end if;
     result := sign & std_logic_vector(exp32) & mant32;
+    return result;
+end function;
+
+
+----
+-- Convert int32 to float32
+----
+
+subtype int2f_retval_t is std_logic_vector(31 downto 0);
+function Int32ToFloat32(input_in : std_logic_vector(31 downto 0)) return int2f_retval_t  is
+variable result   : std_logic_vector(31 downto 0);
+variable v        : unsigned(31 downto 0);
+variable distance : unsigned(4 downto 0);
+begin
+    -- Unsigned absolute magnitude, including ABS(INT32_MIN) = 2**31.
+    v := (unsigned(input_in) xor
+            unsigned'(31 downto 0 => input_in(31)))
+            + unsigned(input_in(31 downto 31));
+    distance := (others => '0');
+
+    -- Fixed shifts are wiring plus multiplexers. Each decision is one
+    -- bit of the distance; no adder is needed to accumulate the distance.
+    if v(31 downto 16) = 0 then
+        v := v(15 downto 0) & x"0000";
+        distance(4) := '1';
+    end if;
+    if v(31 downto 24) = 0 then
+        v := v(23 downto 0) & x"00";
+        distance(3) := '1';
+    end if;
+    if v(31 downto 28) = 0 then
+        v := v(27 downto 0) & "0000";
+        distance(2) := '1';
+    end if;
+    if v(31 downto 30) = 0 then
+        v := v(29 downto 0) & "00";
+        distance(1) := '1';
+    end if;
+    if v(31) = '0' then
+        v := v(30 downto 0) & '0';
+        distance(0) := '1';
+    end if;
+
+    -- After normalization, bit 31 is 1 for every nonzero input.
+    -- It also supplies the zero check, without a separate wide comparator.
+    result := (others => '0');
+    if v(31) = '1' then
+        result := input_in(31) &
+                std_logic_vector(to_unsigned(158, 8) - resize(distance, 8)) &
+                std_logic_vector(v(30 downto 8));
+    end if;
     return result;
 end function;
 
@@ -649,6 +630,10 @@ SIGNAL exe_x:fp32s_t(fpu_gen_max_c-1 DOWNTO 0);
 SIGNAL exe_y:fp32s_t(fpu_gen_max_c-1 DOWNTO 0);
 SIGNAL exe_b:fp32s_t(fpu_gen_max_c-1 DOWNTO 0);
 
+SIGNAL exe_x_int:std_logic_vector(fpu_gen_max_c-1 DOWNTO 0);
+SIGNAL exe_y_int:std_logic_vector(fpu_gen_max_c-1 DOWNTO 0);
+SIGNAL exe_b_int:std_logic_vector(fpu_gen_max_c-1 DOWNTO 0);
+
 SIGNAL running:STD_LOGIC;
 SIGNAL step:unsigned(sram_depth_c-1 DOWNTO 0);
 
@@ -657,6 +642,7 @@ SIGNAL busy_r:STD_LOGIC;
 SIGNAL busy_rr:STD_LOGIC;
 SIGNAL busy:STD_LOGIC;
 SIGNAL step_r:unsigned(sram_depth_c-1 DOWNTO 0);
+SIGNAL step_rr:unsigned(sram_depth_c-1 DOWNTO 0);
 SIGNAL repeat_r:fpu_repeat_t;
 
 SIGNAL ready:STD_LOGIC;
@@ -770,6 +756,31 @@ SIGNAL C2_addr_r:unsigned(sram_depth_c-1 DOWNTO 0);
 SIGNAL X_addr_r:unsigned(sram_depth_c-1 DOWNTO 0);
 
 SIGNAL Y_addr_r:unsigned(sram_depth_c-1 DOWNTO 0);
+
+---
+
+SIGNAL opcode_r:fpu_opcode_t;
+SIGNAL input_ena_r:STD_LOGIC;
+SIGNAL input_eof_r:STD_LOGIC;
+SIGNAL input_bof_r:STD_LOGIC;
+SIGNAL input_job_r:fpu_job_t;
+SIGNAL input_last_r:STD_LOGIC;
+SIGNAL input_last_be_r:STD_LOGIC_VECTOR(fpu_data_width_c/8-1 downto 0);
+SIGNAL input_fast_r:STD_LOGIC;
+SIGNAL input_vector_r:fpu_vector_t;
+SIGNAL A_address_r:unsigned(sram_depth_c-1 DOWNTO 0);
+SIGNAL A_precision_r:unsigned(2 downto 0);
+SIGNAL A_int_r:STD_LOGIC;
+SIGNAL A_floor_r:STD_LOGIC;
+SIGNAL A_abs_r:STD_LOGIC;
+SIGNAL B_r:fp32s_t(fpu_gen_max_c-1 downto 0);
+SIGNAL C_r:fp32_t;
+SIGNAL C2_r:fp32_t;
+SIGNAL X_r:fp32s_t(fpu_gen_max_c-1 downto 0);
+SIGNAL Y_r:fp32s_t(fpu_gen_max_c-1 downto 0);
+SIGNAL X_int_r:std_logic_vector(fpu_gen_max_c-1 downto 0);
+SIGNAL Y_int_r:std_logic_vector(fpu_gen_max_c-1 downto 0);
+SIGNAL B_int_r:std_logic_vector(fpu_gen_max_c-1 downto 0);
 
 BEGIN
 
@@ -912,26 +923,29 @@ falu_vector_i : falu_vector
     PORT MAP(
         clock_in => clock_in,
         reset_in => reset_in,
-        step_in => step_r,
-        opcode_in => fpu_instruction_r.opcode,
-        input_ena_in => exe,
-        input_eof_in => eof,
-        input_bof_in => bof,
-        input_job_in => job_r,
-        input_last_in => fpu_instruction_r.LAST,
-        input_last_be_in => fpu_instruction_r.LAST_BE,
+        step_in => step_rr,
+        opcode_in => opcode_r,
+        input_ena_in => input_ena_r,
+        input_eof_in => input_eof_r,
+        input_bof_in => input_bof_r,
+        input_job_in => input_job_r,
+        input_last_in => input_last_r,
+        input_last_be_in => input_last_be_r,
         input_fast_in => '0',
-        input_vector_in => fpu_instruction_r.VECTOR,
-        A_addr => fpu_instruction_r.A_addr,
-        A_precision => fpu_instruction_r.A_precision,
-        A_int => fpu_instruction_r.A_int,
-        A_floor => fpu_instruction_r.A_floor,
-        A_abs => fpu_instruction_r.A_abs,
-        B_in => exe_b,
-        C_in => fpu_instruction_r.C,
-        C2_in => fpu_instruction_r.C2,
-        X_in => exe_x,
-        Y_in => exe_y,
+        input_vector_in => input_vector_r,
+        A_addr => A_address_r,
+        A_precision => A_precision_r,
+        A_int => A_int_r,
+        A_floor => A_floor_r,
+        A_abs => A_abs_r,
+        B_in => B_r,
+        B_int => B_int_r,
+        C_in => C_r,
+        C2_in => C2_r,
+        X_in => X_r,
+        X_int => X_int_r,
+        Y_in => Y_r,
+        Y_int => Y_int_r,
         output_ena_out => fpu_write,
         output_opcode_out => open,
         output_addr_out => fpu_wr_addr,
@@ -1217,6 +1231,7 @@ variable step_v:unsigned(fpu_vector_depth_c-1 downto 0);
 variable x_v:std_logic_vector(15 downto 0);
 begin
 exe_x <= (others=>(others=>'0'));
+exe_x_int <= (others=>'0');
 if(fpu_instruction_r.X_enable='1') then
     if(fpu_instruction_r.X_by_value='0') then
         if(fpu_instruction_r.X_double='0') then
@@ -1232,9 +1247,7 @@ if(fpu_instruction_r.X_enable='1') then
                         exit;
                     end if;
                 END LOOP;
-                if(fpu_instruction_r.X_type=register2_fpu_set_W_ZFP16) then
-                    exe_x(I) <= zfp2float(x_v);
-                elsif(fpu_instruction_r.X_type=register2_fpu_set_W_FP16) then
+                if(fpu_instruction_r.X_type=register2_fpu_set_W_FP16) then
                     exe_x(I) <= fp2float(x_v);
                 else
                     exe_x(I) <= x_v & "0000000000000000";
@@ -1247,6 +1260,9 @@ if(fpu_instruction_r.X_enable='1') then
                 FOR J in 0 to fpu_vector_width_c/4-1 loop
                     if(to_integer(step_v(fpu_vector_depth_c-3 downto 0))=J) then
                         if((32*(J+1)+I*32) <= fpu_data_width_c) then
+                            if(fpu_instruction_r.X_type=register2_fpu_set_W_INT32) then
+                                exe_x_int(I) <= '1';
+                            end if;
                             exe_x(I) <= X((32*(J+1)+I*32)-1 downto (32*J+I*32));
                         else
                             exe_x(I) <= (others=>'0');
@@ -1273,6 +1289,7 @@ variable step_v:unsigned(fpu_vector_depth_c-1 downto 0);
 variable y_v:std_logic_vector(15 downto 0);
 begin
 exe_y <= (others=>(others=>'0'));
+exe_y_int <= (others=>'0');
 if(fpu_instruction_r.Y_enable='1') then
     if(fpu_instruction_r.Y_by_value='0') then
         if(fpu_instruction_r.Y_double='0') then
@@ -1288,9 +1305,7 @@ if(fpu_instruction_r.Y_enable='1') then
                         exit;
                     end if;
                 END LOOP;
-                if(fpu_instruction_r.Y_type=register2_fpu_set_W_ZFP16) then
-                    exe_y(I) <= zfp2float(y_v);
-                elsif(fpu_instruction_r.Y_type=register2_fpu_set_W_FP16) then
+                if(fpu_instruction_r.Y_type=register2_fpu_set_W_FP16) then
                     exe_y(I) <= fp2float(y_v);
                 else
                     exe_y(I) <= y_v & "0000000000000000";
@@ -1303,6 +1318,9 @@ if(fpu_instruction_r.Y_enable='1') then
                 FOR J in 0 to fpu_vector_width_c/4-1 loop
                     if(to_integer(step_v(fpu_vector_depth_c-3 downto 0))=J) then
                         if((32*(J+1)+I*32) <= fpu_data_width_c) then
+                            if(fpu_instruction_r.Y_type=register2_fpu_set_W_INT32) then
+                                exe_y_int(I) <= '1';
+                            end if;
                             exe_y(I) <= Y((32*(J+1)+I*32)-1 downto (32*J+I*32));
                         else
                             exe_y(I) <= (others=>'0');
@@ -1325,10 +1343,11 @@ end process;
 ----------------
 
 process(fpu_instruction_r,B,step_r)
-variable step_v:unsigned(2 downto 0);
+variable step_v:unsigned(fpu_vector_depth_c-2 downto 0);
 variable b_v:std_logic_vector(15 downto 0);
 begin
 exe_b <= (others=>(others=>'0'));
+exe_b_int <= (others=>'0');
 if(fpu_instruction_r.B_enable='1') then
     if(fpu_instruction_r.B_by_value='0') then
         if(fpu_instruction_r.B_precision=to_unsigned(2,fpu_instruction_r.B_precision'length)) then
@@ -1346,9 +1365,7 @@ if(fpu_instruction_r.B_enable='1') then
                             exit;
                         end if;
                     END LOOP;
-                    if(fpu_instruction_r.B_type=register2_fpu_set_W_ZFP16) then
-                        exe_b(I) <= zfp2float(b_v);
-                    elsif(fpu_instruction_r.B_type=register2_fpu_set_W_FP16) then
+                    if(fpu_instruction_r.B_type=register2_fpu_set_W_FP16) then
                         exe_b(I) <= fp2float(b_v);
                     else
                         exe_b(I) <= b_v & "0000000000000000";
@@ -1380,6 +1397,9 @@ if(fpu_instruction_r.B_enable='1') then
                 FOR J in 0 to fpu_vector_width_c/4-1 loop
                     if(to_integer(step_v(fpu_vector_depth_c-3 downto 0))=J) then
                         if((32*(J+1)+I*32) <= fpu_data_width_c) then
+                            if(fpu_instruction_r.B_type=register2_fpu_set_W_INT32) then
+                                exe_b_int(I) <= '1';
+                            end if;
                             exe_b(I) <= B((32*(J+1)+I*32)-1 downto (32*J+I*32));
                         else
                             exe_b(I) <= (others=>'0');
@@ -1760,6 +1780,59 @@ begin
     end if;
 end process;
 
+process(clock_in,reset_in)
+begin
+    if reset_in = '0' then
+        opcode_r <= (others=>'0');
+        input_ena_r <= '0';
+        input_eof_r <= '0';
+        input_bof_r <= '0';
+        input_job_r <= (others=>'0');
+        input_last_r <= '0';
+        input_last_be_r <= (others=>'0');
+        input_fast_r <= '0';
+        input_vector_r <= (others=>'0');
+        A_address_r <= (others=>'0');
+        A_precision_r <= (others=>'0');
+        A_int_r <= '0';
+        A_floor_r <= '0';
+        A_abs_r <= '0';
+        B_r <= (others=>(others=>'0'));
+        C_r <= (others=>'0');
+        C2_r <= (others=>'0');
+        X_r <= (others=>(others=>'0'));
+        Y_r <= (others=>(others=>'0'));
+        X_int_r <= (others=>'0');
+        Y_int_r <= (others=>'0');
+        B_int_r <= (others=>'0');
+    else
+        if clock_in'event and clock_in='1' then
+            opcode_r <= fpu_instruction_r.opcode;
+            input_ena_r <= exe;
+            input_eof_r <= eof;
+            input_bof_r <= bof;
+            input_job_r <= job_r;
+            input_last_r <= fpu_instruction_r.LAST;
+            input_last_be_r <= fpu_instruction_r.LAST_BE;
+            input_fast_r <= '0';
+            input_vector_r <= fpu_instruction_r.VECTOR;
+            A_address_r <= fpu_instruction_r.A_addr;
+            A_precision_r <= fpu_instruction_r.A_precision;
+            A_int_r <= fpu_instruction_r.A_int;
+            A_floor_r <= fpu_instruction_r.A_floor;
+            A_abs_r <= fpu_instruction_r.A_abs;
+            B_r <= exe_b;
+            C_r <= fpu_instruction_r.C;
+            C2_r <= fpu_instruction_r.C2;
+            X_r <= exe_x;
+            Y_r <= exe_y;
+            X_int_r <= exe_x_int;
+            Y_int_r <= exe_y_int;
+            B_int_r <= exe_b_int;
+        end if;
+    end if;
+end process;
+
 ------
 --- Receive FPU commands from RISCV
 --------
@@ -1869,6 +1942,7 @@ begin
         busy_r <= '0';
         busy_rr <= '0';
         step_r <= (others=>'0');
+        step_rr <= (others=>'0');
         writedata_r <= (others=>'0');
         writebe_r <= (others=>'0');
         sram_rd_addr_r <= (others=>'0');
@@ -1917,6 +1991,7 @@ begin
             halt_r <= halt;
             running_r <= running;
             step_r <= step;
+            step_rr <= step_r;
             sram_rd_addr_r <= sram_rd_addr;
             sram_read_r <= sram_read;
             sram_wr_addr_r <= sram_wr_addr;      
@@ -2038,11 +2113,11 @@ begin
                     if(fpu_set_P=register2_fpu_set_P_A) then
                         fpu_next_instruction_r.A_addr <= page_vm;
                         fpu_next_instruction_r.A_addr_step <= page_step_vm;
-                        if(fpu_set_W=register2_fpu_set_W_FP32) then
+                        if(fpu_set_W=register2_fpu_set_W_FP32 or 
+                           fpu_set_W=register2_fpu_set_W_INT32) then
                             fpu_next_instruction_r.A_precision <= to_unsigned(4,fpu_next_instruction_r.A_precision'length); --FP32
                             fpu_next_instruction_r.A_int <= '0';            
                         elsif(fpu_set_W=register2_fpu_set_W_BFLOAT or 
-                              fpu_set_W=register2_fpu_set_W_ZFP16 or
                               fpu_set_W=register2_fpu_set_W_FP16) then
                             fpu_next_instruction_r.A_precision <= to_unsigned(2,fpu_next_instruction_r.A_precision'length); --FP16
                             fpu_next_instruction_r.A_int <= '0';  
@@ -2058,8 +2133,6 @@ begin
                             fpu_next_instruction_r.B_addr <= (others=>'0');
                             if(fpu_set_W=register2_fpu_set_W_BFLOAT ) then
                                 fpu_next_instruction_r.B <= bus_writedata_in(bfloat_t'length-1 downto 0) & "0000000000000000";
-                            elsif(fpu_set_W=register2_fpu_set_W_ZFP16 ) then
-                                fpu_next_instruction_r.B <= bus_writedata_in(fp12_t'length-1 downto 0) & "0000000000000000";
                             elsif(fpu_set_W=register2_fpu_set_W_FP16 ) then
                                 fpu_next_instruction_r.B <= bus_writedata_in(fp16_t'length-1 downto 0) & "0000000000000000";
                             else
@@ -2076,7 +2149,6 @@ begin
                             fpu_next_instruction_r.B_precision <= to_unsigned(2,fpu_next_instruction_r.B_precision'length);                    
                             fpu_next_instruction_r.B_int <= '1';
                         elsif(fpu_set_W=register2_fpu_set_W_BFLOAT or 
-                              fpu_set_W=register2_fpu_set_W_ZFP16 or
                               fpu_set_W=register2_fpu_set_W_FP16) then
                             fpu_next_instruction_r.B_precision <= to_unsigned(2,fpu_next_instruction_r.B_precision'length);
                             fpu_next_instruction_r.B_int <= '0';
@@ -2091,8 +2163,6 @@ begin
                             fpu_next_instruction_r.C_addr <= (others=>'0');
                             if(fpu_set_W=register2_fpu_set_W_BFLOAT) then
                                 fpu_next_instruction_r.C <= bus_writedata_in(bfloat_t'length-1 downto 0) & "0000000000000000";
-                            elsif(fpu_set_W=register2_fpu_set_W_ZFP16) then
-                                fpu_next_instruction_r.C <= bus_writedata_in(fp12_t'length-1 downto 0) & "0000000000000000";
                             elsif(fpu_set_W=register2_fpu_set_W_FP16) then
                                 fpu_next_instruction_r.C <= bus_writedata_in(fp16_t'length-1 downto 0) & "0000000000000000";
                             else
@@ -2110,7 +2180,6 @@ begin
                             fpu_next_instruction_r.C_enable <= '1';
                         end if;
                         if(fpu_set_W=register2_fpu_set_W_BFLOAT or 
-                           fpu_set_W=register2_fpu_set_W_ZFP16 or
                            fpu_set_W=register2_fpu_set_W_FP16) then
                            fpu_next_instruction_r.C_double <= '0';
                         else
@@ -2121,8 +2190,6 @@ begin
                             fpu_next_instruction_r.C2_addr <= (others=>'0');
                             if(fpu_set_W=register2_fpu_set_W_BFLOAT) then
                                 fpu_next_instruction_r.C2 <= bus_writedata_in(bfloat_t'length-1 downto 0) & "0000000000000000";
-                            elsif(fpu_set_W=register2_fpu_set_W_ZFP16) then
-                                fpu_next_instruction_r.C2 <= bus_writedata_in(fp12_t'length-1 downto 0) & "0000000000000000";
                             elsif(fpu_set_W=register2_fpu_set_W_FP16) then
                                 fpu_next_instruction_r.C2 <= bus_writedata_in(fp16_t'length-1 downto 0) & "0000000000000000";
                             else
@@ -2140,7 +2207,6 @@ begin
                             fpu_next_instruction_r.C2_enable <= '1';
                         end if;
                         if(fpu_set_W=register2_fpu_set_W_BFLOAT or 
-                           fpu_set_W=register2_fpu_set_W_ZFP16 or
                            fpu_set_W=register2_fpu_set_W_FP16) then
                             fpu_next_instruction_r.C2_double <= '0';
                         else
@@ -2151,8 +2217,6 @@ begin
                             fpu_next_instruction_r.X_addr <= (others=>'0');
                             if(fpu_set_W=register2_fpu_set_W_BFLOAT) then
                                 fpu_next_instruction_r.X <= bus_writedata_in(bfloat_t'length-1 downto 0) & "0000000000000000";
-                            elsif(fpu_set_W=register2_fpu_set_W_ZFP16) then
-                                fpu_next_instruction_r.X <= bus_writedata_in(fp12_t'length-1 downto 0) & "0000000000000000";
                             elsif(fpu_set_W=register2_fpu_set_W_FP16) then
                                 fpu_next_instruction_r.X <= bus_writedata_in(fp16_t'length-1 downto 0) & "0000000000000000";
                             else
@@ -2168,7 +2232,6 @@ begin
                             fpu_next_instruction_r.X_by_value <= '0';
                         end if;
                         if(fpu_set_W = register2_fpu_set_W_BFLOAT or 
-                           fpu_set_W = register2_fpu_set_W_ZFP16 or
                            fpu_set_W = register2_fpu_set_W_FP16 ) then
                             fpu_next_instruction_r.X_double <= '0';
                         else
@@ -2180,8 +2243,6 @@ begin
                             fpu_next_instruction_r.Y_addr <= (others=>'0');
                             if(fpu_set_W=register2_fpu_set_W_BFLOAT) then
                                 fpu_next_instruction_r.Y <= bus_writedata_in(bfloat_t'length-1 downto 0) & "0000000000000000";
-                            elsif(fpu_set_W=register2_fpu_set_W_ZFP16) then
-                                fpu_next_instruction_r.Y <= bus_writedata_in(fp12_t'length-1 downto 0) & "0000000000000000";
                             elsif(fpu_set_W=register2_fpu_set_W_FP16) then
                                 fpu_next_instruction_r.Y <= bus_writedata_in(fp16_t'length-1 downto 0) & "0000000000000000";
                             else
@@ -2198,7 +2259,6 @@ begin
                         end if;
                         fpu_next_instruction_r.Y_type <= fpu_set_W;
                         if(fpu_set_W = register2_fpu_set_W_BFLOAT or 
-                          fpu_set_W = register2_fpu_set_W_ZFP16 or
                           fpu_set_W = register2_fpu_set_W_FP16) then
                             fpu_next_instruction_r.Y_double <= '0';
                         else

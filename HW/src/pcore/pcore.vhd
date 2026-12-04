@@ -223,7 +223,13 @@ SIGNAL write_scatter_curr_r:unsigned(core_vector_depth_c-1 downto 0);
 SIGNAL gen_read_vector_r:unsigned(core_vector_depth_c-1 downto 0);
 SIGNAL gen_read_scatter_r:scatter_t;
 SIGNAL gen_read_share_r:std_logic;
-SIGNAL gen_read_step_r:std_logic_vector(local_bus_width_c-1 downto 0);
+-- Registered PACK32 read-address descriptor, sent on the existing pair-stride
+-- channel to keep the component interfaces (and ztachip_pkg) unchanged:
+--   [register_file_depth_c-1:vector_depth_c] = aligned low-pair BRAM address
+--   bit 1 = high/low half of the original DP source address
+--   bit 0 = valid PACK32 read (before ALU-read arbitration)
+-- The regular DP port-2 BRAM address is preselected in gen_rd_addr_r.
+SIGNAL gen_rd_predecoded_r:std_logic_vector(register_file_depth_c-1 downto 0);
 SIGNAL gen_read_scatter_cnt_r:unsigned(core_vector_depth_c-1 downto 0);
 SIGNAL gen_read_scatter_vector_r:unsigned(core_vector_depth_c-1 downto 0);
 SIGNAL gen_read_gen_valid_r:STD_LOGIC;
@@ -635,7 +641,7 @@ begin
          gen_read_vector_r <= (others=>'0');
          gen_read_scatter_r <= (others=>'0');
          gen_read_share_r <= '0';
-         gen_read_step_r <= (others=>'0');
+         gen_rd_predecoded_r <= (others=>'0');
          gen_read_scatter_cnt_r <= (others=>'0');
          gen_read_scatter_vector_r <= (others=>'0');
          gen_read_gen_valid_r <= '0';
@@ -658,7 +664,24 @@ begin
          gen_read_vector_r <= dp_read_vector;
          gen_read_scatter_r <= dp_read_scatter;
          gen_read_share_r <= dp_read_share;
-         gen_read_step_r <= dp_read_step;
+         -- Move all PACK32 address calculations BEFORE the address register.
+         -- The two physical BRAM read addresses are generated from the same
+         -- request and captured on the same edge as the original gen_rd_addr_r.
+         -- Upper bits carry the aligned low-pair word address; bits 1:0 carry
+         -- the predecoded half and PACK32 enable, respectively.
+         gen_rd_predecoded_r(register_file_depth_c-1 downto vector_depth_c) <=
+            dp_rd_addr(register_file_depth_c-1 downto vector_depth_c) and
+            (not dp_read_step(register_file_depth_c-1 downto vector_depth_c));
+         gen_rd_predecoded_r(vector_depth_c-1 downto 0) <= (others=>'0');
+         if (dp_rd_addr(register_file_depth_c-1 downto 0) and
+             dp_read_step(register_file_depth_c-1 downto 0)) /=
+             std_logic_vector(to_unsigned(0,register_file_depth_c)) then
+            gen_rd_predecoded_r(1) <= '1';
+         end if;
+         if read='1' and dp_read_data_type=dp_data_type_pack32_c and
+            dp_read_data_flow/=std_logic_vector(to_unsigned(data_flow_direct_c,data_flow_t'length)) then
+            gen_rd_predecoded_r(0) <= '1';
+         end if;
          gen_read_scatter_cnt_r <= read_scatter_cnt;
          gen_read_scatter_vector_r <= read_scatter_vector;
          gen_read_gen_valid_r <= dp_read_gen_valid;
@@ -667,6 +690,15 @@ begin
          gen_read_stream_r <= dp_read_stream;
          gen_read_stream_id_r <= dp_read_stream_id;
          gen_rd_addr_r <= dp_rd_addr;
+         -- Port 2 uses the original address for ordinary DP reads and the
+         -- high member of the PACK32 pair for a PACK32 read.  Preserve the
+         -- low vector bits for DP lane selection in register_bank.
+         if read='1' and dp_read_data_type=dp_data_type_pack32_c and
+            dp_read_data_flow/=std_logic_vector(to_unsigned(data_flow_direct_c,data_flow_t'length)) then
+            gen_rd_addr_r(register_file_depth_c-1 downto vector_depth_c) <=
+               dp_rd_addr(register_file_depth_c-1 downto vector_depth_c) or
+               dp_read_step(register_file_depth_c-1 downto vector_depth_c);
+         end if;
          gen_write_vector_r <= dp_write_vector;
          gen_wr_addr_r <= dp_wr_addr;
          gen_writedata_r <= dp_writedata;
@@ -1224,6 +1256,7 @@ register_bank_i: register_bank port map(
         dp_rd_gen_valid_in => gen_read_gen_valid_r,
         dp_rd_data_flow_in => gen_read_data_flow_r,
         dp_rd_data_type_in => gen_read_data_type_r,
+        dp_rd_pair_stride_in => gen_rd_predecoded_r,
         dp_rd_stream_in => gen_read_stream_r,
         dp_rd_stream_id_in => gen_read_stream_id_r,
         dp_rd_addr_in => gen_rd_addr_r(bus_width_c-1 downto 0),

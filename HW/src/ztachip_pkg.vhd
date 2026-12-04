@@ -482,7 +482,7 @@ constant mu_opcode_assign_c             :STD_LOGIC_VECTOR(mu_instruction_oc_widt
 constant mu_opcode_assign_raw_c         :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):="00010"; -- Y=X1
 constant mu_opcode_add_c                :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):="00011"; -- Y=X1+X2
 constant mu_opcode_sub_c                :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):="00100"; -- Y=X1-X2
-constant mu_opcode_conv_c               :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):="00101"; -- Y=CONV(X1)
+constant mu_opcode_acc_hi_c             :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):="00101"; -- Y=CONV(X1)
 constant mu_opcode_cmp_lt_c             :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):="00110"; -- X1 < X2
 constant mu_opcode_cmp_le_c             :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):="00111"; -- X1 <= X2
 constant mu_opcode_cmp_gt_c             :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):="01000"; -- X1 > X2
@@ -490,8 +490,7 @@ constant mu_opcode_cmp_ge_c             :STD_LOGIC_VECTOR(mu_instruction_oc_widt
 constant mu_opcode_cmp_eq_c             :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):="01010"; -- X1 == X2
 constant mu_opcode_cmp_ne_c             :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):="01011"; -- X1 != X2
 constant mu_opcode_mul_c                :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):="01100"; -- Y=X1*X2
-constant mu_opcode_set_exponent_c       :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):="10001"; -- Set exponent part of float number
-constant mu_opcode_set_float_c          :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):="10010"; -- Set float from mantissa and exponent
+constant mu_opcode_acc_lo_c             :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):="10001"; -- Set exponent part of float number
 constant mu_opcode_shl_c                :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):= "10011"; -- Shift operation on accumulator
 constant mu_opcode_shla_c               :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):="10100"; -- Shift operation on accumulator
 constant mu_opcode_shr_c                :STD_LOGIC_VECTOR(mu_instruction_oc_width_c-1 DOWNTO 0):= "10101"; -- Shift operation on accumulator
@@ -808,6 +807,10 @@ type dp_data_models_t is array(natural range <>) of dp_data_model_t;
 subtype dp_data_type_t is unsigned(1 downto 0);          -- DP datatype
 
 constant dp_data_type_integer_c     :dp_data_type_t:="01";    -- DP datatype is integer
+
+-- Reserved type 00 with 16-bit data flow selects a PACK32 PCORE read.
+-- Type 00 with 8-bit/direct data flow retains its existing behavior.
+constant dp_data_type_pack32_c      :dp_data_type_t:="00";
 
 constant dp_data_type_uinteger_c    :dp_data_type_t:="10";    -- DP datatype is integer
 
@@ -1142,7 +1145,7 @@ constant register2_fpu_set_P_CNTV       :integer:=7; -- P subfield to set vector
 constant register2_fpu_set_W_BFLOAT     :integer:=0; -- W subfield for BFLOAT data type
 constant register2_fpu_set_W_FP32       :integer:=16; -- W subfield for FP32 data type.
 constant register2_fpu_set_W_INT16      :integer:=32; -- W subfield for INT16 data type.
-constant register2_fpu_set_W_ZFP16      :integer:=48; -- W subfield for ztachip custom FP16
+constant register2_fpu_set_W_INT32      :integer:=48; -- W subfield for INT32 data type
 constant register2_fpu_set_W_FP16       :integer:=64; -- W subfield for FP16 data type
 constant register2_fpu_set_M_VALUE      :integer:=0; -- M subfield for access by value
 constant register2_fpu_set_M_ADDR       :integer:=8; -- M subfield for access by SRAM address
@@ -1730,10 +1733,13 @@ COMPONENT falu_vector IS
         SIGNAL A_floor              : IN STD_LOGIC;
         SIGNAL A_abs                : IN STD_LOGIC;
         SIGNAL B_in                 : IN fp32s_t(fpu_gen_max_c-1 downto 0);
+        SIGNAL B_int                : IN STD_LOGIC_VECTOR(fpu_gen_max_c-1 downto 0);
         SIGNAL C_in                 : IN fp32_t;
         SIGNAL C2_in                : IN fp32_t;
         SIGNAL X_in                 : IN fp32s_t(fpu_gen_max_c-1 downto 0);
+        SIGNAL X_int                : IN STD_LOGIC_VECTOR(fpu_gen_max_c-1 downto 0);
         SIGNAL Y_in                 : IN fp32s_t(fpu_gen_max_c-1 downto 0);
+        SIGNAL Y_int                : IN STD_LOGIC_VECTOR(fpu_gen_max_c-1 downto 0);
 
         SIGNAL output_ena_out       : OUT STD_LOGIC;
         SIGNAL output_opcode_out    : OUT fpu_opcode_t;
@@ -1774,10 +1780,13 @@ COMPONENT falu_core IS
         SIGNAL A_floor              : IN STD_LOGIC;
         SIGNAL A_abs                : IN STD_LOGIC;
         SIGNAL B_in                 : IN fp32_t;
+        SIGNAL B_int                : IN STD_LOGIC;
         SIGNAL C_in                 : IN fp32_t;
         SIGNAL C2_in                : IN fp32_t;
         SIGNAL X_in                 : IN fp32_t;
+        SIGNAL X_int                : IN STD_LOGIC;
         SIGNAL Y_in                 : IN fp32_t;
+        SIGNAL Y_int                : IN STD_LOGIC;
 
         SIGNAL output_ena_out       : OUT STD_LOGIC;
         SIGNAL output_opcode_out    : OUT fpu_opcode_t;
@@ -4230,6 +4239,7 @@ COMPONENT register_bank IS
         SIGNAL dp_rd_gen_valid_in     : IN STD_LOGIC;
         SIGNAL dp_rd_data_flow_in     : IN data_flow_t;
         SIGNAL dp_rd_data_type_in     : IN dp_data_type_t;
+        SIGNAL dp_rd_pair_stride_in    : IN STD_LOGIC_VECTOR(register_file_depth_c-1 DOWNTO 0);
         SIGNAL dp_rd_stream_in        : IN std_logic;
         SIGNAL dp_rd_stream_id_in     : stream_id_t;
         SIGNAL dp_rd_addr_in          : IN STD_LOGIC_VECTOR(bus_width_c-1 DOWNTO 0);
@@ -4285,6 +4295,7 @@ COMPONENT register_file IS
         SIGNAL dp_rd_gen_valid_in   : IN STD_LOGIC;
         SIGNAL dp_rd_data_flow_in   : IN data_flow_t;
         SIGNAL dp_rd_data_type_in   : IN dp_data_type_t;
+        SIGNAL dp_rd_pair_stride_in    : IN STD_LOGIC_VECTOR(register_file_depth_c-1 DOWNTO 0);
         SIGNAL dp_rd_stream_in      : IN std_logic;
         SIGNAL dp_rd_stream_id_in   : stream_id_t;
         SIGNAL dp_rd_addr_in        : IN STD_LOGIC_VECTOR(bus_width_c-1 DOWNTO 0);
@@ -5774,6 +5785,17 @@ COMPONENT ethlite is
 end COMPONENT;
 
 -------------------------------------
+
+COMPONENT int2fp is
+    port (
+        clock_in   : in  std_logic;
+        reset_in   : in  std_logic;
+        ena_in     : in  std_logic;
+        input_in   : in  std_logic_vector(31 downto 0);
+        output_out : out fp32_t
+    );
+end COMPONENT;
+
 COMPONENT fp12 IS
     GENERIC (
         INT_WIDTH     : integer -- Width of integer to be converted tp float 12bit

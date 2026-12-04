@@ -86,6 +86,9 @@ ENTITY register_bank IS
         SIGNAL dp_rd_gen_valid_in         : IN STD_LOGIC;
         SIGNAL dp_rd_data_flow_in         : IN data_flow_t;
         SIGNAL dp_rd_data_type_in         : IN dp_data_type_t;
+        -- Registered PACK32 read descriptor from PCORE, forwarded unchanged:
+        -- high address bits = low-pair address; bit 1 = half; bit 0 = mode.
+        SIGNAL dp_rd_pair_stride_in       : IN STD_LOGIC_VECTOR(register_file_depth_c-1 DOWNTO 0);
         SIGNAL dp_rd_stream_in            : IN std_logic;
         SIGNAL dp_rd_stream_id_in         : stream_id_t;
         SIGNAL dp_rd_addr_in              : IN STD_LOGIC_VECTOR(bus_width_c-1 DOWNTO 0);
@@ -449,6 +452,7 @@ register_file_i: register_file port map(
                                 dp_rd_gen_valid_in => dp_rd_gen_valid_in,
                                 dp_rd_data_flow_in => dp_rd_data_flow_in,
                                 dp_rd_data_type_in => dp_rd_data_type_in,
+                                dp_rd_pair_stride_in => dp_rd_pair_stride_in,
                                 dp_rd_stream_in => dp_rd_stream_in,
                                 dp_rd_stream_id_in => dp_rd_stream_id_in,
                                 dp_rd_addr_in => dp_rd_addr_in,
@@ -493,6 +497,7 @@ register_file_i2: register_file port map(
                                 dp_rd_gen_valid_in => dp_rd_gen_valid_in,
                                 dp_rd_data_flow_in => dp_rd_data_flow_in,
                                 dp_rd_data_type_in => dp_rd_data_type_in,
+                                dp_rd_pair_stride_in => dp_rd_pair_stride_in,
                                 dp_rd_stream_in => dp_rd_stream_in,
                                 dp_rd_stream_id_in => dp_rd_stream_id_in,
                                 dp_rd_addr_in => dp_rd_addr_in,
