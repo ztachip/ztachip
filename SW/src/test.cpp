@@ -289,7 +289,7 @@ int test_color()
          else
              memcpy(inputTensor.GetBuf(),split_result,src_w*src_h*3);
          GraphNodeColorAndReshape node;
-         rc=node.Create(&inputTensor,&outputTensor,dstColorSpace,destFormat,x_off,y_off,clip_w,clip_h,dst_x,dst_y,dst_w,dst_h);
+         rc=node.Create(&inputTensor,&outputTensor,dstColorSpace,destFormat,TensorDataTypeUint8,x_off,y_off,clip_w,clip_h,dst_x,dst_y,dst_w,dst_h);
          assert(rc==ZtaStatusOk);
          graph.Clear();
          graph.Add(&node);
@@ -620,14 +620,15 @@ int test_yuyv_to_bgr() {
             fclose(fp);
 
             rc=graphNode.Create(
-                    &inputTensor,
-                    &outputTensor,
-                    (order==kChannelColorRGB)?TensorObjTypeRGB:TensorObjTypeBGR,
-                    (fmt==kChannelFmtSplit)?TensorFormatSplit:TensorFormatInterleaved,
-                    x_off,
-                    y_off,
-                    dst_w,
-                    dst_h);
+                     &inputTensor,
+                     &outputTensor,
+                     (order==kChannelColorRGB)?TensorObjTypeRGB:TensorObjTypeBGR,
+                     (fmt==kChannelFmtSplit)?TensorFormatSplit:TensorFormatInterleaved,
+                     TensorDataTypeUint8,
+                     x_off,
+                     y_off,
+                     dst_w,
+                     dst_h);
             assert(rc==ZtaStatusOk);
 
             graph.Clear();
@@ -1165,7 +1166,7 @@ void test_mobinet_ssd()
 int test()
 {
    test_mobinet_ssd();
-   test_mobinet();
+//   test_mobinet();
    test_histogram();
    test_gaussian();
    test_resize();

@@ -20,7 +20,9 @@
 #define __TARGET_BASE_TENSOR_H__
 
 #include <stdint.h>
+#ifdef __cplusplus
 #include <vector>
+#endif
 #include "types.h"
 #include "ztalib.h"
 
@@ -32,7 +34,8 @@ typedef enum {
    TensorDataTypeInt16,
    TensorDataTypeUint16,
    TensorDataTypeFloat32,
-   TensorDataTypeFloat16
+   TensorDataTypeFloat16,
+   TensorDataTypeBFLOAT
 } TensorDataType;
 
 // Tensor format.
@@ -54,6 +57,8 @@ typedef enum {
    TensorObjTypeMonochromeSingleChannel, // Image monochrome but 1 color plane
    TensorObjTypeUnknown // Unknown meaning
 } TensorObjType;
+
+#ifdef __cplusplus
 
 class TENSOR {
 public:
@@ -93,5 +98,7 @@ private:
    void *m_buf;
    int m_size;
 };
+
+#endif
 
 #endif

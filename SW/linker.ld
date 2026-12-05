@@ -16,7 +16,6 @@ MEMORY {
 }
 
 _stack_size = 8000;
-_heap_size = 254000000;
 
 SECTIONS {
 
@@ -55,17 +54,6 @@ SECTIONS {
     _bss_end = .;
   } > RAM 
 
-  ._user_heap (NOLOAD):
-  {
-    . = ALIGN(16);
-    PROVIDE ( end = . );
-    PROVIDE ( _end = . );
-    PROVIDE ( _heap_start = .);
-    . = . + _heap_size;
-    . = ALIGN(8);
-    PROVIDE ( _heap_end = .);
-  } > RAM
-
   .data :
   {
     *(.rdata)
@@ -99,8 +87,7 @@ SECTIONS {
   } > RAM
 
   .memory : {
-    *(.text);
-    end = .;
+    *(.text .text.*);
   } > RAM
 
   .ctors          :
@@ -114,4 +101,21 @@ SECTIONS {
     _ctors_end = .;
     PROVIDE ( END_OF_SW_IMAGE = . );
   } > RAM
+
+  /* Keep the heap after all program/static-data sections in RAM.
+     The stack is in TCM, so no stack reservation is needed here. */
+  ._user_heap (NOLOAD) :
+  {
+    . = ALIGN(16);
+    _heap_start = .;
+    end = .;
+    _end = .;
+
+    /* Reserve the remaining configured RAM without adding file contents. */
+    . = ABSOLUTE(ORIGIN(RAM) + LENGTH(RAM));
+    _heap_end = .;
+  } > RAM
+
+  /* Absolute linker symbol: available heap bytes for this build. */
+  _heap_size = _heap_end - _heap_start;
 }

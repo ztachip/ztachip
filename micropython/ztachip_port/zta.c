@@ -10,6 +10,8 @@
 #define CONST_MONO1 2
 #define CONST_MONO3 1
 #define CONST_COLOR 0
+#define CONST_INT8  0
+#define CONST_UINT8 1
 
 //-----------------------------------------------------------
 // Button function
@@ -291,17 +293,21 @@ static mp_obj_t zta_GraphNodeCopyAndTransform_Print(mp_obj_t self_in) {
 static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeCopyAndTransform_Print_obj, zta_GraphNodeCopyAndTransform_Print);
 
 static mp_obj_t zta_GraphNodeCopyAndTransform_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *args) {
+    mp_arg_check_num(n_args,n_kw,5,13,false);
+    if(n_args!=5 && n_args!=7 && n_args!=13)
+        mp_raise_TypeError(MP_ERROR_TEXT("Expected 5, 7 or 13 copy arguments"));
     zta_GraphNode_obj_t *self = mp_obj_malloc(zta_GraphNode_obj_t, type);
     zta_Tensor_obj_t *tensorInput = MP_OBJ_TO_PTR(args[0]);
     zta_Tensor_obj_t *tensorOutput = MP_OBJ_TO_PTR(args[1]);
     eMPY_TensorColorSpace dstColorSpace = mp_obj_get_int(args[2]);
     eMPY_TensorFormat dstFormat = mp_obj_get_int(args[3]);
+    eMPY_TensorDataType dstDataType = mp_obj_get_int(args[4]);
     int dst_x,dst_y,dst_w,dst_h;
 
     if(tensorOutput->tensorType==eMPY_TensorTypeDisplay) {
-        if(n_args == 6) {
-           dst_y = mp_obj_get_int(args[4]);
-           dst_x = mp_obj_get_int(args[5]);
+        if(n_args == 7) {
+           dst_y = mp_obj_get_int(args[5]);
+           dst_x = mp_obj_get_int(args[6]);
         }
         else {
            dst_x = 0;
@@ -313,11 +319,19 @@ static mp_obj_t zta_GraphNodeCopyAndTransform_make_new(const mp_obj_type_t *type
     else {
         dst_x=dst_y=dst_w=dst_h=0;
     }
-    self->hwd=MPY_GraphNodeCopyAndTransform_Create(
+    if(n_args==13) {
+        self->hwd=MPY_GraphNodeCopyAndTransform_CreateRegion(
+            tensorInput->hwd,tensorOutput->hwd,dstColorSpace,dstFormat,dstDataType,
+            mp_obj_get_int(args[5]),mp_obj_get_int(args[6]),
+            mp_obj_get_int(args[7]),mp_obj_get_int(args[8]),
+            mp_obj_get_int(args[9]),mp_obj_get_int(args[10]),
+            mp_obj_get_int(args[11]),mp_obj_get_int(args[12]));
+    } else self->hwd=MPY_GraphNodeCopyAndTransform_Create(
                   tensorInput->hwd,
                   tensorOutput->hwd,
                   dstColorSpace,
                   dstFormat,
+                  dstDataType,
                   dst_x,dst_y,dst_w,dst_h);
     self->numTensor=0;
     return MP_OBJ_FROM_PTR(self);
@@ -897,6 +911,14 @@ static mp_obj_t zta_GraphNodeLLM_UserPrompt(mp_obj_t self_in,mp_obj_t _userPromp
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(zta_GraphNodeLLM_UserPrompt_obj, zta_GraphNodeLLM_UserPrompt);
 
+static mp_obj_t zta_GraphNodeLLM_VisionPrompt(mp_obj_t self_in,mp_obj_t _visionPrompt) {
+    zta_GraphNode_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    zta_Tensor_obj_t *visionPrompt = MP_OBJ_TO_PTR(_visionPrompt);
+    MPY_GraphNodeLLM_VisionPrompt(self->hwd,visionPrompt->hwd);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(zta_GraphNodeLLM_VisionPrompt_obj, zta_GraphNodeLLM_VisionPrompt);
+
 static mp_obj_t zta_GraphNodeLLM_Response(mp_obj_t self_in) {
     zta_GraphNode_obj_t *self = MP_OBJ_TO_PTR(self_in);
     char *s=MPY_GraphNodeLLM_GetResponse(self->hwd);
@@ -904,6 +926,43 @@ static mp_obj_t zta_GraphNodeLLM_Response(mp_obj_t self_in) {
     return resp;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeLLM_Response_obj, zta_GraphNodeLLM_Response);
+
+static mp_obj_t zta_GraphNodeLLM_Reset(mp_obj_t self_in) {
+    zta_GraphNode_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    MPY_GraphNodeLLM_Reset(self->hwd);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeLLM_Reset_obj, zta_GraphNodeLLM_Reset);
+
+//----------------------------------------------------------
+// Create GraphNodeVisionEncoder
+// This node performs vision encoder to convert image to tokens
+//-----------------------------------------------------------
+
+static mp_obj_t zta_GraphNodeVisionEncoder_Print(mp_obj_t self_in) {
+    zta_GraphNode_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    return mp_obj_new_bool(true);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeVisionEncoder_Print_obj, zta_GraphNodeVisionEncoder_Print);
+
+static mp_obj_t zta_GraphNodeVisionEncoder_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *args) {
+    mp_arg_check_num(n_args,n_kw,3,3,false);
+    zta_GraphNode_obj_t *self = mp_obj_malloc(zta_GraphNode_obj_t, type);
+
+    zta_Tensor_obj_t *tensorInput = MP_OBJ_TO_PTR(args[1]);
+    zta_Tensor_obj_t *tensorOutput = MP_OBJ_TO_PTR(args[2]);
+
+    self->hwd=MPY_GraphNodeVisionEncoder_Create(mp_obj_str_get_str(args[0]),tensorInput->hwd,tensorOutput->hwd);
+    self->numTensor=0;
+    return MP_OBJ_FROM_PTR(self);
+}
+
+static mp_obj_t zta_GraphNodeVisionEncoder_Reset(mp_obj_t self_in) {
+    zta_GraphNode_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    MPY_GraphNodeVisionEncoder_Reset(self->hwd);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeVisionEncoder_Reset_obj, zta_GraphNodeVisionEncoder_Reset);
 
 // DEL operator
 
@@ -918,8 +977,10 @@ static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeLLM_Delete_obj, zta_GraphNodeLLM_D
 static const mp_rom_map_elem_t zta_GraphNodeLLM_locals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_Delete), MP_ROM_PTR(&zta_GraphNodeLLM_Delete_obj) },
     { MP_ROM_QSTR(MP_QSTR_UserPrompt), MP_ROM_PTR(&zta_GraphNodeLLM_UserPrompt_obj)},
+    { MP_ROM_QSTR(MP_QSTR_VisionPrompt), MP_ROM_PTR(&zta_GraphNodeLLM_VisionPrompt_obj)},
     { MP_ROM_QSTR(MP_QSTR_Response), MP_ROM_PTR(&zta_GraphNodeLLM_Response_obj)},
-    { MP_ROM_QSTR(MP_QSTR_Print), MP_ROM_PTR(&zta_GraphNodeLLM_Print_obj) },
+    { MP_ROM_QSTR(MP_QSTR_Reset), MP_ROM_PTR(&zta_GraphNodeLLM_Reset_obj)},
+    { MP_ROM_QSTR(MP_QSTR_Print), MP_ROM_PTR(&zta_GraphNodeLLM_Print_obj) }
 };
 static MP_DEFINE_CONST_DICT(zta_GraphNodeLLM_locals_dict, zta_GraphNodeLLM_locals_dict_table);
 
@@ -929,6 +990,31 @@ MP_DEFINE_CONST_OBJ_TYPE(
     MP_TYPE_FLAG_NONE,
     make_new, zta_GraphNodeLLM_make_new,
     locals_dict, &zta_GraphNodeLLM_locals_dict
+    );
+
+// Vision Encoder
+
+static mp_obj_t zta_GraphNodeVisionEncoder_Delete(mp_obj_t self_in) {
+    zta_GraphNode_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    MPY_GraphNode_Delete(self->hwd);
+    self->hwd=0;
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeVisionEncoder_Delete_obj, zta_GraphNodeVisionEncoder_Delete);
+
+static const mp_rom_map_elem_t zta_GraphNodeVisionEncoder_locals_dict_table[] = {
+    { MP_ROM_QSTR(MP_QSTR_Delete), MP_ROM_PTR(&zta_GraphNodeVisionEncoder_Delete_obj) },
+    { MP_ROM_QSTR(MP_QSTR_Reset), MP_ROM_PTR(&zta_GraphNodeVisionEncoder_Reset_obj)},
+    { MP_ROM_QSTR(MP_QSTR_Print), MP_ROM_PTR(&zta_GraphNodeVisionEncoder_Print_obj) },
+};
+static MP_DEFINE_CONST_DICT(zta_GraphNodeVisionEncoder_locals_dict, zta_GraphNodeVisionEncoder_locals_dict_table);
+
+MP_DEFINE_CONST_OBJ_TYPE(
+    zta_type_GraphNodeVisionEncoder,
+    MP_QSTR_GraphNodeVisionEncoder,
+    MP_TYPE_FLAG_NONE,
+    make_new, zta_GraphNodeVisionEncoder_make_new,
+    locals_dict, &zta_GraphNodeVisionEncoder_locals_dict
     );
 
 //----------------------------------------------------------
@@ -1049,12 +1135,15 @@ static const mp_rom_map_elem_t zta_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_GraphNodeImageClassifier), MP_ROM_PTR(&zta_type_GraphNodeImageClassifier) },
     { MP_ROM_QSTR(MP_QSTR_GraphNodeObjectDetection), MP_ROM_PTR(&zta_type_GraphNodeObjectDetection) },
     { MP_ROM_QSTR(MP_QSTR_GraphNodeLLM), MP_ROM_PTR(&zta_type_GraphNodeLLM) },
+    { MP_ROM_QSTR(MP_QSTR_GraphNodeVisionEncoder), MP_ROM_PTR(&zta_type_GraphNodeVisionEncoder) },
     { MP_ROM_QSTR(MP_QSTR_Graph), MP_ROM_PTR(&zta_type_Graph) },
     { MP_ROM_QSTR(MP_QSTR_INTERLEAVED), MP_ROM_INT(CONST_INTERLEAVED)},
     { MP_ROM_QSTR(MP_QSTR_PLANAR), MP_ROM_INT(CONST_PLANAR)},
     { MP_ROM_QSTR(MP_QSTR_MONO1), MP_ROM_INT(CONST_MONO1)},
     { MP_ROM_QSTR(MP_QSTR_MONO3), MP_ROM_INT(CONST_MONO3)},
     { MP_ROM_QSTR(MP_QSTR_COLOR), MP_ROM_INT(CONST_COLOR)},
+    { MP_ROM_QSTR(MP_QSTR_INT8), MP_ROM_INT(CONST_INT8)},
+    { MP_ROM_QSTR(MP_QSTR_UINT8), MP_ROM_INT(CONST_UINT8)},
 };
 static MP_DEFINE_CONST_DICT(zta_module_globals, zta_module_globals_table);
 

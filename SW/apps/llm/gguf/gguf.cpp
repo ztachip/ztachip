@@ -340,25 +340,38 @@ ZtaStatus GGUF::quantize(float* x, size_t sz, int N, int D,bool reorder,ZUF_QUAN
     int d[16], e[16], e2[16], d2[16];
     int N2 = N / GS_DEFAULT;
     int quantRange;
+    int8_t *q8;
+    int16_t *q16;
+    bool fullPrecision;
 
     if(quant==ZUF_QUANT_INT4) {
         Q_MAX = 7.0f;
         quantRange = 7;
-    } else {
+        fullPrecision = false;
+    } else if(quant==ZUF_QUANT_INT8){
         Q_MAX = 127.0f;
         quantRange = 127;
+        fullPrecision = false;
+    } else if(quant==ZUF_QUANT_INT16){
+        Q_MAX = 8191.0f;
+        quantRange = 8191;
+        fullPrecision = true;
+    } else {
+        assert(0);
     }
     assert(sz == (size_t)(N * D));
     if (m_qq)
         free(m_qq);
     if (m_qs)
         free(m_qs);
-    m_qq = (uint8_t*)malloc(N * D * sizeof(uint8_t));
+    m_qq = (uint8_t*)malloc(N * D * sizeof(uint8_t) * 2);
 
     m_qs = (float16_t*)malloc(N * D * sizeof(float16_t));
 
-    memset(m_qq, 0, N * D);
+    memset(m_qq, 0,N*D*2);
 
+    q8 = (int8_t *)m_qq;
+    q16 = (int16_t *)m_qq;
 
     // Initial weight tensor dimension is D * N
     // To map to pcore memory space, it is further broken down to ((D/vector_width)*vector_width)*((N/GS_DEFAULT)*(GS_DEFAULT/LLM_GS)*LLM_GS)
@@ -370,9 +383,9 @@ ZtaStatus GGUF::quantize(float* x, size_t sz, int N, int D,bool reorder,ZUF_QUAN
     d[0] = D / VECTOR_WIDTH;
     d[1] = VECTOR_WIDTH;
     d[2] = N / GS_DEFAULT;
-    d[3] = (quant==ZUF_QUANT_INT4)?(GS_DEFAULT/LLM_GS/2):(GS_DEFAULT/LLM_GS/2);
+    d[3] = (quant==ZUF_QUANT_INT4)?(GS_DEFAULT/LLM_GS/(fullPrecision?1:2)):(GS_DEFAULT/LLM_GS/(fullPrecision?1:2));
     d[4] = (quant==ZUF_QUANT_INT4)?(LLM_GS/2):(LLM_GS);
-    d[5] = (quant==ZUF_QUANT_INT4)?2:2;
+    d[5] = (quant==ZUF_QUANT_INT4)?(fullPrecision?1:2):(fullPrecision?1:2);
 
     e[0] = d[1] * d[2] * d[3] * d[4] * d[5];
     e[1] = d[2] * d[3] * d[4] * d[5];
@@ -384,12 +397,12 @@ ZtaStatus GGUF::quantize(float* x, size_t sz, int N, int D,bool reorder,ZUF_QUAN
     // Then reorder the dimension of weight tensor to...
     // (GS_DEFAULT/LLM_GS)*(N/GS_DEFAULT)*(D/VECTOR_WIDTH)*LLM_GS*VECTOR_WIDTH
 
-    d2[0] = (quant==ZUF_QUANT_INT4)?(GS_DEFAULT/LLM_GS/2):(GS_DEFAULT/LLM_GS/2); //3
+    d2[0] = (quant==ZUF_QUANT_INT4)?(GS_DEFAULT/LLM_GS/(fullPrecision?1:2)):(GS_DEFAULT/LLM_GS/(fullPrecision?1:2)); //3
     d2[1] = N / GS_DEFAULT; //2
     d2[2] = D / VECTOR_WIDTH; //0 
     d2[3] = (quant==ZUF_QUANT_INT4)?(LLM_GS/2):(LLM_GS); //4
     d2[4] = VECTOR_WIDTH; //1 
-    d2[5] = (quant==ZUF_QUANT_INT4)?2:2; //5
+    d2[5] = (quant==ZUF_QUANT_INT4)?(fullPrecision?1:2):(fullPrecision?1:2); //5
 
     e2[0] = d2[1] * d2[2] * d2[3] * d2[4] * d2[5];
     e2[1] = d2[2] * d2[3] * d2[4] * d2[5];
@@ -410,7 +423,9 @@ ZtaStatus GGUF::quantize(float* x, size_t sz, int N, int D,bool reorder,ZUF_QUAN
             }
         }
         // calculate and write the scaling factor
-        scale = wmax / Q_MAX;
+        // A zero group still needs a nonzero divisor during clipping and
+        // quantization. Scale 1 with all integer values 0 reconstructs zero.
+        scale = (wmax == 0.0f) ? 1.0f : wmax / Q_MAX;
         // Convert to bfloat
 #if 1
         float found_scale=0;
@@ -422,7 +437,7 @@ ZtaStatus GGUF::quantize(float* x, size_t sz, int N, int D,bool reorder,ZUF_QUAN
             float error=0;
             for (int i = 0; i < GS_DEFAULT; i++) {
                 float quant_value=x[group * GS_DEFAULT + i] / scale;
-                int8_t quantized;
+                int quantized;
                 float diff;
                 int quant32;
                 if(quant_value >= 0)
@@ -434,7 +449,7 @@ ZtaStatus GGUF::quantize(float* x, size_t sz, int N, int D,bool reorder,ZUF_QUAN
                 else if(quant32 < (-quantRange))
                     quantized = -quantRange;
                 else
-                    quantized = (int8_t)quant32;
+                    quantized = quant32;
                 diff = (x[group * GS_DEFAULT + i]-((float)quantized * scale));
                 error += diff*diff;
             }
@@ -447,8 +462,20 @@ ZtaStatus GGUF::quantize(float* x, size_t sz, int N, int D,bool reorder,ZUF_QUAN
         scale = found_scale;
         // Convert to bfloat
 #endif
-        float16_t scale_fp16 = F2FP16(scale);
-        assert((scale_fp16 & 0x7fff) < 0x7C00); // Not expecting weight scale to exceed max allowed by FP16
+        float16_t scale_fp16;
+        if(quant==ZUF_QUANT_INT16) {
+            scale_fp16=F2BF(scale);
+            scale = BF2F(scale_fp16);
+        }
+        else {
+            // Scale needs to stay on this range.
+            // ztachip hardware does not support subnormal
+            assert(fabs(scale) > 0.00006103515625f);
+            assert(fabs(scale) < 65504.0f);
+            scale_fp16=F2FP16(scale);
+            scale = FP16_2_F(scale_fp16);
+        }
+        assert(scale != 0);
         if(!reorder) {
             m_qs[group] = scale_fp16;
         }
@@ -464,7 +491,7 @@ ZtaStatus GGUF::quantize(float* x, size_t sz, int N, int D,bool reorder,ZUF_QUAN
         // calculate and write the quantized values
         for (int i = 0; i < GS_DEFAULT; i++) {
             float quant_value=x[group * GS_DEFAULT + i] / scale;
-            int8_t quantized;
+            int quantized;
             int x[64];
             int xx;
             int idx;
@@ -480,7 +507,7 @@ ZtaStatus GGUF::quantize(float* x, size_t sz, int N, int D,bool reorder,ZUF_QUAN
             else if(quant32 < (-quantRange))
                 quantized = -quantRange;
             else
-                quantized = (int8_t)quant32;
+                quantized = quant32;
                 
             if (quant==ZUF_QUANT_INT4) {
                 xx = group * (GS_DEFAULT / 2) + i / 2;
@@ -494,12 +521,15 @@ ZtaStatus GGUF::quantize(float* x, size_t sz, int N, int D,bool reorder,ZUF_QUAN
             if(!reorder) {
                 if(quant==ZUF_QUANT_INT4) {
                     if (pair_idx == 0)
-                        m_qq[xx] = (m_qq[xx] & 0xF0) | ((uint8_t)quantized & 0x0F);
+                        q8[xx] = (q8[xx] & 0xF0) | ((int8_t)quantized & 0x0F);
                     else
-                        m_qq[xx] = (m_qq[xx] & 0x0F) | ((((uint8_t)quantized) << 4) & 0xF0);
+                        q8[xx] = (q8[xx] & 0x0F) | ((((int8_t)quantized) << 4) & 0xF0);
                 } 
                 else {
-                    m_qq[xx] = (uint8_t)quantized;
+                    if(quant==ZUF_QUANT_INT8)
+                        q8[xx] = quantized;
+                    else
+                        q16[xx] = quantized;
                 }
             } else {
                 // Reorder the tensor dimensions for optimum data transfer from DDR to PCORE memory space
@@ -530,12 +560,15 @@ ZtaStatus GGUF::quantize(float* x, size_t sz, int N, int D,bool reorder,ZUF_QUAN
 
                 if(quant==ZUF_QUANT_INT4) {
                     if (pair_idx == 0)
-                        m_qq[idx] = (m_qq[idx] & 0xF0) | ((uint8_t)quantized & 0x0F);
+                        q8[idx] = (q8[idx] & 0xF0) | ((int8_t)quantized & 0x0F);
                     else
-                        m_qq[idx] = (m_qq[idx] & 0x0F) | ((((uint8_t)quantized) << 4) & 0xF0);
+                        q8[idx] = (q8[idx] & 0x0F) | ((((int8_t)quantized) << 4) & 0xF0);
                 }
                 else {
-                    m_qq[idx] = quantized;
+                    if(quant==ZUF_QUANT_INT8)
+                        q8[idx] = quantized;
+                    else
+                        q16[idx] = quantized;
                 }
             }
         }

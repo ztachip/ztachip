@@ -40,6 +40,7 @@
 #include "../apps/gdi/gdi.h"
 #include "../apps/nn/tf.h"
 #include "../apps/llm/llm.h"
+#include "../apps/llm/vision_encoder.h"
 #include "../../micropython/ztachip_port/mpy.h"
 static std::vector<MPY_HANDLE> tensorLst;
 static std::vector<MPY_HANDLE> tensorDisplayLst;
@@ -332,15 +333,27 @@ bool MPY_TENSOR_GetScreenCanvas(MPY_HANDLE _tensor) {
 // API for GraphNode for transformation  
 
 MPY_HANDLE MPY_GraphNodeCopyAndTransform_Create(
+                  MPY_HANDLE input,MPY_HANDLE output,
+                  eMPY_TensorColorSpace color,eMPY_TensorFormat format,eMPY_TensorDataType type,
+                  int x,int y,int w,int h) {
+   return MPY_GraphNodeCopyAndTransform_CreateRegion(input,output,color,format,type,
+                                                     0,0,0,0,x,y,w,h);
+}
+
+MPY_HANDLE MPY_GraphNodeCopyAndTransform_CreateRegion(
                   MPY_HANDLE _tensorInput,
                   MPY_HANDLE _tensorOutput,
                   eMPY_TensorColorSpace _dstColorSpace,
                   eMPY_TensorFormat _dstFormat,
+                  eMPY_TensorDataType _dstDataType,
+                  int clip_x,int clip_y,int clip_w,int clip_h,
                   int _dst_x,int _dst_y,int _dst_w,int _dst_h
 ) {
    GraphNodeColorAndReshape *node;
    TensorObjType dstColorSpace;
    TensorFormat dstFormat;
+   TensorDataType dstDataType;
+
    switch(_dstColorSpace) {
       case eMPY_TensorColorSpaceColor:
          dstColorSpace=TensorObjTypeRGB;
@@ -364,12 +377,32 @@ MPY_HANDLE MPY_GraphNodeCopyAndTransform_Create(
       default:
          return 0;
    }
+   switch(_dstDataType) {
+      case eMPY_TensorDataTypeInt8:
+         dstDataType = TensorDataTypeInt8;
+         break;
+      case eMPY_TensorDataTypeUint8:
+         dstDataType = TensorDataTypeUint8;
+         break;
+      case eMPY_TensorDataTypeInt16:
+         dstDataType = TensorDataTypeInt16;
+         break;
+      case eMPY_TensorDataTypeUint16:
+         dstDataType = TensorDataTypeUint16;
+         break;
+      case eMPY_TensorDataTypeFloat32:
+         dstDataType = TensorDataTypeFloat32;
+         break;
+      default:
+         assert(0);
+   }
    node = new GraphNodeColorAndReshape();
    node->Create((TENSOR *)_tensorInput,
                 (TENSOR *)_tensorOutput,
                 dstColorSpace,
                dstFormat,
-               0,0,0,0,
+               dstDataType,
+               clip_x,clip_y,clip_w,clip_h,
                _dst_x,_dst_y,_dst_w,_dst_h);
    graphNodeLst.push_back((MPY_HANDLE)node);
    return (MPY_HANDLE)node;
@@ -530,11 +563,20 @@ void MPY_GraphNodeLLM_ClearContext(MPY_HANDLE hwd) {
    node->Clear();
 }
 
+void MPY_GraphNodeLLM_Reset(MPY_HANDLE hwd) {
+   GraphNodeLLM *node=(GraphNodeLLM *)hwd;
+   node->Reset();
+}
+
 void MPY_GraphNodeLLM_UserPrompt(MPY_HANDLE hwd,const char *userPrompt) {
    GraphNodeLLM *node=(GraphNodeLLM *)hwd;
-   node->Clear();
    node->ClearStat();
    node->UserPrompt((char *)userPrompt);
+}
+
+void MPY_GraphNodeLLM_VisionPrompt(MPY_HANDLE hwd,MPY_HANDLE _visionTensor) {
+   GraphNodeLLM *node=(GraphNodeLLM *)hwd;
+   node->VisionPrompt((TENSOR *)_visionTensor);
 }
 
 char *MPY_GraphNodeLLM_GetResponse(MPY_HANDLE hwd) {
@@ -542,6 +584,29 @@ char *MPY_GraphNodeLLM_GetResponse(MPY_HANDLE hwd) {
    llm_output = node->m_output;
    node->m_output.clear();
    return (char *)llm_output.c_str();
+}
+
+// Create VisionEncoder graph node
+
+MPY_HANDLE MPY_GraphNodeVisionEncoder_Create(const char *modelFile,
+                                 MPY_HANDLE _inputTensor,
+                                 MPY_HANDLE _outputTensor) {
+   GraphNodeVisionEncoder *node;
+   node = new GraphNodeVisionEncoder();
+   node->Create((TENSOR *)_inputTensor,(TENSOR *)_outputTensor);
+   node->Open(modelFile);
+   graphNodeLst.push_back((MPY_HANDLE)node);
+   return (MPY_HANDLE)node;
+}
+
+void MPY_GraphNodeVisionEncoder_Clear(MPY_HANDLE hwd) {
+   GraphNodeVisionEncoder *node=(GraphNodeVisionEncoder *)hwd;
+   node->Clear();
+}
+
+void MPY_GraphNodeVisionEncoder_Reset(MPY_HANDLE hwd) {
+   GraphNodeVisionEncoder *node=(GraphNodeVisionEncoder *)hwd;
+   node->Reset();
 }
 
 // Delete a graph node

@@ -27,7 +27,7 @@
 
 #define NUM_CAMERA_CAPTURE  4
 
-#define NUM_VIDEO_FRAME     4
+#define NUM_VIDEO_FRAME     2
 
 // Memory mapped of APB bus
 

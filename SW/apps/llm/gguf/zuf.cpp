@@ -118,17 +118,25 @@ ZtaStatus ZUF::Open(const char* fname) {
 #ifdef __WIN32__
     m_buf = 0;
     m_top = 0;
-    fd = _open(fname, O_RDONLY);
-    if (fd < 0)
+    // ZUF is binary. Text-mode Windows reads can translate CRLF and stop at ^Z.
+    FILE* file = fopen(fname, "rb");
+    if (!file)
         return ZtaStatusFail;
-    fstat(fd, &fileStat);
-    sz = fileStat.st_size;
+    if (fseek(file, 0, SEEK_END) != 0) { fclose(file); return ZtaStatusFail; }
+    long length = ftell(file);
+    if (length < (long)sizeof(ZUF_HEADER)) { fclose(file); return ZtaStatusFail; }
+    rewind(file);
+    sz = (size_t)length;
     m_buf = (uint8_t*)malloc(sz+2*BYTE_ALIGNMENT);
+    if (!m_buf) { fclose(file); return ZtaStatusFail; }
     m_top = (uint8_t *)((((size_t)m_buf+BYTE_ALIGNMENT-1)/BYTE_ALIGNMENT)*BYTE_ALIGNMENT);
     p = (uint8_t*)m_top;
-    _read(fd, p, sz);
+    sz2 = fread(p, 1, sz, file);
+    fclose(file);
+    if (sz2 != sz || memcmp(p, ZUF_MAGIC_NUMBER, 8) != 0) {
+        Close(); m_top = 0; return ZtaStatusFail;
+    }
     m_top += sizeof(ZUF_HEADER);
-    _close(fd);
 #else
     printf("Downloading model file %s from TFTP server@10.10.10.10 \r\n", fname);
     sz=NetTftpDownload(0x0a0a0a0a,(char *)fname,(uint8_t *)&h,sizeof(h),false);

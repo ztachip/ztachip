@@ -76,7 +76,13 @@ extern MPY_HANDLE MPY_GraphNodeCopyAndTransform_Create(
                     MPY_HANDLE _tensorOutput,
                     eMPY_TensorColorSpace _dstColorSpace,
                     eMPY_TensorFormat _dstFormat,
+                    eMPY_TensorDataType _dstDataType,
                     int _dst_x,int _dst_y,int _dst_dx,int _dst_dy);
+extern MPY_HANDLE MPY_GraphNodeCopyAndTransform_CreateRegion(
+                    MPY_HANDLE input,MPY_HANDLE output,eMPY_TensorColorSpace color,
+                    eMPY_TensorFormat format,eMPY_TensorDataType type,
+                    int clip_x,int clip_y,int clip_w,int clip_h,
+                    int dst_x,int dst_y,int dst_w,int dst_h);
 extern MPY_HANDLE MPY_GraphNodeGaussian_Create(MPY_HANDLE _inputTensor,MPY_HANDLE _outputTensor);
 extern void MPY_GraphNodeGaussian_SetSigma(MPY_HANDLE _node,float sigma);
 extern MPY_HANDLE MPY_GraphNodeHarris_Create(MPY_HANDLE _inputTensor,MPY_HANDLE _outputTensor);
@@ -92,8 +98,13 @@ extern MPY_HANDLE MPY_GraphNodeLLM_Create(const char *modelFile,
                                             int k,
                                             int maxTokenResponse);
 extern void MPY_GraphNodeLLM_ClearContext(MPY_HANDLE hwd);
+extern void MPY_GraphNodeLLM_Reset(MPY_HANDLE hwd);
 extern void MPY_GraphNodeLLM_UserPrompt(MPY_HANDLE hwd,const char *userPrompt);
+extern void MPY_GraphNodeLLM_VisionPrompt(MPY_HANDLE hwd,MPY_HANDLE _visionTensor);
 char *MPY_GraphNodeLLM_GetResponse(MPY_HANDLE hwd);
+MPY_HANDLE MPY_GraphNodeVisionEncoder_Create(const char *path,MPY_HANDLE input,MPY_HANDLE output);
+void MPY_GraphNodeVisionEncoder_Reset(MPY_HANDLE node);
+void MPY_GraphNodeVisionEncoder_Clear(MPY_HANDLE node);
 extern MPY_HANDLE MPY_GraphNodeNeuralNet_Create(const char *modelFile,
                                                 const char *labelFile,
                                                 MPY_HANDLE _inputTensor,

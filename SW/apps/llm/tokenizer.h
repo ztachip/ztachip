@@ -21,12 +21,18 @@
 
 #include "stdint.h"
 #include <vector>
+#include <string>
 #include "../../base/types.h"
 
 class Tokenizer {
 public:
     Tokenizer();
     virtual ~Tokenizer();
+    // Cancel a prompt while retaining its allocated storage.
+    virtual void Clear() {}
+    // Release only per-prompt state. Vocabulary/index tables remain resident.
+    // SPM uses fixed buffers built with its tables and has no dynamic prompt state.
+    virtual void ClearWorkingMemory() {}
     virtual ZtaStatus StringToToken(char* text, int8_t bos, int8_t eos, std::vector<int> &tokens,int timeout=0)=0;
     virtual char* TokenToString(int prev_token, int token)=0;
 public:
@@ -76,6 +82,8 @@ class TokenizerBFE : public Tokenizer {
 public:
     TokenizerBFE();
     virtual ~TokenizerBFE();
+    void Clear() override;
+    void ClearWorkingMemory() override;
     void Build(uint32_t vocabSize, char* vocab, uint32_t mergeSize, char* merge,uint32_t max_token_length);
     virtual ZtaStatus StringToToken(char* text, int8_t bos, int8_t eos, std::vector<int> &tokens,int timeout=0);
     virtual char* TokenToString(int prev_token, int token);
@@ -92,6 +100,7 @@ private:
     BFE_TokenIndex *sorted_vocab;
     std::vector<std::string> m_s;
     uint8_t *m_shash;
+    size_t m_shashCapacity = 0;
     int m_shashLen;
     int m_nTokens;
     bool m_inProgress;

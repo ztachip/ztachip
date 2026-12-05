@@ -59,7 +59,8 @@ enum ZUF_TYPE {
 
 typedef enum {
     ZUF_QUANT_INT4=0,
-    ZUF_QUANT_INT8=1
+    ZUF_QUANT_INT8=1,
+    ZUF_QUANT_INT16=2
 } ZUF_QUANT;
 
 typedef struct {
@@ -97,6 +98,18 @@ public:
     bool ReadItemBFLOAT(const char* key, float16_t & v);
     bool ReadItemFP16(const char* key, float16_t & v);
     bool ReadItemString(const char* key, char** str);
+    // Non-owning view into the buffer managed by ZUF::Open/Close.
+    bool ReadArrayU32(const char* key, uint32_t& arraySize, uint32_t** array) {
+        ZUF_CONFIG_ELE ele;
+        if (!findKey(key, ele) || ele.type != ZUF_TYPE_UINT32 ||
+            ele.dataLen % sizeof(uint32_t) != 0 ||
+            ele.lstSize != ele.dataLen / sizeof(uint32_t))
+            return false;
+        arraySize = ele.lstSize;
+        *array = static_cast<uint32_t*>(ele.data);
+        return true;
+    }
+
     bool ReadArrayU8(const char* key, uint32_t & arraySize, uint8_t** array);
     bool ReadArrayFloat(const char* key, uint32_t & arraySize, float** array);
     bool ReadArrayBfloat(const char* key, uint32_t & arraySize, float16_t** array);

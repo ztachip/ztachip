@@ -38,11 +38,12 @@ GraphNodeColorAndReshape::GraphNodeColorAndReshape() {
 GraphNodeColorAndReshape::GraphNodeColorAndReshape(TENSOR *input,TENSOR *output,
                                                    TensorObjType _dstColorSpace,
                                                    TensorFormat _dstFormat,
+                                                   TensorDataType _dstDataType,
                                                    int clip_x,int clip_y,
                                                    int clip_w,int clip_h,
                                                    int dst_x,int dst_y,
                                                    int dst_w,int dst_h) : GraphNode() {
-   Create(input,output,_dstColorSpace,_dstFormat,clip_x,clip_y,clip_w,clip_h,dst_x,dst_y,dst_w,dst_h);
+   Create(input,output,_dstColorSpace,_dstFormat,_dstDataType,clip_x,clip_y,clip_w,clip_h,dst_x,dst_y,dst_w,dst_h);
 }
 
 GraphNodeColorAndReshape::~GraphNodeColorAndReshape() {
@@ -52,6 +53,7 @@ GraphNodeColorAndReshape::~GraphNodeColorAndReshape() {
 ZtaStatus GraphNodeColorAndReshape::Create(TENSOR *input,TENSOR *output,
                                           TensorObjType _dstColorSpace,
                                           TensorFormat _dstFormat,
+                                          TensorDataType _dstDataType,
                                           int clip_x,int clip_y,
                                           int clip_w,int clip_h,
                                           int dst_x,int dst_y,
@@ -61,6 +63,7 @@ ZtaStatus GraphNodeColorAndReshape::Create(TENSOR *input,TENSOR *output,
    m_output=output;
    m_dstColorSpace=_dstColorSpace;
    m_dstFormat=_dstFormat;
+   m_dstDataType=_dstDataType;
    m_clip_x=clip_x;
    m_clip_y=clip_y;
    m_clip_w=clip_w;
@@ -102,9 +105,6 @@ ZtaStatus GraphNodeColorAndReshape::Verify() {
          m_dstColorSpace != TensorObjTypeBGR) {
          return ZtaStatusFail;
       } 
-      if(m_spu) 
-         ztaFreeSharedMem(m_spu);
-      m_spu=ztaBuildSpuBundle(1,SpuCallback,0,0,0);
    } else if(m_srcColorSpace==TensorObjTypeMonochromeSingleChannel) {
       // Monochrome with 1 channel
       if(m_nChannel != 1)
@@ -169,10 +169,19 @@ ZtaStatus GraphNodeColorAndReshape::Verify() {
    }
    if(m_dstColorSpace==TensorObjTypeMonochromeSingleChannel) {
       std::vector<int> dim={1,m_dst_h,m_dst_w};
-      m_output->Create(TensorDataTypeUint8,m_dstFormat,objType,dim);
+      m_output->Create(m_dstDataType,m_dstFormat,objType,dim);
    } else {
       std::vector<int> dim={3,m_dst_h,m_dst_w};
-      m_output->Create(TensorDataTypeUint8,m_dstFormat,objType,dim);
+      m_output->Create(m_dstDataType,m_dstFormat,objType,dim);
+   }
+   if(m_dstDataType==TensorDataTypeInt8) {
+      if(m_spu) 
+         ztaFreeSharedMem(m_spu);
+      m_spu=ztaBuildSpuBundle(1,SpuInt8Callback,0,0,0);
+   } else if(m_srcColorSpace==TensorObjTypeYUYV) {
+      if(m_spu) 
+         ztaFreeSharedMem(m_spu);
+      m_spu=ztaBuildSpuBundle(1,SpuUInt8Callback,0,0,0);
    }
    return ZtaStatusOk;
 }
@@ -185,7 +194,7 @@ ZtaStatus GraphNodeColorAndReshape::Execute(int queue,int stepMode) {
          GetJobId(queue),
          (unsigned int)m_input->GetBuf(),
          (unsigned int)m_output->GetBuf(),
-		 (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_spu),
+         (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_spu),
          m_clip_w,
          m_clip_h,
          m_dstfmt,
@@ -200,34 +209,45 @@ ZtaStatus GraphNodeColorAndReshape::Execute(int queue,int stepMode) {
          m_dst_h);
    } else {
       kernel_copy_exe(
-          GetJobId(queue),
-    	  (unsigned int)m_input->GetBuf(),
-    	  (unsigned int)m_output->GetBuf(),
-    	  m_clip_w,
-    	  m_clip_h,
-    	  m_srcfmt,
-    	  m_srcorder,
-    	  m_dstfmt,
-    	  m_dstorder,
-    	  m_src_w,
-    	  m_src_h,
-    	  m_clip_x,
-    	  m_clip_y,
-    	  m_dst_x,
-    	  m_dst_y,
-    	  m_dst_w,
-    	  m_dst_h,
-    	  0);
+         GetJobId(queue),
+         (unsigned int)m_input->GetBuf(),
+         (unsigned int)m_output->GetBuf(),
+         m_clip_w,
+         m_clip_h,
+         m_srcfmt,
+         m_srcorder,
+         m_dstfmt,
+         m_dstorder,
+         m_src_w,
+         m_src_h,
+         m_clip_x,
+         m_clip_y,
+         m_dst_x,
+         m_dst_y,
+         m_dst_w,
+         m_dst_h,
+         (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_spu));
    }
    return ZtaStatusOk;
 }
 
-int16_t GraphNodeColorAndReshape::SpuCallback(int16_t input,void *pparm,uint32_t parm,uint32_t parm2)
+int16_t GraphNodeColorAndReshape::SpuUInt8Callback(int16_t input,void *pparm,uint32_t parm,uint32_t parm2)
 {
    if(input < 0)
       return 0;
    else if(input > 255)
       return 255;
+   else
+      return input;
+}
+
+int16_t GraphNodeColorAndReshape::SpuInt8Callback(int16_t input,void *pparm,uint32_t parm,uint32_t parm2)
+{
+   input = input - 128;
+   if(input < -127)
+      return -127;
+   else if(input > 127)
+      return 127;
    else
       return input;
 }

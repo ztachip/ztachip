@@ -32,17 +32,17 @@ t4=zta.Tensor()
 t5=zta.Tensor()
 t6=zta.Tensor()
 t7=zta.Tensor()
-n1=zta.GraphNodeCopyAndTransform(tensorInput,t1,zta.COLOR,zta.PLANAR);
+n1=zta.GraphNodeCopyAndTransform(tensorInput,t1,zta.COLOR,zta.PLANAR,zta.UINT8);
 n2=zta.GraphNodeResize(t1,t2,320,240);
-n3=zta.GraphNodeCopyAndTransform(t2,tensorOutput,zta.COLOR,zta.INTERLEAVED,0,0) # Display @ r=0,c=0
-n4=zta.GraphNodeCopyAndTransform(t2,t3,zta.MONO1,zta.PLANAR);
+n3=zta.GraphNodeCopyAndTransform(t2,tensorOutput,zta.COLOR,zta.INTERLEAVED,zta.UINT8,0,0) # Display @ r=0,c=0
+n4=zta.GraphNodeCopyAndTransform(t2,t3,zta.MONO1,zta.PLANAR,zta.UINT8);
 n5=zta.GraphNodeCanny(t3,t4);
-n6=zta.GraphNodeCopyAndTransform(t4,tensorOutput,zta.MONO3,zta.INTERLEAVED,0,320) # Display @ r=0,c=320
+n6=zta.GraphNodeCopyAndTransform(t4,tensorOutput,zta.MONO3,zta.INTERLEAVED,zta.UINT8,0,320) # Display @ r=0,c=320
 n7=zta.GraphNodeHarris(t3)
-n8=zta.GraphNodeCopyAndTransform(t2,tensorOutput,zta.COLOR,zta.INTERLEAVED,240,0) # Display @ r=240,c=0
+n8=zta.GraphNodeCopyAndTransform(t2,tensorOutput,zta.COLOR,zta.INTERLEAVED,zta.UINT8,240,0) # Display @ r=240,c=0
 n9=zta.GraphNodeOpticalFlow(t3,t5)
-n10=zta.GraphNodeCopyAndTransform(t5,tensorOutput,zta.COLOR,zta.INTERLEAVED,240,320) # Display @ r=240,c=320
-n11=zta.GraphNodeCopyAndTransform(tensorInput,t6,zta.COLOR,zta.PLANAR);
+n10=zta.GraphNodeCopyAndTransform(t5,tensorOutput,zta.COLOR,zta.INTERLEAVED,zta.UINT8,240,320) # Display @ r=240,c=320
+n11=zta.GraphNodeCopyAndTransform(tensorInput,t6,zta.COLOR,zta.PLANAR,zta.UINT8);
 n12=zta.GraphNodeResize(t6,t7,300,300)
 n13=zta.GraphNodeObjectDetection(t7)
 graph=zta.Graph(n1,n2,n3,n4,n5,n6,n7,n8,n9,n10)

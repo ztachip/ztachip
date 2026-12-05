@@ -69,10 +69,15 @@
 #endif
 #include "../fs/gen/alphabet.c"
 #include "../fs/gen/alphabet2.c"
+#if 0 
 #include "../fs/gen/mobilenet_v2_1_0_224_quant.c"
 #include "../fs/gen/labels_mobilenet_quant_v1_224.c"
+#endif
 #include "../fs/gen/detect.c"
 #include "../fs/gen/labelmap.c"
+#if 1
+#include "../fs/gen/photo.c"
+#endif
 #endif
 #include "../thirdparty/FatFs/ff.h"
 
@@ -170,6 +175,7 @@ int _open(const char *name, int flags, int mode) {
       files[i].curr=0;
       files[i].len=sizeof(alphabet2);
       files[i].body=alphabet2;
+#if 0 
    } else if(strcmp(name,"mobilenet_v2_1_0_224_quant.tflite")==0) {
 	  files[i].status=true;
 	  files[i].curr=0;
@@ -180,6 +186,7 @@ int _open(const char *name, int flags, int mode) {
       files[i].curr=0;
       files[i].len=sizeof(labels_mobilenet_quant_v1_224);
       files[i].body=labels_mobilenet_quant_v1_224;
+#endif
    } else if(strcmp(name,"detect.tflite")==0) {
 	  files[i].status=true;
 	  files[i].curr=0;
@@ -190,6 +197,13 @@ int _open(const char *name, int flags, int mode) {
       files[i].curr=0;
       files[i].len=sizeof(labelmap);
       files[i].body=labelmap;
+#if 1
+   } else if(strcmp(name,"photo.bmp")==0) {
+      files[i].status=true;
+      files[i].curr=0;
+      files[i].len=sizeof(photo);
+      files[i].body=photo;
+#endif
 #ifdef ZTACHIP_UNIT_TEST
    } else if(strcmp(name,"optical_flow_1_in")==0) {
       files[i].status=true;

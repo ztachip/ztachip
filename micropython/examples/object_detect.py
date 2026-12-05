@@ -17,10 +17,10 @@ tensorInput = zta.TensorCamera()
 tensorOutput = zta.TensorDisplay()
 t1 = zta.Tensor()
 t2 = zta.Tensor()
-n1=zta.GraphNodeCopyAndTransform(tensorInput,t1,zta.COLOR,zta.PLANAR)
+n1=zta.GraphNodeCopyAndTransform(tensorInput,t1,zta.COLOR,zta.PLANAR,zta.UINT8)
 n2=zta.GraphNodeResize(t1,t2,300,300)
 n3=zta.GraphNodeObjectDetection(t2)
-n4=zta.GraphNodeCopyAndTransform(tensorInput,tensorOutput,zta.COLOR,zta.INTERLEAVED)
+n4=zta.GraphNodeCopyAndTransform(tensorInput,tensorOutput,zta.COLOR,zta.INTERLEAVED,zta.UINT8)
 graph=zta.Graph(n1,n2,n3,n4)
 while (zta.ButtonState()==0):
    if(zta.CameraCapture()) :

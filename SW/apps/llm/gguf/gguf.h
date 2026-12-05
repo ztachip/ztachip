@@ -18,7 +18,6 @@
 
 #ifndef __GGUF_H_
 #define __GGUF_H_
-
 #include <assert.h>
 #include <stdlib.h>
 #include <ctype.h>

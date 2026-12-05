@@ -1,3 +1,21 @@
+//----------------------------------------------------------------------------
+// Copyright [2014] [Ztachip Technologies Inc]
+//
+// Author: Vuong Nguyen
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except IN compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to IN writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//------------------------------------------------------------------------------
+
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -231,6 +249,7 @@ TokenizerBFE::TokenizerBFE() : Tokenizer() {
 }
 
 TokenizerBFE::~TokenizerBFE() {
+    ClearWorkingMemory();
     if (m_vocab)
         free(m_vocab);
     if (m_merge)
@@ -241,8 +260,23 @@ TokenizerBFE::~TokenizerBFE() {
         free(m_token);
     if(sorted_vocab)
         free(sorted_vocab);
-    if(m_shash)
-        free(m_shash);
+}
+
+void TokenizerBFE::Clear() {
+    for (auto& piece : m_s) piece.clear();
+    m_shashLen = m_nTokens = 0;
+    m_inProgress = false;
+}
+
+void TokenizerBFE::ClearWorkingMemory() {
+    // Empty swap releases both the string allocations and vector capacity;
+    // clear() alone would leave a live allocation between graph workspaces.
+    std::vector<std::string>().swap(m_s);
+    free(m_shash);
+    m_shash = nullptr;
+    m_shashCapacity = 0;
+    m_shashLen = m_nTokens = 0;
+    m_inProgress = false;
 }
 
 void TokenizerBFE::Build(uint32_t vocabSize, char* vocab,uint32_t mergeSize, char *merge,uint32_t max_token_length) {
@@ -291,40 +325,29 @@ void TokenizerBFE::Build(uint32_t vocabSize, char* vocab,uint32_t mergeSize, cha
 }
 
 char *TokenizerBFE::TokenToString(int prev_token,int token) {
-    char* src, * dst;
-    if(token==m_special.NL) {
-        m_token[0]='\r';
-        m_token[1]='\n';
-        m_token[2]=0;
-        return m_token;
-    }
-    src = m_vocab[token];
-    dst = m_token;
-    assert(token < (int)m_vocabSize && token >= 0);
+    (void)prev_token;
+    assert(token >= 0 && token < (int)m_vocabSize);
+    const unsigned char* src = (const unsigned char*)m_vocab[token];
+    char* dst = m_token;
+    // Invert the byte-level BPE alphabet, including spaces/newlines and UTF-8
+    // byte pieces. Console CRLF conversion belongs to the LLM's output path.
     while (*src) {
-        if ((uint8_t)(*src) == 0xc4 && (uint8_t)(src[1]) == 0xa0) {
-            *dst = ' ';
-            src += 2;
-            dst++;
-        }
-        else {
-            *dst = *src;
-            dst++;
-            src++;
-        }
+        unsigned code = *src++;
+        if (code >= 0xc2 && code <= 0xc5 && (*src & 0xc0) == 0x80)
+            code = ((code & 0x1f) << 6) | (*src++ & 0x3f);
+        if (code >= 256 && code <= 288) code -= 256;
+        else if (code >= 289 && code <= 322) code -= 162;
+        else if (code == 323) code = 173;
+        *dst++ = char(code);
     }
     *dst = 0;
     return m_token;
 }
 
 ZtaStatus TokenizerBFE::StringToToken(char* text,int8_t bos,int8_t eos,std::vector<int> &tokens,int timeout) {
-    int count = 0;
     int i,r;
     bool merged;
-    int maxCount=0;
     uint32_t tick,tock;
-    int match1=0;
-    int match2=0;
     uint8_t *p,*p2;
     
     if(timeout > 0)
@@ -332,27 +355,32 @@ ZtaStatus TokenizerBFE::StringToToken(char* text,int8_t bos,int8_t eos,std::vect
 
     // Convert text into tokens, keeping space as its own symbol
     if(text) {
-        m_s.clear();
-        if(m_shash)
-            free(m_shash);
-        m_shash = (uint8_t *)malloc(strlen(text) + 1);
+        Clear();
+        const size_t length = strlen(text);
+        if (length + 1 > m_shashCapacity) {
+            uint8_t* hash = (uint8_t*)realloc(m_shash,length + 1);
+            if (!hash) return ZtaStatusFail;
+            m_shash = hash;
+            m_shashCapacity = length + 1;
+        }
+        if (m_s.size() < length) m_s.resize(length);
 
         m_shashLen = 0;
         m_nTokens = 0;
 
-        for (i = 0; i < (int)strlen(text); i++) {
-            char buf[8];
-            if (text[i] == ' ') {
-                m_s.push_back(std::string("\xc4\xa0"));
-                m_shash[m_shashLen++]=hashFunc((char*)"\xc4\xa0");
-                m_nTokens++;
-            }
-            else {
-                sprintf(buf, "%c", text[i]);
-                m_s.push_back(std::string(buf));
-                m_shash[m_shashLen++]=hashFunc(buf);
-                m_nTokens++;
-            }
+        for (size_t i = 0; i < length; ++i) {
+            // Map each UTF-8 byte into the same byte-level BPE alphabet that
+            // TokenToString decodes, including spaces and control characters.
+            unsigned code = static_cast<unsigned char>(text[i]);
+            if (code <= 32) code += 256;
+            else if (code >= 127 && code <= 160) code += 162;
+            else if (code == 173) code = 323;
+            char buf[3] = {};
+            if (code < 128) buf[0] = char(code);
+            else { buf[0] = char(0xc0 | (code >> 6)); buf[1] = char(0x80 | (code & 0x3f)); }
+            m_s[i] = buf;
+            m_shash[m_shashLen++] = hashFunc(buf);
+            ++m_nTokens;
         }
         m_inProgress=true;
     }
@@ -375,12 +403,13 @@ ZtaStatus TokenizerBFE::StringToToken(char* text,int8_t bos,int8_t eos,std::vect
                     continue;
                 if (strcmp(m_s[i].c_str(), m_merge[r].first) == 0 &&
                     strcmp(m_s[i + 1].c_str(), m_merge[r].second) == 0) {
-                    m_s[i] = m_s[i] + m_s[i + 1];
-                    m_s.erase(m_s.begin() + i + 1);
-                    m_nTokens--;
+                    m_s[i] += m_s[i + 1];
+                    // Shift live pieces without destroying retained string buffers.
+                    for (int j=i+1;j+1<m_nTokens;++j) m_s[j].swap(m_s[j+1]);
+                    m_s[--m_nTokens].clear();
                     p[0] = p[0] + p[1];
                     if((m_shashLen-i-2) > 0)
-                        memcpy(&p[1], &p[2],(m_shashLen-i-2));
+                        memmove(&p[1], &p[2],(m_shashLen-i-2));
                     m_shashLen--;
                     merged = true;
                     break;
@@ -393,7 +422,7 @@ ZtaStatus TokenizerBFE::StringToToken(char* text,int8_t bos,int8_t eos,std::vect
     if(merged) {
         return ZtaStatusPending;
     }
-    for (i = 0; i < (int)m_s.size(); i++) {
+    for (i = 0; i < m_nTokens; i++) {
         int id=lookupToken((char *)m_s[i].c_str());
         if(id >= 0)
             tokens.push_back(id);        

@@ -30,4 +30,7 @@ typedef enum {
 
 typedef uint16_t float16_t;
 
+typedef uint16_t bfloat_t;
+
+
 #endif

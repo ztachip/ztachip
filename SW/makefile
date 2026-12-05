@@ -71,8 +71,10 @@ SRCS = 	base/newlib.c \
 	apps/nn/kernels/fcn.m.c \
 	apps/nn/kernels/objdet.m.c \
 	apps/llm/kernels/llm.m.c \
+	apps/llm/kernels/vlm.m.c \
 	apps/llm/reference/llm_ref.c \
 	apps/llm/llm.cpp \
+	apps/llm/vision_encoder.cpp \
 	apps/llm/tokenizer.cpp \
 	apps/llm/gguf/gguf.cpp \
 	apps/llm/gguf/zuf.cpp \

@@ -152,3 +152,7 @@ write_c_array("alphabet", raw_data)
 
 raw_data = read_file("alphabet2.bmp")
 write_c_array("alphabet2", raw_data)
+
+raw_data = read_file("photo.bmp")
+write_c_array("photo", raw_data)
+

@@ -31,32 +31,35 @@ class GraphNodeColorAndReshape : public GraphNode {
 public:
    GraphNodeColorAndReshape();
    GraphNodeColorAndReshape(TENSOR *input,TENSOR *output,
-                            TensorObjType _dstColorSpace,
-                            TensorFormat _dstFormat,
-                            int clip_x=0,
-                            int clip_y=0,
-                            int clip_w=0,
-                            int clip_h=0,
-                            int dst_x=0,
-                            int dst_y=0,
-                            int dst_w=0,
-                            int dst_h=0);
+                           TensorObjType _dstColorSpace,
+                           TensorFormat _dstFormat,
+                           TensorDataType _dstDataType,
+                           int clip_x=0,
+                           int clip_y=0,
+                           int clip_w=0,
+                           int clip_h=0,
+                           int dst_x=0,
+                           int dst_y=0,
+                           int dst_w=0,
+                           int dst_h=0);
    virtual ~GraphNodeColorAndReshape();
    ZtaStatus Create(TENSOR *input,TENSOR *output,
-                    TensorObjType dstColorSpace,
-                    TensorFormat _dstFormat,
-                    int clip_x=0,
-                    int clip_y=0,
-                    int clip_w=0,
-                    int clip_h=0,
-                    int dst_x=0,
-                    int dst_y=0,
-                    int dst_w=0,
-                    int dst_h=0);
+                  TensorObjType dstColorSpace,
+                  TensorFormat _dstFormat,
+                  TensorDataType _dstDataType,
+                  int clip_x=0,
+                  int clip_y=0,
+                  int clip_w=0,
+                  int clip_h=0,
+                  int dst_x=0,
+                  int dst_y=0,
+                  int dst_w=0,
+                  int dst_h=0);
    virtual ZtaStatus Verify();
    virtual ZtaStatus Execute(int queue,int stepMode);
 private:
-   static int16_t SpuCallback(int16_t input,void *pparm,uint32_t parm,uint32_t parm2);
+   static int16_t SpuInt8Callback(int16_t input,void *pparm,uint32_t parm,uint32_t parm2);
+   static int16_t SpuUInt8Callback(int16_t input,void *pparm,uint32_t parm,uint32_t parm2);
    void Cleanup();
 private:
    TENSOR *m_input;
@@ -64,6 +67,7 @@ private:
    TensorObjType m_srcColorSpace;
    TensorObjType m_dstColorSpace;
    TensorFormat m_dstFormat;
+   TensorDataType m_dstDataType;
    int m_srcorder;   
    int m_srcfmt;
    int m_dstorder;

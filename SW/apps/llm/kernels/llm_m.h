@@ -21,10 +21,12 @@
 
 #include "stdint.h"
 #include "../../../base/types.h"
+#include "../../../base/tensor.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
 
 extern void kernel_llm_matmul_q4_exe(int _req_id,
                                 int N,int D,int GS,
@@ -42,9 +44,60 @@ extern void kernel_llm_matmul_q8_exe(int _req_id,
                                 float16_t *w_s,
                                 float16_t *result);
 
+extern void kernel_llm_linear_exe(
+                                int _req_id,
+                                int tokens,
+                                int N,
+                                int D,
+                                int GS, 
+                                int16_t *x_v,
+                                float16_t *x_s,
+                                int8_t *w_v,
+                                float16_t *w_s,
+                                float *result,
+                                float *bias,
+                                float scale);
+
+extern void kernel_llm_linear_i16_exe(
+                                int _req_id,
+                                int tokens,
+                                int N,
+                                int D,
+                                int GS, 
+                                int16_t *x_v,
+                                float16_t *x_s,
+                                int16_t *w_v,
+                                float16_t *w_s,
+                                float *result,
+                                float *bias,
+                                float scale);
+
+// Strided token rows; logical matrix dimensions remain N (input) and D (output).
+// input_stride is in INT16 elements and must be >= N and divisible by GS.
+// The activation-scale row stride is input_stride/GS BF16 elements.
+// output_stride is in float elements and must be >= D.
+
+extern void kernel_llm_linear_i16_strided_exe(
+                                int _req_id,
+                                int tokens,
+                                int N,
+                                int D,
+                                int GS,
+                                int16_t *x_v,
+                                float16_t *x_s,
+                                int16_t *w_v,
+                                float16_t *w_s,
+                                float *result,
+                                float *bias,
+                                float scale,
+                                int input_stride,
+                                int output_stride);
+
+extern void kernel_llm_f32_gelu_exe(float *x,int N);
+
 extern void kernel_llm_dot_product_exe(int reqId,int N,int K,float16_t *x1,float16_t *_x2,int _x2_dim,float16_t *_y,float scale);
 
-extern void kernel_llm_quantize_exe(int reqId,int N,float16_t *x,float16_t *s,int16_t *q);
+extern void kernel_llm_quantize_exe(int reqId,int N,void *x,TensorDataType xmt,float16_t *s,int16_t *q);
 
 extern void kernel_llm_dot_product2_exe(int reqId,int N,int K,float16_t *x1,float16_t *_x2,int _x2_dim,float16_t *_y);
 
@@ -54,7 +107,11 @@ extern void kernel_llm_sine_exe(int reqId,int N,float *x,float scale,float *y);
 
 extern void kernel_llm_SwiGLU_exe(int reqId,float16_t *hb,float16_t *hb2,int N); 
 
+extern void kernel_llm_f32_SwiGLU_exe(int reqId,float *hb,float *hb2,int N);
+
 extern void kernel_llm_softmax_exe(float16_t *x,int N);
+
+extern void kernel_llm_f32_softmax_exe(float *x,int N);
 
 extern void kernel_llm_rms_exe(int reqId,int N,float N_reciprocal,float16_t *x,bool x_is_fp16,float16_t *o,float *w);
 
@@ -62,12 +119,45 @@ extern void kernel_llm_rope_exe(int reqId,int N,float *fcr,float *fci,float16_t 
 
 extern void kernel_llm_residual_exe(int reqId,int N,float16_t *x,bool x_is_fp16,float16_t *y,float16_t *xb);
 
+extern void kernel_llm_f32_residual_exe(int reqId,int N,const float *x,float *y,const float *xb);
+
 extern int kernel_llm_find_max(float16_t *x,uint32_t N);
 
 extern int kernel_llm_find_k_max(float16_t *x,uint32_t N,int K,float scale,int *top,float16_t *topp);
 
 extern void kernel_llm_done();
 
+extern void kernel_llm_layer_norm_exe(int reqId,int tokens,int N,float N_reciprocal,
+                                const float *x,float *o,const float *w,
+                                const float *b,float epsilon);
+
+extern void kernel_llm_f32_pixel_shuffle_exe(int reqId,int grid,int width,int scale,
+                                       const float *x,float *y);
+
+extern void kernel_llm_projection_exe(int reqId,int8_t *img,float *output,int16_t *weight,
+                                 float *weight_scale,float *position,int imageWidth,int imageHeight);
+
+extern void kernel_llm_quantize_reorder(int reqID,int N,int D,float *x,float16_t *s,int16_t *q);
+
+// Logical FP32 input x[D][N]: x[row*row_stride + col*col_stride].
+// Strides are in float elements. Supported views have either col_stride=1
+// with row_stride>=N, or row_stride=1 with col_stride>=D (transposed view).
+// Writes INT16 values and BF16 scales, group 32, in the target weight layout.
+
+extern void kernel_llm_quantize_reorder_strided(
+                                int reqID,
+                                int N,
+                                int D,
+                                const float *x,
+                                float16_t *s,
+                                int16_t *q,
+                                int row_stride,
+                                int col_stride);
+
+extern void kernel_llm_token_embedding_exe(int reqId,int N,int _GS,
+                                    const int8_t *weight,
+                                    const float16_t *scales,
+                                    float16_t *output);
 #ifdef __cplusplus
 }
 #endif

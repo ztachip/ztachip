@@ -430,6 +430,10 @@
 
 #define INT16  3   // 16bit data type to encode 12-bit integer
 
+// Internal source encoding for PACK32 DTYPE(INT16)PCORE: type 00, width 16.
+// Keep the public tensor datatype INT16; only the PCORE read mode changes.
+#define DP_DATA_TYPE_PACK32  1
+
 #define FLOAT8  0   // 8bit float
 
 #define INT8  2   // int8, sign extension for MSB
@@ -496,7 +500,7 @@
 
 #define FPU_SET_W_INT16  32
 
-#define FPU_SET_W_ZFP16  48
+#define FPU_SET_W_INT32  48
 
 #define FPU_SET_W_FP16   64
 

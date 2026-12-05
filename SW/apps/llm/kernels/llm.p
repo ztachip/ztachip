@@ -21,23 +21,35 @@
 #include "llm_p.h"
 
 _share vint16 llm::x[2];
+vint16 llm::y[2];
 vint16 llm::w[LLM_GS];
 vint32 llm::acc;
-vint16 llm::y;
 
 
-// Start dotproduct of weight(in Q4) with activation (in Q8)
-// We do this per block of 32 weights and 32 activation
-// Reset accumulator=0
+// --------------------------------------------------------------------------
+// llm::matmul_begin
+//
+// Reset acc[l]=0 for each output lane l before one quantization group.
+// Activations are INT16, weights are signed INT4. Shared x contains 16
+// activation values; thread-private weight vectors correspond to output lanes.
+// No input load, scale application or floating conversion occurs here.
+// --------------------------------------------------------------------------
 
 _kernel_ void llm::matmul_begin() {
    acc = 0;
 }
 
-// Dot product between weights (in Q4) with activation (in Q8)
-// We do this in a block of 32 weights and 32 activations
-// 2 4-bit weights are packed into 1 integer
-
+// --------------------------------------------------------------------------
+// llm::matmul
+//
+// Accumulate a 16-element input block, NOT a whole 32-element group.
+// For output lane l: acc[l] += SUM(k=0..15) X[k]*W[k,l], where
+//   X[k]=x[k/8][k%8] (signed INT16),
+//   W[k,l]=N(k%4)(w[k/4,l]) (signed INT4).
+// N0..N3 sign-extend consecutive low-to-high nibbles; B0/B1 sign-extend bytes.
+// Caller reloads each block; for GS=32 two calls complete one group.
+// Weights are reused across activation products; output lanes are independent.
+// --------------------------------------------------------------------------
 
 _kernel_ void llm::matmul() {
    int i;
@@ -60,28 +72,50 @@ _kernel_ void llm::matmul() {
    acc += N3(w[3])*x[1][7]; 
 }
 
-// Dot product is done
-// Convert integer accumulator result to bfloat format
+// --------------------------------------------------------------------------
+// llm::matmul_end
+//
+// Export accumulator bits: y[0,l]=ACC_LO(acc[l]), y[1,l]=ACC_HI(acc[l]).
+// PACK32 in llm.m joins the halves into signed INT32 words. This does NOT
+// convert the sum to BF16. The FPU subsequently converts INT32 and applies
+// group scales. Call after all blocks of the group; accumulator is not reset.
+// --------------------------------------------------------------------------
 
 _kernel_ void llm::matmul_end() { 
-   y = CONV_BFLOAT(acc); 
+   y[0] = ACC_LO(acc); 
+   y[1] = ACC_HI(acc); 
 }
 
 _share vint16 llm_q8::x[2];
+vint16 llm_q8::y[2];
 vint16 llm_q8::w[LLM_GS];
 vint32 llm_q8::acc;
-vint16 llm_q8::y;
 
-// Start dotproduct of weight(in Q8) with activation (in Q8)
-// We do this per block of 32 weights and 32 activation
-// Reset accumulator=0
+
+// --------------------------------------------------------------------------
+// llm_q8::matmul_begin
+//
+// Reset acc[l]=0 for each output lane l before one quantization group.
+// Activations are INT16, weights are signed INT8. Shared x contains 16
+// activation values; thread-private weight vectors correspond to output lanes.
+// No input load, scale application or floating conversion occurs here.
+// --------------------------------------------------------------------------
 
 _kernel_ void llm_q8::matmul_begin() { 
    acc = 0;
 }
 
-// Dot product between weights (in Q8) with activation (in Q8)
-// We do this in a block of 32 weights and 32 activations
+// --------------------------------------------------------------------------
+// llm_q8::matmul
+//
+// Accumulate a 16-element input block, NOT a whole 32-element group.
+// For output lane l: acc[l] += SUM(k=0..15) X[k]*W[k,l], where
+//   X[k]=x[k/8][k%8] (signed INT16),
+//   W[k,l]=B(k%2)(w[k/2,l]) (signed INT8).
+// N0..N3 sign-extend consecutive low-to-high nibbles; B0/B1 sign-extend bytes.
+// Caller reloads each block; for GS=32 two calls complete one group.
+// Weights are reused across activation products; output lanes are independent.
+// --------------------------------------------------------------------------
 
 _kernel_ void llm_q8::matmul() { 
    acc += B0(w[0])*x[0][0];
@@ -102,15 +136,33 @@ _kernel_ void llm_q8::matmul() {
    acc += B1(w[7])*x[1][7]; 
 }
 
-// Dot product between weights and activation is done
-// Convert integer accumulator result to bfloat format
+// --------------------------------------------------------------------------
+// llm_q8::matmul_end
+//
+// Export accumulator bits: y[0,l]=ACC_LO(acc[l]), y[1,l]=ACC_HI(acc[l]).
+// PACK32 in llm.m joins the halves into signed INT32 words. This does NOT
+// convert the sum to BF16. The FPU subsequently converts INT32 and applies
+// group scales. Call after all blocks of the group; accumulator is not reset.
+// --------------------------------------------------------------------------
 
 _kernel_ void llm_q8::matmul_end() { 
-   y = CONV_BFLOAT(acc);
+   y[0] = ACC_LO(acc);
+   y[1] = ACC_HI(acc);
 }
 
 vint16 llm_dotproduct::x[12];
 
+// --------------------------------------------------------------------------
+// llm_dotproduct::dummy
+//
+// No-op anchor for the llm_dotproduct register namespace: x[0]=x[0].
+// x[12] is thread-private vector storage used by dot_product2's transfer-based
+// transpose. This function performs no dot product and is not launched by
+// that worker; it gives the storage namespace a kernel definition.
+// --------------------------------------------------------------------------
+
 _kernel_ void llm_dotproduct::dummy() {
     x[0]=x[0];
 }
+
+
