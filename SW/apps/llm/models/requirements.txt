@@ -1,0 +1,5 @@
+# Versions used for the full checkpoint reproduction test (Python 3.12).
+numpy==2.3.5
+tokenizers==0.23.3
+Jinja2==3.1.6
+huggingface_hub==1.33.0
