@@ -252,7 +252,7 @@ Connect the camera module to the Arty A7 board as shown below.
 
 ### 3.2 Open the Serial Port
 
-When running the ztachip MicroPython image, connect to the serial port provided through the Arty A7 USB interface.
+Both demos accept input through the Arty A7 USB serial port. For MicroPython, configure Enter to send only a carriage return (CR).
 
 Serial-port flow control must be disabled.
 
@@ -319,24 +319,24 @@ Keep OpenOCD running while using GDB.
 
 ### 3.5 Demo Preparation
 
-The demo requires LLM model files to be available.
+The chatbot loads two ZUF files over Ethernet. On the host PC, start in the repository root with 64-bit Python 3.11 or later. Use a fresh output directory.
 
-A **TFTP server** must be running on the PC Ethernet interface connected to the Arty A7 board.
-
-Configure the PC Ethernet interface with the following IP address:
-
-```text
-10.10.10.10
+```bash
+cd SW/apps/llm/models
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python generate_zuf.py --out-dir generated --embedding INT8 --fp16-subnormals off
 ```
 
-Copy the following two model files into the TFTP server's download directory:
+The [generator](../SW/apps/llm/models/generate_zuf.py) downloads a pinned revision of `HuggingFaceTB/SmolVLM2-256M-Video-Instruct` from Hugging Face. The defaults match the demo firmware. The text model uses INT8 token embeddings, and the generator sets FLOAT16 subnormals to zero in both models because the target FPU does not support them. See the [model instructions](../SW/apps/llm/models/README.md) for Windows setup or a local checkpoint.
 
-- [SMOLLM2.ZUF](https://github.com/ztachip/ztachip/releases/download/AI_agents/SMOLLM2.ZUF)
-- [SMOLFC.ZUF](https://github.com/ztachip/ztachip/releases/download/AI_agents/SMOLFC.ZUF)
+Set the PC Ethernet interface connected to the board to `10.10.10.10`. Copy these files directly into the TFTP server's root directory, preserving the filenames and case.
 
-These files contain quantized versions of the LLM models.
+- `generated/TEXT_ZTA.ZUF` contains the language model and tokenizer.
+- `generated/VISION_ZTA_Z.ZUF` contains the vision encoder and projector.
 
-See the [Model Quantization Procedure](QuantizeProcedure.md) for instructions on creating the quantized models.
+Start the TFTP server on that interface and keep it running while the board downloads the models.
 
 ### 3.6 Upload the Software Image with GDB
 
@@ -379,17 +379,24 @@ load
 
 ### 3.8 Run the Program
 
-After the program has been successfully loaded, run it from the GDB prompt:
+After GDB finishes loading the program, resume execution at the GDB prompt.
 
 ```gdb
 continue
 ```
 
-If running in bare-metal mode, press any button to move between different vision/LLM demos.
+- **Bare metal** starts in chatbot mode. Press a board button to cycle through the demos.
+- **MicroPython** starts at the serial console. Press **Ctrl+E**, paste [chatbot.py](../micropython/examples/chatbot.py), then press **Ctrl+D** to run it. A board button returns you to the console.
 
-If running in MicroPython mode, at the serial console, hit CTRL+E, then paste one of the Python programs from this [folder](../micropython/examples) and hit CTRL+D to run. Then hit any button to stop and return to the Python console.
+Wait for the models to download and the input cursor to appear on the display. For text-only chat, type a question in the serial terminal and press Enter.
 
-A demonstration showing how to run the demo is available in this [video](https://www.youtube.com/watch?v=ng0nCEYE6fc&t=499s).
+To ask about the camera image, enter `$IMAGE` on a line by itself. Wait for `Ask something about the image`, then enter a question such as `What do you see?`
+
+The first question processes the image tokens. Later questions reuse the same image, but each starts without the previous questions and answers. Enter `$IMAGE` again to capture a new frame.
+
+**Any key cancels image processing or answer generation.** Wait for the cursor before typing the next command.
+
+[Demo video](https://www.youtube.com/watch?v=ng0nCEYE6fc&t=499s) · [More MicroPython examples](../micropython/examples)
 
 ### 3.9 Benchmark
 

@@ -139,6 +139,12 @@ def render(md):
                     continue
                 indent = len(lines[i]) - len(lines[i].lstrip())
                 text = re.sub(r'^\s*-\s+', '', lines[i])
+                # Keep wrapped prose in the list item until a new block starts.
+                i += 1
+                while i < len(lines) and lines[i].strip() and \
+                        not re.match(r'^\s*(?:-\s+|#{1,6}\s|```|\||<|---\s*$)', lines[i]):
+                    text += ' ' + lines[i].strip()
+                    i += 1
                 while depth_stack and indent < depth_stack[-1]:
                     out.append('</ul>')
                     depth_stack.pop()
@@ -146,7 +152,6 @@ def render(md):
                     out.append('<ul>')
                     depth_stack.append(indent)
                 out.append(f'<li>{inline(text)}</li>')
-                i += 1
             for _ in depth_stack:
                 out.append('</ul>')
             continue

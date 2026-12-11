@@ -8,7 +8,7 @@
 - [1. Introduction](#1-introduction)
   - [1.1 Tensor objects](#11-tensor-objects)
   - [1.2 GraphNode objects](#12-graphnode-objects)
-    - [1.2.1 GraphNodeCopyAndTransform](#121-graphnodecopyandtransforminputoutputcolorformatrowcol)
+    - [1.2.1 GraphNodeCopyAndTransform](#121-graphnodecopyandtransform)
     - [1.2.2 GraphNodeCanny](#122-graphnodecannyinputoutput)
     - [1.2.3 GraphNodeGaussian](#123-graphnodegaussianinputoutput)
     - [1.2.4 GraphNodeHarris](#124-graphnodeharrisinput)
@@ -16,10 +16,13 @@
     - [1.2.6 GraphNodeResize](#126-graphnoderesizewidthheight)
     - [1.2.7 GraphNodeImageClassifier](#127-graphnodeimageclassifierinput)
     - [1.2.8 GraphNodeObjectDetection](#128-graphnodeobjectdetectioninput)
+    - [1.2.9 GraphNodeLLM](#129-graphnodellm)
+    - [1.2.10 GraphNodeVisionEncoder](#1210-graphnodevisionencoder)
 - [2. Graph object](#2-graph-object)
   - [2.1 Graph.Run](#21-graphrun)
   - [2.2 Graph.RunWithTimeout](#22-graphrunwithtimeouttimeout_in_ms)
   - [2.3 Graph.IsBusy](#23-graphisbusy)
+  - [2.4 Graph.Abort](#24-graphabort)
 - [3. Drawing functions](#3-drawing-functions)
   - [3.1 zta.CanvasDrawText](#31-ztacanvasdrawtexttextrowcol)
   - [3.2 zta.CanvasDrawPoint](#32-ztacanvasdrawpointrc)
@@ -67,9 +70,11 @@ There are 3 types of tensors to be created by the functions below
 
 ### 1.2 GraphNode objects
 
-#### 1.2.1 GraphNodeCopyAndTransform(input,output,color,format,[row,col])
+<a id="121-graphnodecopyandtransforminputoutputcolorformatrowcol"></a>
 
-This GraphNode performs data copy from input tensor to output tensor. Perform some color and format conversion if required.
+#### 1.2.1 GraphNodeCopyAndTransform
+
+`zta.GraphNodeCopyAndTransform(input, output, color, format, dtype)` copies and converts a tensor. Append either `row, col` for display placement or eight region arguments as in the [vision encoder example](#1210-graphnodevisionencoder).
 
 Parameters:
 
@@ -79,7 +84,10 @@ Parameters:
 | output | output tensor from this GraphNode |
 | color | color of the resulted output tensor<br>zta.MONO1: Single channel monochrome<br>zta.MONO3: 3-channel monochrome where R,G,B channels have same value.<br>zta.COLOR: 3-channel RGB color. |
 | format | Format of the resulted output tensor<br>zta.PLANAR: channels are separated as RRR....GGG....BBB....<br>zta.INTERLEAVED: channels are separated as RGBRGBRGB.... |
-| row,col | Apply when output tensor is DisplayTensor. Specify where on the display to copy the tensor to. If not specified then [0,0] is assumed. |
+| dtype | Output element type, for example `zta.UINT8` or `zta.INT8`. |
+| row, col | Display position, defaulting to (0, 0). |
+| clip_x, clip_y, clip_w, clip_h | Source rectangle in pixels. |
+| dst_x, dst_y, dst_w, dst_h | Destination origin and output dimensions in pixels. |
 
 #### 1.2.2 GraphNodeCanny(input,output)
 
@@ -165,29 +173,88 @@ Parameters:
 | --- | --- |
 | input | Input tensor. This node expects input to have color=zta.COLOR and format=zta.PLANAR and image size=300x300 |
 
+#### 1.2.9 GraphNodeLLM
+
+`zta.GraphNodeLLM(modelFile, systemPrompt, temperature, top_p, min_p, top_k, maxTokenResponse)` loads the text model and queues the system prompt. Pass all seven arguments in order. A temperature of zero selects greedy decoding and ignores the three sampling filters. This example limits each reply to 40 tokens.
+
+```python
+import zta
+
+system = "You are a helpful assistant"
+llm = zta.GraphNodeLLM("TEXT_ZTA.ZUF", system, 0.0, 0.0, 0.0, 0, 40)
+chat = zta.Graph(llm)
+
+def ask(question):
+    llm.UserPrompt(question)
+    while True:
+        chat.RunWithTimeout(40)
+        print(llm.Response(), end="")
+        if not chat.IsBusy():
+            break
+    print()
+    llm.Clear()
+```
+
+Call `ask("What is a neural network?")` for text chat. Prompts run in submission order when the graph executes. Only a user prompt requests an answer.
+
+| Method | Effect |
+| --- | --- |
+| `SystemPrompt(text)` | Queue the initial instructions on an empty context. Call once after `Reset()`. |
+| `VisionPrompt(tokens)` | Place one image after the system prompt, replacing the previous image and dialogue. Keep the tensor alive and unchanged through the first answer. |
+| `UserPrompt(text)` | Queue a question after the pending system and image prompts. No separate graph run is needed between prompts. |
+| `Response()` | Return and remove the text generated since the last read. Read once more after the final execution slice before clearing. |
+| `Clear()` | Discard queued requests, unprocessed input, unread output and dialogue. Rewind the key/value (KV) cache to the completed system and image tokens. Keep working memory allocated. |
+| `Reset()` | Also discard the entire KV cache and release working memory. The weights and tokenizer stay loaded. |
+
+#### 1.2.10 GraphNodeVisionEncoder
+
+`zta.GraphNodeVisionEncoder(modelFile, image, tokens)` converts a planar RGB INT8 image of shape `[3, 512, 512]` to `[64, 576]` FP32 image embeddings. Use separate input and output tensors. Each input channel uses `max(-127, pixel - 128)` for an unsigned 8-bit pixel. The copy node below centers the 512 × 512 region on the 640 × 480 camera frame.
+
+```python
+camera = zta.TensorCamera()
+image = zta.Tensor()
+tokens = zta.Tensor()
+copy = zta.GraphNodeCopyAndTransform(camera, image, zta.COLOR, zta.PLANAR,
+                                     zta.INT8, 64, -16, 512, 512, 0, 0, 512, 512)
+encoder = zta.GraphNodeVisionEncoder("VISION_ZTA_Z.ZUF", image, tokens)
+vision = zta.Graph(copy, encoder)
+
+# Run once per new image, using llm and ask() from the previous section.
+llm.Reset()
+while not zta.CameraCapture():
+    pass
+vision.Run()
+encoder.Reset()
+llm.SystemPrompt(system)
+llm.VisionPrompt(tokens)
+ask("What do you see?")
+ask("What colors do you see?")
+```
+
+The two graphs take turns using working memory. `encoder.Reset()` releases the encoder workspace and keeps its weights and output tensor. The first question processes the image tokens. Later calls to `ask()` reuse their cached state. See [chatbot.py](examples/chatbot.py) for camera capture with interruptible execution.
+
 ## 2. Graph object
 
-Graph is constructed from a list of GraphNodes objects described earlier.
-
-Graph execution is performed with the following functions:
+Pass nodes to `zta.Graph(...)` in execution order.
 
 ### 2.1 Graph.Run()
 
-To execute the graph until completion.
+Run the graph to completion before returning.
 
 ### 2.2 Graph.RunWithTimeout(timeout_in_ms)
 
-To execute the graph but only up to a time limit.
-
-Parameters:
-
-| Name | Description |
-| --- | --- |
-| timeout_in_ms | Time limit in milliseconds. |
+Start or resume the graph for one time slice. The timeout is a cooperative budget in milliseconds. A running operation may take longer.
 
 ### 2.3 Graph.IsBusy()
 
-To check if graph is still busy running. Normally used in conjunction with RunWithTimeout.
+Return `True` while execution is incomplete. Call `RunWithTimeout()` again to continue, as in [ask()](#129-graphnodellm).
+
+### 2.4 Graph.Abort()
+
+`graph.Abort()` calls `Graph::Abort()`. It waits for hardware requests already submitted, skips the remaining steps and returns the graph to idle. The next run starts at the first node. Nodes retain their own state and memory.
+
+- To cancel a reply, call `chat.Abort()` followed by `llm.Clear()`. Resubmit any system or image prompt interrupted before its tokens were cached.
+- To cancel image encoding, call `vision.Abort()` followed by `encoder.Reset()`. Discard the unfinished output. If the decoder was reset, call `llm.SystemPrompt(system)` before resuming text chat.
 
 ## 3. Drawing functions
 

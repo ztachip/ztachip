@@ -104,11 +104,11 @@ Input
 
 | Name | Description |
 | --- | --- |
-| _dataType | Data type of this tensor.<br>Reference 1.2.2.1 for TensorDataType definition. |
-| _fmt | Layout format of this tensor<br>Reference 1.2.2.2 for TensorFormat definition |
-| objType | Object type of this tensor<br>Reference 1.2.2.3 for TensorObjType definition. |
+| _dataType | Tensor element type. See TensorDataType in section 2.2.2.1. |
+| _fmt | Tensor layout. See TensorFormat in section 2.2.2.2. |
+| objType | Tensor object type. See TensorObjType in section 2.2.2.3. |
 | dim | Dimension size of this tensor. |
-| shm | If non-zero then use this parameter as memory allocation block for this tensor. In this case, this object does not own this memory block and will not free it when done.<br>If zero, then allocate new memory block for this tensor. The memory is owned by this object will be freed by this object's destructor. |
+| shm | Pass zero to let the tensor allocate and free its own buffer. Otherwise the caller owns the supplied memory block. |
 
 ##### 2.2.1.3 ZtaStatus Create( TensorDataType _dataType, TensorFormat _fmt, TensorObjType _objType, std::vector<int> &dim, ZTA_SHARED_MEM _shm=0)
 
@@ -146,7 +146,7 @@ Input
 
 | Name | Description |
 | --- | --- |
-| other | This object is just a reference to the 'other' tensor.<br>This tensor does not own its data contents since it is just referencing other tensor's data contents. |
+| other | The new tensor references the other tensor's data without taking ownership. |
 
 Output:
 
@@ -180,8 +180,8 @@ Input
 
 | Name | Description |
 | --- | --- |
-| bmpFile | File name of the bitmap to initialize this tensor with.<br>Bitmap file must be 24-bit BMP format. |
-| Fmt | Layout format of this tensor.<br>Reference 1.2.2.2 for TensorFormat definition. |
+| bmpFile | Name of a 24-bit BMP file used to initialize the tensor. |
+| Fmt | Tensor layout. See TensorFormat in section 2.2.2.2. |
 
 Output:
 
@@ -220,7 +220,7 @@ Input
 
 | Name | Description |
 | --- | --- |
-| _idx | Dimension index to return its size.<br>_idx ranges from 0 to (num_dimension-1) with 0 means outer-most dimension and (num_dimension-1) means inner-most dimension. |
+| _idx | Dimension index from 0 (outermost) to `num_dimension - 1` (innermost). |
 
 Output:
 
@@ -260,8 +260,8 @@ This enumeration supports for the following data layout format
 
 | Name | Description |
 | --- | --- |
-| TensorFormatInterleaved | For example with a tensor 3x2<br>In this layout format, tensor elements layout in data buffer is as followed.<br>[0][0]<br>[1][0]<br>[2][0]<br>[0][1]<br>[1][1]<br>[2][1] |
-| TensorFormatSplit | For example with a tensor 3x2<br>In this layout format, tensor elements layout in data buffer is as followed.<br>[0][0]<br>[0][1]<br>[1][0]<br>[1][1]<br>[2][0]<br>[2][1] |
+| TensorFormatInterleaved | For a 3 × 2 tensor, memory order is `[0][0], [1][0], [2][0], [0][1], [1][1], [2][1]`. |
+| TensorFormatSplit | For a 3 × 2 tensor, memory order is `[0][0], [0][1], [1][0], [1][1], [2][0], [2][1]`. |
 
 ##### 2.2.2.3 TensorObjType Enumeration
 
@@ -301,7 +301,9 @@ Output:
 - ZtaStatusOk if successful
 - ZtaStatusFail otherwise.
 
-##### 2.3.1.3 ZtaStatus Execute(int queue,bool stepMode)
+<a id="2313-ztastatus-executeint-queuebool-stepmode"></a>
+
+##### 2.3.1.3 ZtaStatus Execute(int queue,int timeout)
 
 This is a virtual function to be implemented by a derived class.
 
@@ -311,8 +313,8 @@ Input
 
 | Name | Description |
 | --- | --- |
-| queue | There may be multiple graphs running simultaneously.<br>Each graph has a unique queue id.<br>Graph node will use this queue id to generate a unique job-id which will then be passed to ztachip for task completion notification. |
-| stepMode | If false, then execute this node until completion.<br>If true, then partially execute this node. This function will be invoked again for the node to continue with the execution.<br>This is useful when a graph node may take a long execution time, and step mode allows execution of a slow graph to be pre-empted by other more critical graph. |
+| queue | Unique graph queue ID. Pass it to `GetJobId()` to track hardware completion. |
+| timeout | Time budget in milliseconds. Return `ZtaStatusPending` to resume work on the next call. `RunUntilCompletion()` passes −1. |
 
 Output:
 
@@ -332,7 +334,7 @@ Input
 
 | Name | Description |
 | --- | --- |
-| queue | The same as queue id passed from Execute function (1.3.1.3)<br>Each graph has a unique queue id. |
+| queue | Queue ID passed to `Execute()` by the graph. |
 
 Output:
 
@@ -352,7 +354,7 @@ class MyGraphNode : public GraphNode {
    ZtaStatus Create(TENSOR *in,TENSOR *out);
    ZtaStatus Prepare() {}
    ZtaStatus Verify() {}
-   ZtaStatus Execute(int queue,bool stepMode);
+   ZtaStatus Execute(int queue,int timeout);
 private:
    TENSOR *m_in;
    TENSOR *m_out;
@@ -376,7 +378,7 @@ ZtaStatus MyGraphNode ::Prepare() {
 }
 
 // Execute this node
-ZtaStatus MyGraphNode ::Execute(int queue,stepMode) {
+ZtaStatus MyGraphNode::Execute(int queue,int timeout) {
    // Get a job id and run the tensor program
    my_tensor_program(GetJobId(queue),
                     (uint8_t *)m_in->GetBuf(),
@@ -438,19 +440,11 @@ Output:
 - ZtaStatusOk if successful
 - ZtaStatusFail otherwise.
 
-##### 2.4.1.6 ZtaStatus RunSingleStep()
+<a id="2416-ztastatus-runsinglestep"></a>
 
-Execute this graph in step mode.
+##### 2.4.1.6 ZtaStatus Run(int timeout)
 
-In this mode, this function may have to be called multiple times to reach execution completion.
-
-This mode is useful when we want to run multiple graphs at the same time, and we don't want a slow graph to block the execution of other graphs that are more time critical.
-
-Output:
-
-- ZtaStatusOk if graph processing is completed successfully.
-- ZtaStatusPending if graph processing is successful but not fully completed. More processing is still required by calling RunSingleStep() function again.
-- ZtaStatusFail otherwise.
+After `Prepare()`, pass a nonnegative timeout in milliseconds to run at most one node per call. The node controls when it yields. Call `Run(timeout)` again on `ZtaStatusPending`. `ZtaStatusOk` indicates completion.
 
 ##### 2.4.1.7 ZtaStatus RunUntilCompletion()
 
@@ -464,6 +458,10 @@ Output:
 ##### 2.4.1.8 bool IsRunning()
 
 Return true if graph is currently busy, false if graph is idle and ready to accept a new execution run.
+
+##### 2.4.1.9 ZtaStatus Abort()
+
+[Graph::Abort()](../SW/base/graph.cpp) stops scheduling nodes, waits for submitted jobs and returns `ZtaStatusOk` with the graph idle. It keeps the node list. Clear or reset any interrupted stateful node before calling `Prepare()` again.
 
 #### 2.4.2 Example running a single graph
 
@@ -536,17 +534,12 @@ graph[1].Add(&node4);
 graph[1].Verify();
 graph[1].Prepare();
 
-// We can run each graph to completion consecutively.
-// But in this example, we interleave the execution of both graphs by running
-// them in step mode.
-// Since graphs are executed in steps, we have control on how to schedule the
-// execution of these graphs or even interleaving graph execution with other
-// tasks that are not related to graph.
+// Alternate between graphs with a 10 ms budget per call.
 while(graph[0].IsRunning() || graph[1].IsRunning()) {
    if(graph[0].IsRunning())
-      graph[0].RunSingleStep();
+      graph[0].Run(10);
    if(graph[1].IsRunning())
-      graph[1].RunSingleStep();
+      graph[1].Run(10);
 }
 // Done. Result are now in tensor_output[0] and tensor_output[1]
 ```
@@ -598,8 +591,8 @@ Input
 
 | Name | Description |
 | --- | --- |
-| _loThreshold | _loThreshold must be <= 255.<br>If pixel gradient id below _loThreshold than pixel is rejected as edge.<br>Default low threshold is 81. |
-| _hiThreshold | _hiThreshold must be <= 255<br>If pixel gradient is above _hiThreshold than pixel is accepted as edge.<br>Default high threshold is 163. |
+| _loThreshold | Reject gradients below this threshold. The default is 81 and the maximum is 255. |
+| _hiThreshold | Accept gradients above this threshold. The default is 163 and the maximum is 255. |
 
 Output:
 
@@ -629,11 +622,11 @@ Input
 <tr><td>output</td><td>Output tensor</td></tr>
 <tr><td>_dstColorSpace</td><td>Object type of destination tensor</td></tr>
 <tr><td>_dstFormat</td><td>Data format layout of destination tensor</td></tr>
-<tr><td>clip_x</td><td rowspan="4">Identifies the region within input tensor to be used as source tensor.<br>clip_x and clip_y is the origin of the region.<br>clip_w and clip_h is the dimension of the region.</td></tr>
+<tr><td>clip_x</td><td rowspan="4">Source rectangle with origin (clip_x, clip_y) and size clip_w × clip_h.</td></tr>
 <tr><td>clip_y</td></tr>
 <tr><td>clip_w</td></tr>
 <tr><td>clip_h</td></tr>
-<tr><td>dst_x</td><td rowspan="4">Identifies the region within output tensor to write result to.<br>dst_x and dst_y is the origin of the region.<br>dst_w and dst_h is the dimension of the region.</td></tr>
+<tr><td>dst_x</td><td rowspan="4">Destination rectangle with origin (dst_x, dst_y) and size dst_w × dst_h.</td></tr>
 <tr><td>dst_y</td></tr>
 <tr><td>dst_w</td></tr>
 <tr><td>dst_h</td></tr>
@@ -687,7 +680,7 @@ Input:
 | Name | Description |
 | --- | --- |
 | input | Input tensor. |
-| output | Output tensor with width=input's width, height=input's height, dataType=int16.<br>Data elements are feature detection scores. Zero for no detection. |
+| output | INT16 feature scores with the input width and height. Zero means no detection. |
 
 #### 3.4.2 ZtaStatus Create(TENSOR *input,TENSOR *output)
 
@@ -707,13 +700,13 @@ Input
 
 | Name | Description |
 | --- | --- |
-| input1 | input1 is expected to be an alias tensor to an image buffer.<br>At every new execution, there must a new buffer submitted with the previous buffer still valid and unchanged.<br>This graph node compares current image buffer with the last image buffer for motion detection. |
-| x_gradient | buffer with dimension hxw of type int16<br>Holds the gradient change in x direction. |
-| y_gradient | buffer with dimension hxw of type int16<br>Holds the gradient change in y direction. |
-| t_gradient | buffer with dimension hxw of type int16<br>Holds the gradient change in time direction. |
+| input1 | Alias a new image buffer on each run. Keep the previous buffer valid and unchanged for motion detection. |
+| x_gradient | Height × width INT16 buffer for the horizontal gradient. |
+| y_gradient | Height × width INT16 buffer for the vertical gradient. |
+| t_gradient | Height × width INT16 buffer for the temporal gradient. |
 | x_vect | x component of motion vector |
 | y_vect | y component of motion vector |
-| display | Buffer with dimension 3xhxw intended for display purposes. If set to 0 then display will not be generated,<br>Pixel colour represents motion vector direction.<br>- red means movement to the right<br>- green means movement to the left<br>- blue means vertical movement.<br>Pixel intensity represents motion vector magnitude. |
+| display | Optional 3 × height × width buffer. Pass 0 to disable the display. Red indicates rightward movement, green leftward and blue vertical. Intensity indicates magnitude. |
 
 #### 3.5.2 ZtaStatus Create(TENSOR *input1, TENSOR *x_gradient, TENSOR *y_gradient, TENSOR *t_gradient, TENSOR *x_vect, TENSOR *y_vect, TENSOR *display)
 
@@ -775,7 +768,7 @@ Input
 
 | Name | Description |
 | --- | --- |
-| fname | TensorFlowLite model file name.<br>It has suffix *.tflite |
+| fname | TensorFlow Lite model filename ending in `.tflite`. |
 | _input | Input tensor to the model. |
 | numOutput | Number of output tensors expected. After this parameter, we expect numOutput numbers of tensors to follow |
 

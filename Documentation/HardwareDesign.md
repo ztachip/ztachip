@@ -57,7 +57,7 @@
 | [ddr_tx](../HW/src/top/ddr_tx.vhd) | Handling DMA transfer from core's internal memory to external DDR memory |
 | [core](../HW/src/pcore/core.vhd) | This is the tensor arithmetic execution unit which is composed of an array of lightweight VLIW processors. |
 | [dp_core](../HW/src/dp/dp_core.vhd) | This is the central tensor processor unit that coordinates all activities within ztachip including memory transfer and launching execution on the VLIW processor array. |
-| [fpu](../HW/src/fpu/fpu.vhd) | Handling tensor floating point arithmetics (FLOAT32/BFLOAT) and aggregate arithmetics such as MAX,SUM,DOT-PRODUCT-SUM. |
+| [fpu](../HW/src/fpu/fpu.vhd) | Performs floating-point arithmetic and reductions such as MAX, SUM and dot products. |
 
 ### 1.3 Functions
 
@@ -156,21 +156,9 @@ to DDR external memory can occur at the same time as data transfer from the scra
 
 ### 3.3 Functions
 
-FPU supports floating point arithmetic with different precision below
+The FPU accepts FP32, FLOAT16 and BFLOAT16 inputs. It also converts signed INT16 and INT32 inputs for floating-point arithmetic. For example, the LLM kernels scale INT32 dot products from the PCOREs.
 
-- FP32: Many transformer intermediate calculations should stay in FP32
-
-- BFLOAT: Transformer activations are normally stored in BFLOAT
-
-Aggregate functions are also better supported by FPU. Aggregate functions are inherently serial operations and better supported with FPU's data flow architecture instead. The following aggregate functions are supported
-
-- MAX
-
-- SUM
-
-- DOT-PRODUCT-SUM
-
-FPU operates in vector mode. FPU input/output are vectors of float numbers. FPU vector width is configured in [config.vhd](../HW/src/config.vhd) as fpu_gen_max_c.
+The FPU supports MAX, SUM and dot-product reductions. The vector width is `2^FPU_VECTOR_LOG2_WIDTH` lanes, configured in [config.vhd](../HW/src/config.vhd).
 
 FPU execution is fully pipelined. For example, for the all important FMA operations found in LLM attention stage, it can execute up to 2*fpu_gen_max_c float operations (FMA=1ADD+1MUL) per clock cycle.
 
