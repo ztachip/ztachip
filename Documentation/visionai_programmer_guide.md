@@ -41,6 +41,10 @@
   - [3.6 GraphNodeResize](#36-graphnoderesize)
     - [3.6.1 GraphNodeResize(TENSOR *input,TENSOR *output,int w,int h)](#361-graphnoderesizetensor-inputtensor-outputint-wint-h)
     - [3.6.2 ZtaStatus Create(TENSOR *input,TENSOR *output,int w,int h)](#362-ztastatus-createtensor-inputtensor-outputint-wint-h)
+  - [3.7 GraphNodeVisionEncoder](#37-graphnodevisionencoder)
+  - [3.8 GraphNodeLLM](#38-graphnodellm)
+    - [3.8.1 Asking about a frame](#381-asking-about-a-frame)
+  - [3.9 Graph::Abort()](#39-graphabort)
 - [4. AI STACK](#4-ai-stack)
   - [4.1 TfliteNn](#41-tflitenn)
     - [4.1.1 ZtaStatus Create(const char *fname,TENSOR *_input, int numOutput,...)](#411-ztastatus-createconst-char-fnametensor-_input-int-numoutput)
@@ -392,7 +396,7 @@ ZtaStatus MyGraphNode::Execute(int queue,int timeout) {
 
 Object of this class implements a flow of execution of multiple steps with each step are performed by a graph node.
 
-Graph object owns all the graph nodes and coordinates the execution of these nodes.
+A graph schedules nodes in the order they were added. The caller owns the nodes and must keep them alive while the graph uses them.
 
 There can be multiple instances of Graph objects with each instance performing a separate task.
 
@@ -433,7 +437,7 @@ Output:
 
 ##### 2.4.1.5 ZtaStatus Prepare()
 
-This function marks the beginning of a new graph execution. Previous execution results are discarded.
+Start scheduling from the first node of an idle graph. Each node retains its own state, including any cached prompts.
 
 Output:
 
@@ -461,7 +465,9 @@ Return true if graph is currently busy, false if graph is idle and ready to acce
 
 ##### 2.4.1.9 ZtaStatus Abort()
 
-[Graph::Abort()](../SW/base/graph.cpp) stops scheduling nodes, waits for submitted jobs and returns `ZtaStatusOk` with the graph idle. It keeps the node list. Clear or reset any interrupted stateful node before calling `Prepare()` again.
+[Graph::Abort()](../SW/base/graph.cpp) stops scheduling nodes and waits for hardware jobs already submitted to this graph. It returns `ZtaStatusOk` with `IsRunning()` false. The node list, node state and allocated buffers remain intact.
+
+Clear or reset the interrupted node before calling `Prepare()` again. See [cancelling a reply or image encoding](#39-graphabort).
 
 #### 2.4.2 Example running a single graph
 
@@ -546,21 +552,13 @@ while(graph[0].IsRunning() || graph[1].IsRunning()) {
 
 ## 3. VISION STACK
 
-ztachip has a library of graph nodes that perform many common vision processing tasks.
+The [graph framework](#24-graph) connects nodes for edge detection, color conversion, reshaping, filtering, feature detection, optical flow and resizing.
 
-These vision processing functions are very efficient and fast since they are implemented based on tensor programming as described in [1].
+The [camera chatbot](../SW/src/vision_ai.cpp) runs image encoding and text generation in separate graphs so they can reuse the same working memory.
 
-This vision library is used under the graph framework as described in chapter 1.
-
-Vision stack provides the following vision processing acceleration:
-
-- Edge detection using Canny Algorithm
-- Color space conversion
-- Tensor reshaping
-- Image Gaussian blurring
-- Feature detection using Harris-Corner Algorithm
-- Motion detection with Optical-flow algorithm
-- Image resizes
+- [GraphNodeVisionEncoder](#37-graphnodevisionencoder) converts one camera frame into image embeddings.
+- [GraphNodeLLM](#38-graphnodellm) generates text from a question and optional image embeddings.
+- [Graph::Abort()](#39-graphabort) stops the active graph when the user cancels.
 
 ### 3.1 GraphNodeCanny
 
@@ -734,6 +732,97 @@ Resize image
 Call to initialize graph node when default constructor was used.
 
 Parameters are like 2.6.1
+
+### 3.7 GraphNodeVisionEncoder
+
+[GraphNodeVisionEncoder](../SW/apps/llm/vision_encoder.h) runs the SmolVLM vision transformer and projector. It splits the image into patches of 16 × 16 pixels and combines each 4 × 4 group of processed patches into one 576-value vector. These vectors are the image tokens consumed by [GraphNodeLLM](#38-graphnodellm).
+
+| Planar RGB input (INT8) | Image tokens (FP32) |
+| --- | --- |
+| `[3, 512, 512]` (default) | `[64, 576]` |
+| `[3, 256, 256]` | `[16, 576]` |
+
+Provide a `TensorFormatSplit` RGB tensor with each channel value set to `max(-127, pixel - 128)`. The demo uses [GraphNodeColorAndReshape](#32-graphnodecolorandreshape) before the encoder. Choose the image dimensions in `Create()` before loading the weights.
+
+```cpp
+// image already contains a preprocessed 512 x 512 frame.
+TENSOR tokens;
+GraphNodeVisionEncoder encoder;
+Graph vision;
+encoder.Create(&image, &tokens, 512, 512);
+encoder.Open("VISION_ZTA_Z.ZUF");
+vision.Add(&encoder);
+vision.Verify();
+```
+
+The caller owns both tensors. `Verify()` allocates the output buffer if needed. Read it only after the graph completes successfully. `encoder.Clear()` rewinds execution and keeps the workspace. `encoder.Reset()` frees the workspace and preserves the output and model weights. `encoder.Close()` also unloads the weights.
+
+### 3.8 GraphNodeLLM
+
+[GraphNodeLLM](../SW/apps/llm/llm.h) loads the language model and tokenizer, processes prompts and generates a reply one token at a time. It can answer text questions alone or use the image tokens from the encoder.
+
+```cpp
+GraphNodeLLM llm;
+Graph chat;
+llm.Create();
+llm.Open("TEXT_ZTA.ZUF");
+llm.SetSamplingPolicyGreedy(40);
+chat.Add(&llm);
+chat.Verify();
+```
+
+#### 3.8.1 Asking about a frame
+
+For each new frame, release the decoder workspace before running the encoder. This example assumes each status check succeeds. For text-only chat, start at `SystemPrompt()` and omit `VisionPrompt()`.
+
+```cpp
+const char* systemPrompt = "You are a helpful assistant";
+llm.Reset();
+vision.Prepare();
+vision.RunUntilCompletion();
+encoder.Reset();
+
+llm.SystemPrompt(systemPrompt);
+llm.VisionPrompt(&tokens);
+llm.UserPrompt("What do you see?");
+chat.Prepare();
+chat.RunUntilCompletion();
+std::string answer = llm.m_output;
+llm.Clear();
+```
+
+Submit the prompts in order without running the graph between them. `SystemPrompt()` supplies initial instructions. `VisionPrompt()` borrows the tensor. When activated, it replaces the previous image and dialogue while preserving the system prompt. Keep the tensor unchanged through the first reply. Only `UserPrompt()` requests an answer.
+
+The first question processes the image tokens. After `llm.Clear()`, repeat the steps from `UserPrompt()` onward to ask another independent question about the same frame. The decoder reuses the cached image tokens.
+
+| Method | What it keeps |
+| --- | --- |
+| `llm.Clear()` | Keeps working memory and the completed system and image entries in the key/value (KV) cache. Discards dialogue, queued prompts, staged input and unread output. |
+| `llm.Reset()` | Keeps weights and tokenizer. Frees working memory and clears all context. Submit `SystemPrompt()` again before resuming. |
+| `llm.Close()` | Releases the model, tokenizer and working memory. |
+
+### 3.9 Graph::Abort()
+
+For interactive use, replace `RunUntilCompletion()` with repeated calls to `Run(40)` while the result is `ZtaStatusPending`. Check for cancellation between calls. To stream a reply, read and clear `llm.m_output` after each call, including the final call. Use `llm.SetConsoleOutput(false)` if the application prints the text itself.
+
+[Graph::Abort()](#2419-ztastatus-abort) waits for submitted hardware work and leaves the graph idle. Then clean up the interrupted node.
+
+```cpp
+// Cancel a reply and retain completed system and image tokens.
+chat.Abort();
+llm.Clear();
+```
+
+If cancellation interrupted the initial prompt processing, resubmit any system or image prompt that had not finished.
+
+```cpp
+// Cancel image encoding after llm.Reset() and resume text chat.
+vision.Abort();
+encoder.Reset();
+llm.SystemPrompt(systemPrompt);
+```
+
+Discard incomplete image output. Call `Prepare()` before the next run. The graph still contains its nodes.
 
 ## 4. AI STACK
 
