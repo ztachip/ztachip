@@ -57,12 +57,10 @@
 //      same time
 //----------------------------------------------------------------------
 
-// Image classification is excluded by default, including from demo cycling.
-// Uncomment below or build with -DENABLE_IMAGE_CLASSIFIER to enable it.
-// #define ENABLE_IMAGE_CLASSIFIER
-
 #define MAX_SSD_RESULT      4
+
 #define MAX_OUTPUT          4
+
 #define ALPHABET_DIM        16
 
 #define GRAPH_EXE_TIMEOUT 15 // 15msec
@@ -71,31 +69,17 @@
 
 #define GRAPH_VISION_EXE_TIMEOUT 1 // 1msec polling of the vision encoder
 
-#ifndef VLM_IMAGE_SIZE
 #define VLM_IMAGE_SIZE 512
-#endif
-static_assert(VLM_IMAGE_SIZE==256 || VLM_IMAGE_SIZE==512,"VLM_IMAGE_SIZE must be 256 or 512");
 
-// Models are loaded only while TestCaseChatbot is active.
-#ifdef __WIN32__
-static const char *visionModel="SMOLVLM2_VISION_PC_FTZ_APPEND.ZUF";
-#if LLM_TOKEN_EMBEDDING_INT8
-static const char *textModel="SMOLVLM2_TEXT.ZUF";
-#else
-static const char *textModel="SMOLVLM2_TEXT_FP16.ZUF";
-#endif
-#else
 static const char *visionModel="VISION_ZTA_Z.ZUF";
-#if LLM_TOKEN_EMBEDDING_INT8
+
 static const char *textModel="TEXT_ZTA.ZUF";
-#else
-static const char *textModel="SMOLVLM2_TEXT_FP16.ZUF";
-#endif
-#endif
 
 #define AI_OUTPUT_NUM_LINE 3 // Number of lines to show AI output
 
 #define AI_OUTPUT_LINE_WIDTH (WEBCAM_WIDTH/ALPHABET_DIM)
+
+#define SYSTEM_PROMPT "You are a helpful assistant"
 
 typedef struct {
    int x1,y1;
@@ -106,10 +90,7 @@ typedef struct {
 
 typedef enum
 {
-#ifdef ENABLE_IMAGE_CLASSIFIER
-  TestCaseImageClassifier,
-#endif
-  TestCaseObjectDetection,
+  TestCaseObjectDetection=0,
   TestCaseEdgeDetection,
   TestCaseHarrisCorner,
   TestCaseOpticalFlow,
@@ -119,9 +100,6 @@ typedef enum
 } TestCase;
 
 static const char *testcase_label[TestCaseMax]= {
-#ifdef ENABLE_IMAGE_CLASSIFIER
-   "ImgClassifier",
-#endif
    "ObjectDetect",
    "EdgeDetect",
    "PointOfInterest",
@@ -134,18 +112,12 @@ static const char *testcase_label[TestCaseMax]= {
 
 static const char *progress_str[NUM_PROGRESS]={"|","/","-","\\","|","/","-","\\"};
 
-//static TestCase testcase=TestCaseObjectDetection;
-static TestCase testcase=TestCaseChatbot;
-//static TestCase testcase=TestCaseAll;
-
-// Class to implement chatbot UI
 class Chatbot_UI {
 public:
    Chatbot_UI();
    ~Chatbot_UI();
    ZtaStatus Create(bool _active);
    char *GetInput();
-   void ClearInput();
    void BlinkCursor();
    void SwitchToUser();
    void ShowResponse(std::string &output);
@@ -160,7 +132,6 @@ public:
    char m_input[256];
 };
 
-// Chatbot UI constructor
 Chatbot_UI::Chatbot_UI() {
    m_inputLen = 0;
    m_inputPending = true;
@@ -186,7 +157,7 @@ ZtaStatus Chatbot_UI::Create(bool _active) {
    if(_active) {
       m_aiOutputLine[0][0]='_';
       m_aiOutputLineLen[0]=1;
-      strcpy(m_aiOutputLine[1],"$LOAD camera / $CLEAR chat");
+      strcpy(m_aiOutputLine[1],"Enter $IMAGE to capture image.");
       m_aiOutputLineLen[1]=strlen(m_aiOutputLine[1]);
       m_aiOutputLine[1][m_aiOutputLineLen[1]]=' ';
    }
@@ -202,7 +173,6 @@ ZtaStatus Chatbot_UI::Create(bool _active) {
    return ZtaStatusOk;
 }
 
-// If Im in user input mode then blink the cursor
 void Chatbot_UI::BlinkCursor() {
    if(!m_active)
       return;
@@ -214,7 +184,6 @@ void Chatbot_UI::BlinkCursor() {
    }
 }
 
-// If Im not in user input mode then show the LLM response
 void Chatbot_UI::ShowResponse(std::string &output) {
    if(!m_active)
       return;
@@ -246,25 +215,10 @@ void Chatbot_UI::ShowMessage(const char *message) {
    output += '\n';
    ShowResponse(output);
 }
-
-// Discard a partially typed question and let the status message replace it.
-void Chatbot_UI::ClearInput() {
-   m_inputLen = 0;
-   m_input[0] = 0;
-   m_ignoreLF = false;
-   m_inputPending = false;
-   memset(m_aiOutputLine[0],' ',AI_OUTPUT_LINE_WIDTH);
-   m_aiOutputLineLen[0] = 0;
-}
-
-// Get and process keyboard input
 char *Chatbot_UI::GetInput()
 {
    char ch;
-
    if(!m_active) {
-      // LLM not available.
-      // Flush serial input queue
       while(UartReadAvailable()) {
          UartRead();
       }
@@ -287,16 +241,14 @@ char *Chatbot_UI::GetInput()
             m_aiOutputLineLen[0] = 1;
             m_aiOutputLine[0][0] = '_';
             m_inputPending = true;
-         }
-         if(ch!=3 && ch!='\r' && ch!='\n')
-            printf("%c",ch);
-         fflush(stdout);
-         if(ch==0x3) {
             m_input[0] = 3;
             m_input[1] = 0;
             return m_input;
          }
-         else if(ch=='\n' || ch=='\r') {
+         if(ch!=3 && ch!='\r' && ch!='\n')
+            printf("%c",ch);
+         fflush(stdout);
+         if(ch=='\n' || ch=='\r') {
             m_ignoreLF = (ch=='\r');
             printf("\r\n");
             fflush(stdout);
@@ -323,6 +275,7 @@ char *Chatbot_UI::GetInput()
                   m_aiOutputLineLen[0]--;
                }
             }
+         } else if(ch==3) {
          } else {
             if(m_inputLen < (int)(sizeof(m_input)-1)) {
                m_input[m_inputLen++]=ch;
@@ -349,7 +302,6 @@ char *Chatbot_UI::GetInput()
    return 0;
 }
 
-// Switch chatbot to user entering query mode
 void Chatbot_UI::SwitchToUser() {
    if(!m_active)
       return;
@@ -367,65 +319,153 @@ void Chatbot_UI::SwitchToUser() {
    }
 }
 
-// Own everything used by the chatbot for ONE call to vision_ai(). Keeping
-// this object on the heap avoids putting the LLM descriptor on the small stack.
-// It is constructed only in TestCaseChatbot, never in TestCaseAll.
-struct ChatbotSession {
-   // Declare tensors first so they outlive the nodes which borrow them.
-   TENSOR source, image, tokens;
-   GraphNodeColorAndReshape input;
-   GraphNodeVisionEncoder vision;
-   GraphNodeLLM llm;
-   Graph graphVision, graphLLM;
-   bool imageAvailable = false;
+static int chatbot() {
+   ZtaStatus rc;
+   int i,j;
+   int r;
+   Graph graph;
+   Graph graphLLM;
+   Graph graphVLM;
+   GraphNodeColorAndReshape nodeInput;
+   GraphNodeColorAndReshape nodeOutput;
+   static GraphNodeColorAndReshape nodeConvert2Int8;
+   static Chatbot_UI chatbotUI;
+   GraphNodeVisionEncoder nodeVisionEncoder;
+   GraphNodeLLM nodeLLM;
+   TENSOR tensorInput;
+   TENSOR tensorOutput;
+   TENSOR tensorLLM[2];
+   char buf[128];
+   int progress_cnt=0;
+   uint8_t *displayBuffer;
+   bool llmBusy=false;
+   bool vlmBusy=false;
+   char *prompt=0;
 
-   ChatbotSession() { Connect(); }
+   memset(DisplayGetBuffer(),0,3*WEBCAM_WIDTH*WEBCAM_HEIGHT);
+   GdiDrawText("Download models. Please wait...",0,0);
+   FLUSH_DATA_CACHE();
+   DisplayUpdateBuffer();
 
-   ~ChatbotSession() {
-      // Graph destruction alone does not wait for kernels or own its nodes.
-      // Drain even a partially executed color -> encoder graph before freeing
-      // tensors. Close releases weights/tokenizer as well as working memory.
-      Drain();
-      llm.Close();
-      vision.Close();
-      // Member destructors then free graphs, color resources and all tensors.
-   }
+   std::vector<int> dim={3,WEBCAM_HEIGHT,WEBCAM_WIDTH};
+   rc=tensorInput.Create(TensorDataTypeUint8,TensorFormatInterleaved,TensorObjTypeRGB,dim);
+   tensorInput.Alias((ZTA_SHARED_MEM)CameraGetCapture());
 
-   void Connect() {
-      graphVision.Add(&input);
-      graphVision.Add(&vision);
-      graphLLM.Add(&llm);
-   }
+   rc=nodeOutput.Create(&tensorInput,&tensorOutput,TensorObjTypeRGB,TensorFormatInterleaved,TensorDataTypeUint8);
+   assert(rc==ZtaStatusOk);
+   graph.Add(&nodeOutput);
+   graph.Verify();
+   rc=nodeConvert2Int8.Create(&tensorInput,&tensorLLM[0],TensorObjTypeRGB,TensorFormatSplit,TensorDataTypeInt8,
+                              64,-16,512,512,0,0,512,512);
+   assert(rc==ZtaStatusOk);
+   rc=nodeVisionEncoder.Create(&tensorLLM[0],&tensorLLM[1]);
+   assert(rc==ZtaStatusOk);
+   rc=nodeVisionEncoder.Open(visionModel);
+   if(rc != ZtaStatusOk)
+      return 0;
+   graphVLM.Add(&nodeConvert2Int8);
+   graphVLM.Add(&nodeVisionEncoder);
+   graphVLM.Verify();
+   rc=nodeLLM.Create();
+   assert(rc==ZtaStatusOk);
+   rc=nodeLLM.Open(textModel);
+   if(rc!=ZtaStatusOk)
+      return 0;
+   nodeLLM.SystemPrompt(SYSTEM_PROMPT);
+   nodeLLM.SetSamplingPolicyGreedy(40);
+   nodeLLM.SetConsoleOutput(true);
+   graphLLM.Add(&nodeLLM);
+   graphLLM.Verify();
+   chatbotUI.Create(true);
+   
+   displayBuffer=DisplayGetBuffer();
+   tensorOutput.Alias((ZTA_SHARED_MEM)displayBuffer);
 
-   void Drain() {
-      // A fresh queue has no completed job yet. Submit an explicit marker
-      // before waiting, including when Prepare ran but Execute has not.
-      if(graphVision.IsRunning()) {
-         ztaJobDone(input.GetJobId(graphVision.m_queue));
-         while(!input.AllRequestAreCompleted(graphVision.m_queue)) {}
+   while(1) {
+      if( PushButtonGetState()) {
+         graphLLM.Abort();
+         graphVLM.Abort();
+         return 0;
       }
-      if(graphLLM.IsRunning()) {
-         ztaJobDone(llm.GetJobId(graphLLM.m_queue));
-         while(!llm.AllRequestAreCompleted(graphLLM.m_queue)) {}
+      if(CameraCaptureReady()) {
+         displayBuffer=DisplayGetBuffer();
+         // New capture available...
+         tensorInput.Alias((ZTA_SHARED_MEM)CameraGetCapture());
+         tensorOutput.Alias((ZTA_SHARED_MEM)displayBuffer);
+         graph.Prepare();
+         graph.RunUntilCompletion();
+         chatbotUI.BlinkCursor();
+         for(int i=0;i < AI_OUTPUT_NUM_LINE;i++) {
+            GdiDrawText((const char *)chatbotUI.m_aiOutputLine[i],
+                        WEBCAM_HEIGHT-ALPHABET_DIM*(i+1)-1,
+                        0);
+         }
+         sprintf(buf,"%s %s", (char *)"Chatbot",progress_str[progress_cnt]);
+         GdiDrawText(buf,0,WEBCAM_WIDTH-strlen(buf)*ALPHABET_DIM-8);
+         if(++progress_cnt>=NUM_PROGRESS)
+            progress_cnt=0;
+         DisplayUpdateBuffer();
+      } 
+      prompt=chatbotUI.GetInput();
+      if(prompt && *prompt) {
+         if(prompt[0]==3) {
+            if(vlmBusy) {
+               graphVLM.Abort();
+               nodeVisionEncoder.Reset();
+               vlmBusy = false;
+               nodeLLM.SystemPrompt(SYSTEM_PROMPT); //Resume LLM
+            } else {
+               graphLLM.Abort();
+               nodeLLM.Clear();
+               llmBusy = false;
+            }
+         }
+         else if(strcmp(prompt,"$IMAGE")==0) {
+            chatbotUI.ShowMessage("PROCESSING IMAGE. PLEASE WAIT...");
+            graphLLM.Abort();
+            nodeLLM.Reset();
+            llmBusy = false;
+            graphVLM.Prepare();
+            graphVLM.Run(1);
+            vlmBusy = true;
+         }
+         else {
+            nodeLLM.UserPrompt(prompt);
+            llmBusy = true;
+            graphLLM.Prepare();
+            graphLLM.Run(10);
+         }
       }
+      if(vlmBusy) {
+         if(graphVLM.IsRunning())
+            graphVLM.Run(40);
+         else {
+            nodeVisionEncoder.Reset();
+            vlmBusy = false;
+            nodeLLM.SystemPrompt(SYSTEM_PROMPT);
+            nodeLLM.VisionPrompt(&tensorLLM[1]);
+            chatbotUI.ShowMessage("Ask something about the image");
+         }
+      }
+      if(llmBusy) {
+         if(graphLLM.IsRunning())
+            graphLLM.Run(40);
+         if(!nodeLLM.m_output.empty()) {
+            chatbotUI.ShowResponse(nodeLLM.m_output);
+            nodeLLM.m_output.clear();
+         }
+         if(!graphLLM.IsRunning()) {
+            nodeLLM.Clear();
+            llmBusy = false;
+         }
+      }
+      if(!llmBusy && !vlmBusy)
+         chatbotUI.SwitchToUser();
    }
+   return 0;
+}
 
-   // Cancel scheduling after submitted work completes; retain loaded models
-   // and image tokens for reuse. The caller decides whether the image is valid.
-   void Reset() {
-      Drain();
-      llm.Reset();
-      vision.Reset();
-      // Clear also removes graph nodes, so reconnect without reloading models.
-      graphVision.Clear();
-      graphLLM.Clear();
-      Connect();
-   }
-};
-
-// Main loop
-
-int vision_ai() {
+static int vision(TestCase testcase) {
    ZtaStatus rc;
    int i,j;
    unsigned int vv;
@@ -436,9 +476,6 @@ int vision_ai() {
    GraphNodeColorAndReshape nodeOutput;
    GraphNodeColorAndReshape nodeOutputs[MAX_OUTPUT];
    GraphNodeColorAndReshape nodeConvert2Mono;
-   // No static VLM/LLM state: leaving this function destroys the entire session.
-   std::unique_ptr<ChatbotSession> chatbot;
-   Chatbot_UI chatbotUI;
    GraphNodeResize nodeResize;
    GraphNodeResize nodeResizeNN;
    GraphNodeGaussian nodeGaussian;
@@ -454,6 +491,7 @@ int vision_ai() {
    TENSOR tensorResize;
    TENSOR tensorSSDInput;
    TENSOR tensorNN[4];
+   TENSOR tensorLLM[2];
    TENSOR tensorHarris;
    TENSOR tensorOpticalFlowInput;
    TENSOR tensorOpticalFlowGradientX;
@@ -463,29 +501,18 @@ int vision_ai() {
    TENSOR tensorOpticalFlowVectY;
    TENSOR tensorOpticalFlowDisplay;
    TENSOR tensor[16];
-#ifdef ENABLE_IMAGE_CLASSIFIER
-   int top5[5];
-   uint8_t top5_probability[5];
-   bool top5_valid=false;
-#endif
    bool ssd_valid=false;
    char buf[128];
-   SSD_RESULT ssd_result[MAX_SSD_RESULT];
+   static SSD_RESULT ssd_result[MAX_SSD_RESULT];
    int ssd_result_cnt=0;
-   bool readyToSwitch=false;
-   uint32_t buttonStatus;
-   int buttonIsPressed=0;
    int progress_cnt=0;
    uint8_t *displayBuffer;
-   bool cameraReady=false;
 
    std::vector<int> dim={3,WEBCAM_HEIGHT,WEBCAM_WIDTH};
    rc=tensorInput.Create(TensorDataTypeUint8,TensorFormatInterleaved,TensorObjTypeRGB,dim);
    // Alias explicitly so the tensor never owns/frees the driver's buffer.
    // Release its temporary allocation now, before any model loading.
    tensorInput.Alias((ZTA_SHARED_MEM)CameraGetCapture());
-
-    // Create the appropriate graph according to test case.
 
    if(testcase==TestCaseEdgeDetection) {
       // Graph for edge detection
@@ -546,35 +573,6 @@ int vision_ai() {
       graph.Add(&nodeHarris);
       graph.Add(&nodeOutput);
       graph.Verify();
-#ifdef ENABLE_IMAGE_CLASSIFIER
-   } else if(testcase==TestCaseImageClassifier) {
-      // Graph for image classifier using Mobinet model
-      rc=nodeInput.Create(&tensorInput,&tensor[1],TensorObjTypeRGB,TensorFormatSplit,TensorDataTypeUint8);
-      assert(rc==ZtaStatusOk);
-      rc=nodeResize.Create(&tensor[1],&tensor[2],224,224);
-      assert(rc==ZtaStatusOk);
-      rc=nodeNN.Create("mobilenet_v2_1_0_224_quant.tflite",&tensor[2],1,&tensorNN[0]);
-      assert(rc==ZtaStatusOk);
-      rc=nodeNN.LabelLoad("labels_mobilenet_quant_v1_224.txt");
-      assert(rc==ZtaStatusOk);
-
-      graphNN.Add(&nodeInput);
-      graphNN.Add(&nodeResize);
-      graphNN.Add(&nodeNN);
-      graphNN.Verify();
-      // Graph to show the background camera capture for image classifier
-      rc=nodeOutput.Create(&tensorInput,&tensorOutput,TensorObjTypeRGB,TensorFormatInterleaved,TensorDataTypeUint8);
-      assert(rc==ZtaStatusOk);
-      graph.Add(&nodeOutput);
-      graph.Verify();
-#endif
-   } else if(testcase==TestCaseChatbot) {
-      // Show live camera input. $LOAD snapshots this frame for the separate
-      // color -> VisionEncoder graph; later questions reuse the image tokens.
-      rc=nodeOutput.Create(&tensorInput,&tensorOutput,TensorObjTypeRGB,TensorFormatInterleaved,TensorDataTypeUint8);
-      assert(rc==ZtaStatusOk);
-      graph.Add(&nodeOutput);
-      graph.Verify();
    } else if(testcase==TestCaseObjectDetection) {
       // Graph for object detection using SSD-Mobinet model.
       rc=nodeInput.Create(&tensorInput,&tensor[1],TensorObjTypeRGB,TensorFormatSplit,TensorDataTypeUint8);
@@ -597,12 +595,6 @@ int vision_ai() {
       graph.Add(&nodeOutput);
       graph.Verify();
    } else if(testcase==TestCaseAll) {
-      // Graph to show multitasking capability of ztachip
-      // Here we do object detection + edge detection + harris-corner+optical
-      // flow at the same time
-      // This example also shows how to run 2 graphs simultaneously.
-      // The display is partitioned into 4 tiles.
-      // Each of the 4 vision tasks output to seperate tile on the display
       int w=WEBCAM_WIDTH/2;
       int h=WEBCAM_HEIGHT/2;
       rc=nodeInput.Create(&tensorInput,&tensor[1],TensorObjTypeRGB,TensorFormatSplit,TensorDataTypeUint8);
@@ -615,8 +607,6 @@ int vision_ai() {
                            0,0,w*2,h*2);
 
       assert(rc==ZtaStatusOk);
-
-      // Edge detection
 
       rc=nodeConvert2Mono.Create(&tensorResize,&tensor[2],TensorObjTypeMonochromeSingleChannel,TensorFormatSplit,TensorDataTypeUint8);
       assert(rc==ZtaStatusOk);
@@ -697,98 +687,16 @@ int vision_ai() {
       tensorOutput.Alias((ZTA_SHARED_MEM)displayBuffer);
    }
 
-   // Follow chatbot.py: create both graphs/models before running the initial
-   // system prompt. As in Python, Reset clears that prompt too; it is not
-   // re-applied after each answer or $LOAD. Weights live only until demo exit.
-   if(testcase==TestCaseChatbot) {
-      // Present immediately: model Open() calls below can block on downloads.
-      memset(DisplayGetBuffer(),0,3*WEBCAM_WIDTH*WEBCAM_HEIGHT);
-      GdiDrawText("Download models. Please wait...",0,0);
-      FLUSH_DATA_CACHE();
-      DisplayUpdateBuffer();
-
-      chatbot.reset(new ChatbotSession);
-      ChatbotSession &chat = *chatbot;
-      rc=chat.source.Create(TensorDataTypeUint8,TensorFormatInterleaved,TensorObjTypeRGB,dim);
-      if(rc==ZtaStatusOk)
-         rc=chat.input.Create(&chat.source,&chat.image,
-                              TensorObjTypeRGB,TensorFormatSplit,TensorDataTypeInt8,
-                              (WEBCAM_WIDTH-VLM_IMAGE_SIZE)/2,(WEBCAM_HEIGHT-VLM_IMAGE_SIZE)/2,
-                              VLM_IMAGE_SIZE,VLM_IMAGE_SIZE,0,0,VLM_IMAGE_SIZE,VLM_IMAGE_SIZE);
-      // For 640x480 -> 512x512, clip=(64,-16). The color node pads the image
-      // and allocates the planar INT8 input; the encoder only consumes it.
-      if(rc==ZtaStatusOk)
-         rc=chat.vision.Create(&chat.image,&chat.tokens,VLM_IMAGE_SIZE,VLM_IMAGE_SIZE);
-      if(rc==ZtaStatusOk)
-         rc=chat.llm.Create();
-      printf("VLM graph: vision=%s, text=%s.\r\n",visionModel,textModel);
-      fflush(stdout);
-      if(rc==ZtaStatusOk)
-         rc=chat.vision.Open(visionModel);
-      if(rc==ZtaStatusOk)
-         rc=chat.graphVision.Verify();
-      if(rc==ZtaStatusOk)
-         rc=chat.llm.Open(textModel);
-      if(rc==ZtaStatusOk)
-         rc=chat.graphLLM.Verify();
-      if(rc==ZtaStatusOk)
-         rc=chat.llm.SetSamplingPolicy(0.6f,0.9f,0.05f,40,40);
-#ifdef __WIN32__
-      // The supplied PC LLM has no top-K kernel binding. Keep PC greedy,
-      // retaining the 40-token response limit set above; target matches Python.
-      if(rc==ZtaStatusOk)
-         rc=chat.llm.SetSamplingPolicyGreedy();
-#endif
-      chat.llm.SetConsoleOutput(true);
-      if(rc==ZtaStatusOk)
-         rc=chat.llm.SystemPrompt("You are a helpful assistant");
-      if(rc==ZtaStatusOk)
-         rc=chat.graphLLM.Prepare();
-      if(rc==ZtaStatusOk)
-         rc=chat.graphLLM.RunUntilCompletion();
-      chatbotUI.Create(rc==ZtaStatusOk);
-      if(rc==ZtaStatusOk) {
-         printf("$LOAD: capture image; $CLEAR / Ctrl+C: return to text-only chat.\r\n");
-         printf("Each question starts a fresh context and reuses the loaded image.\r\n>");
-      } else {
-         // Also release partially loaded models/tensors if initialization fails.
-         chatbot.reset();
-         printf("Cannot initialize VLM models/graphs.\r\n");
-      }
-      fflush(stdout);
-   }
-
    while(1) {
-      // Check push button to see if it is time to switch demos
-      buttonStatus=PushButtonGetState();
-      if(buttonStatus)
-         buttonIsPressed=10;
-      else if(buttonIsPressed>0)
-         buttonIsPressed--;
-      if(!readyToSwitch) {
-         if(buttonStatus)
-            readyToSwitch=true;
+      if(PushButtonGetState()) {
+         graphNN.Abort();
+         return 0;
       }
-      if(!graphNN.IsRunning() && readyToSwitch) {
-         if(buttonIsPressed==0) {
-            testcase=(TestCase)((int)testcase+1);
-            if(testcase >= TestCaseMax)
-               testcase=(TestCase)0;
-            // Cancel remaining chatbot scheduling, drain submitted kernels and
-            // free ALL models, tokenizer, working buffers and image tensors.
-            // No need to finish a long image encoding/answer before switching.
-            chatbot.reset();
-            return 0;
-         }
-      }
-
-      // Check if there is new image ready from camera
 
       if(CameraCaptureReady()) {
          displayBuffer=DisplayGetBuffer();
          // New capture available...
          tensorInput.Alias((ZTA_SHARED_MEM)CameraGetCapture());
-         cameraReady=true;
          if(testcase==TestCaseAll) {
             for(int i=0;i < MAX_OUTPUT;i++) {
                tensorOutputs[i].Alias((ZTA_SHARED_MEM)displayBuffer);
@@ -823,17 +731,6 @@ int vision_ai() {
                }
             }
          }
-#ifdef ENABLE_IMAGE_CLASSIFIER
-         if(testcase==TestCaseImageClassifier) {
-            // Update display with image classifier results if available
-            if(top5_valid) {
-               for(i=0;i < 5;i++) {
-                  sprintf(buf,"%s 0.%02d",nodeNN.LabelGet(top5[i]),(top5_probability[i]*100)>>8);
-                  GdiDrawText(buf,(i<<4),0);
-               }
-            }
-         }
-#endif
          if(testcase==TestCaseObjectDetection || testcase==TestCaseAll) {
               // Update display with object detection boxes if available
             if(ssd_valid) {
@@ -850,15 +747,6 @@ int vision_ai() {
                }
             }
          }
-         if(testcase==TestCaseChatbot) {
-            // Display chatbot window
-            chatbotUI.BlinkCursor();
-            for(int i=0;i < AI_OUTPUT_NUM_LINE;i++) {
-               GdiDrawText((const char *)chatbotUI.m_aiOutputLine[i],
-                           WEBCAM_HEIGHT-ALPHABET_DIM*(i+1)-1,
-                           0);
-            }
-         }
          // Update screen label
          sprintf(buf,"%s %s", (char *)testcase_label[testcase],progress_str[progress_cnt]);
          GdiDrawText(buf,0,WEBCAM_WIDTH-strlen(buf)*ALPHABET_DIM-8);
@@ -867,108 +755,6 @@ int vision_ai() {
          // Update video memory
          DisplayUpdateBuffer();
       } 
-      if(chatbot && !readyToSwitch) {
-         ChatbotSession &chat = *chatbot;
-         // During inference accept only Ctrl+C. Do not edit a prompt while
-         // encoding or generating; camera display still runs on every frame.
-         const char *prompt=0;
-         if(chat.graphVision.IsRunning() || chat.graphLLM.IsRunning()) {
-            while(UartReadAvailable())
-               if(UartRead()==3) prompt="\3";
-         } else {
-            prompt=chatbotUI.GetInput();
-         }
-         if(prompt && *prompt) {
-            if(strcmp(prompt,"$LOAD")==0) {
-               // Python: n2.Reset() before graphVLM.RunWithTimeout(). Release
-               // the decoder's KV/workspace before allocating vision workspace.
-               chat.llm.Reset();
-               chat.imageAvailable=false;
-               if(!cameraReady) {
-                  chatbotUI.ShowMessage("No camera frame available yet.");
-               } else {
-                  // Snapshot the frame so subsequent camera captures cannot
-                  // overwrite it while the color/encoder graph is running.
-                  FLUSH_DATA_CACHE();
-                  memcpy(chat.source.GetBuf(),tensorInput.GetBuf(),chat.source.GetBufLen());
-                  FLUSH_DATA_CACHE();
-                  rc=chat.graphVision.Prepare();
-                  chatbotUI.ShowMessage(rc==ZtaStatusOk ? "PROCESS IMAGE..." : "Cannot start vision graph.");
-               }
-            } else if(prompt[0]==3 || strcmp(prompt,"$CLEAR")==0) {
-               chat.Reset();
-               chat.imageAvailable=false;
-               chatbotUI.ClearInput();
-               chatbotUI.ShowMessage("Conversation cleared. Text-only chat.");
-            } else {
-               // Python: attach t2 to EVERY question while vlmAvail is true.
-               // Reset after each answer clears KV history, not saved tokens.
-               rc=chat.imageAvailable ? chat.llm.VisionPrompt(&chat.tokens) : ZtaStatusOk;
-               if(rc==ZtaStatusOk)
-                  rc=chat.llm.UserPrompt(prompt);
-               if(rc==ZtaStatusOk)
-                  rc=chat.graphLLM.Prepare();
-               if(rc!=ZtaStatusOk) {
-                  chat.Reset();
-                  chatbotUI.ShowMessage("Cannot start LLM query.");
-               }
-            }
-         }
-         if(chat.graphVision.IsRunning()) {
-            rc=chat.graphVision.Run(GRAPH_VISION_EXE_TIMEOUT);
-            if(rc!=ZtaStatusPending) {
-               chat.imageAvailable=(rc==ZtaStatusOk);
-               if(rc==ZtaStatusOk)
-                  chat.vision.Reset(); // Python: n4.Reset(); keep output tokens.
-               else
-                  chat.Reset(); // Drain color work too; recover failed graph.
-               chatbotUI.ShowMessage(chat.imageAvailable ? "ASK ANYTHING ABOUT THE IMAGE..." : "Vision encoder failed. Text-only chat.");
-            }
-         } else if(chat.graphLLM.IsRunning()) {
-            rc=chat.graphLLM.Run(GRAPH_AI_EXE_TIMEOUT);
-            // Consume the final response fragment BEFORE Reset clears output.
-            if(!chat.llm.m_output.empty()) {
-               chatbotUI.ShowResponse(chat.llm.m_output);
-               chat.llm.m_output.clear();
-            }
-            if(rc!=ZtaStatusPending) {
-               if(rc==ZtaStatusOk)
-                  chat.llm.Reset(); // Python: n2.Reset() after every answer.
-               else {
-                  chat.Reset();
-                  chatbotUI.ShowMessage("LLM graph failed.");
-               }
-            }
-         }
-         if(!chat.graphVision.IsRunning() && !chat.graphLLM.IsRunning())
-            chatbotUI.SwitchToUser();
-      } else if(testcase==TestCaseChatbot) {
-         // Failed initialization or demo switch: discard input, start no work.
-         while(UartReadAvailable()) UartRead();
-      }
-
-      // There is no new images. Continue to process the second graph
-      // for AI processing.
-#ifdef ENABLE_IMAGE_CLASSIFIER
-      if(testcase==TestCaseImageClassifier) {
-         if(graphNN.IsRunning()) {
-            graphNN.Run(GRAPH_EXE_TIMEOUT);
-            if(!graphNN.IsRunning()) {
-                  // Got new result from image classifier. Save it to display later
-                  FLUSH_DATA_CACHE();
-                  uint8_t *probability=(uint8_t *)tensorNN[0].GetBuf();
-                  NeuralNet::GetTop5(probability,tensorNN[0].GetBufLen(),top5);
-                  for(i=0;i < 5;i++) {
-                     top5_probability[i]=probability[top5[i]];
-                  }
-                  top5_valid=true;
-            }
-         } 
-         else if(!readyToSwitch) {
-            graphNN.Prepare();     
-         }
-      } else
-#endif
       if(testcase==TestCaseObjectDetection || testcase==TestCaseAll) {
          if(graphNN.IsRunning()) {
             graphNN.Run(GRAPH_EXE_TIMEOUT);
@@ -1002,11 +788,32 @@ int vision_ai() {
                ssd_valid=true;
             }
          }
-         else if(!readyToSwitch) {
-            graphNN.Prepare();     
-         }
+         graphNN.Prepare();     
       }
    }
    return 0;
 }
 
+void ztachip_demo() {
+   int testcase=TestCaseChatbot;
+   int count;
+
+   for(;;) {
+      if(testcase == TestCaseChatbot)
+         chatbot();
+      else
+         vision((TestCase)testcase);
+      count=0;
+      for(;;) {
+         if(PushButtonGetState())
+            count=0;
+         else
+            count++;
+         if(count > 1000)
+            break;
+      }
+      testcase++;
+      if(testcase >= TestCaseMax)
+         testcase = 0;
+   }
+}

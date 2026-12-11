@@ -551,7 +551,10 @@ MPY_HANDLE MPY_GraphNodeLLM_Create(const char *modelFile,
    node = new GraphNodeLLM();
    node->Create();
    if(node->Open(modelFile)==ZtaStatusOk) {
-      node->SetSamplingPolicy(temperature,p_threshold,min_p,k,maxTokenResponse); 
+      if(temperature==0.0)
+         node->SetSamplingPolicyGreedy(maxTokenResponse);
+      else
+         node->SetSamplingPolicy(temperature,p_threshold,min_p,k,maxTokenResponse);
       node->SystemPrompt((char*)systemPrompt);   
    }
    graphNodeLst.push_back((MPY_HANDLE)node);
@@ -572,6 +575,12 @@ void MPY_GraphNodeLLM_UserPrompt(MPY_HANDLE hwd,const char *userPrompt) {
    GraphNodeLLM *node=(GraphNodeLLM *)hwd;
    node->ClearStat();
    node->UserPrompt((char *)userPrompt);
+}
+
+// Reset releases system KV too; allow the demo to restore it before a new image.
+void MPY_GraphNodeLLM_SystemPrompt(MPY_HANDLE hwd,const char *systemPrompt) {
+   GraphNodeLLM *node=(GraphNodeLLM *)hwd;
+   node->SystemPrompt(systemPrompt);
 }
 
 void MPY_GraphNodeLLM_VisionPrompt(MPY_HANDLE hwd,MPY_HANDLE _visionTensor) {
@@ -649,6 +658,14 @@ bool MPY_Graph_IsBusy(MPY_HANDLE _graph) {
       return graph->IsRunning();
    else
       return false;
+}
+
+// Abort currently running graph execution
+
+void MPY_Graph_Abort(MPY_HANDLE _graph) {
+   Graph *graph=(Graph *)_graph;
+   if(graph)
+      graph->Abort();
 }
 
 // Run the graph but on a timeout

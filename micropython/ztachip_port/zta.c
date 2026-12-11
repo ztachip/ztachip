@@ -911,6 +911,14 @@ static mp_obj_t zta_GraphNodeLLM_UserPrompt(mp_obj_t self_in,mp_obj_t _userPromp
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(zta_GraphNodeLLM_UserPrompt_obj, zta_GraphNodeLLM_UserPrompt);
 
+// Restore system KV after Reset has freed the decoder workspace.
+static mp_obj_t zta_GraphNodeLLM_SystemPrompt(mp_obj_t self_in,mp_obj_t prompt) {
+    zta_GraphNode_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    MPY_GraphNodeLLM_SystemPrompt(self->hwd,mp_obj_str_get_str(prompt));
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(zta_GraphNodeLLM_SystemPrompt_obj, zta_GraphNodeLLM_SystemPrompt);
+
 static mp_obj_t zta_GraphNodeLLM_VisionPrompt(mp_obj_t self_in,mp_obj_t _visionPrompt) {
     zta_GraphNode_obj_t *self = MP_OBJ_TO_PTR(self_in);
     zta_Tensor_obj_t *visionPrompt = MP_OBJ_TO_PTR(_visionPrompt);
@@ -933,6 +941,13 @@ static mp_obj_t zta_GraphNodeLLM_Reset(mp_obj_t self_in) {
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeLLM_Reset_obj, zta_GraphNodeLLM_Reset);
+
+static mp_obj_t zta_GraphNodeLLM_Clear(mp_obj_t self_in) {
+    zta_GraphNode_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    MPY_GraphNodeLLM_ClearContext(self->hwd);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeLLM_Clear_obj, zta_GraphNodeLLM_Clear);
 
 //----------------------------------------------------------
 // Create GraphNodeVisionEncoder
@@ -977,9 +992,11 @@ static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeLLM_Delete_obj, zta_GraphNodeLLM_D
 static const mp_rom_map_elem_t zta_GraphNodeLLM_locals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_Delete), MP_ROM_PTR(&zta_GraphNodeLLM_Delete_obj) },
     { MP_ROM_QSTR(MP_QSTR_UserPrompt), MP_ROM_PTR(&zta_GraphNodeLLM_UserPrompt_obj)},
+    { MP_ROM_QSTR(MP_QSTR_SystemPrompt), MP_ROM_PTR(&zta_GraphNodeLLM_SystemPrompt_obj)},
     { MP_ROM_QSTR(MP_QSTR_VisionPrompt), MP_ROM_PTR(&zta_GraphNodeLLM_VisionPrompt_obj)},
     { MP_ROM_QSTR(MP_QSTR_Response), MP_ROM_PTR(&zta_GraphNodeLLM_Response_obj)},
     { MP_ROM_QSTR(MP_QSTR_Reset), MP_ROM_PTR(&zta_GraphNodeLLM_Reset_obj)},
+    { MP_ROM_QSTR(MP_QSTR_Clear), MP_ROM_PTR(&zta_GraphNodeLLM_Clear_obj)},
     { MP_ROM_QSTR(MP_QSTR_Print), MP_ROM_PTR(&zta_GraphNodeLLM_Print_obj) }
 };
 static MP_DEFINE_CONST_DICT(zta_GraphNodeLLM_locals_dict, zta_GraphNodeLLM_locals_dict_table);
@@ -1037,6 +1054,14 @@ static mp_obj_t zta_Graph_IsBusy(mp_obj_t self_in) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(zta_Graph_IsBusy_obj, zta_Graph_IsBusy);
 
+// Is graph currently busy running
+
+static mp_obj_t zta_Graph_Abort(mp_obj_t self_in) {
+    zta_Graph_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    MPY_Graph_Abort(self->hwd);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(zta_Graph_Abort_obj, zta_Graph_Abort);
 
 // Run the graph until completion
 
@@ -1092,6 +1117,7 @@ static mp_obj_t zta_Graph_make_new(const mp_obj_type_t *type, size_t n_args, siz
 static const mp_rom_map_elem_t zta_Graph_locals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_Delete), MP_ROM_PTR(&zta_Graph_Delete_obj) },
     { MP_ROM_QSTR(MP_QSTR_IsBusy), MP_ROM_PTR(&zta_Graph_IsBusy_obj) },
+    { MP_ROM_QSTR(MP_QSTR_Abort), MP_ROM_PTR(&zta_Graph_Abort_obj) },
     { MP_ROM_QSTR(MP_QSTR_Run), MP_ROM_PTR(&zta_Graph_Run_obj) },
     { MP_ROM_QSTR(MP_QSTR_RunWithTimeout), MP_ROM_PTR(&zta_Graph_RunWithTimeout_obj) },
 };

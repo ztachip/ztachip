@@ -233,7 +233,7 @@ int chatImage(const char* filename, std::string& answer, bool interactive) {
     visionGraph.Add(&color);
     visionGraph.Add(&vision);
     llmGraph.Add(&llm);
-    llm.SetSamplingPolicyGreedy();
+    llm.SetSamplingPolicyGreedy(-1);
     llm.SetConsoleOutput(true);
 
     // Construct and verify both graphs once. Both models remain resident; no

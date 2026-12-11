@@ -77,9 +77,10 @@ typedef struct {
 // --------------------------------------------------------------------------
 // GraphNodeLLM -- one model, one conversation, one cooperative execution stream
 //
-// Typical use: Open -> optional SystemPrompt + Execute polls -> optional
-// VisionPrompt -> UserPrompt + Execute polls. Read/clear m_output between polls.
-// Subsequent user turns reuse KV history; Clear starts a new conversation.
+// Typical use: Open -> optional SystemPrompt -> optional VisionPrompt ->
+// UserPrompt, then Execute polls. Vision/user requests queue behind active work.
+// Read/clear m_output between polls. SystemPrompt remains the initial request.
+// Subsequent user turns reuse KV history; Clear rewinds to system + current image.
 // Reset releases working RAM while preserving model/tokenizer; Close releases all.
 //
 // Ownership: m_zuf backs borrowed weight arrays; this node owns the tokenizer
@@ -130,26 +131,30 @@ public:
     // --------------------------------------------------------------------------
     // Execute
     //
-    // Poll same queue until Ok/Fail; Pending means more work remains.
+    // Poll same graph queue until Ok/Fail; Pending includes queued prompts.
     // stepMode<0 disables layer time slicing; otherwise budget=max(1,stepMode) ms.
     // Ok can also mean context-limit rejection with a warning in m_output.
     // --------------------------------------------------------------------------
     ZtaStatus Execute(int queue, int stepMode) override;
 
-    // Stage an image for the next UserPrompt; no inference and no tensor copy.
+    // Stage or queue an image for the next UserPrompt; no inference or tensor copy.
     // The caller owns the tensor and keeps its data valid through that turn.
-    // Once consumed, the image remains in the conversation's KV cache.
+    // Once consumed, Clear retains the image in the conversation's KV cache.
     // --------------------------------------------------------------------------
     // VisionPrompt
     //
-    // Borrow FP32 Split [vision_rows,dim] for the next user turn.
-    // No copy/encoding here; caller retains storage through the turn.
+    // Queue behind active work, or stage immediately when idle. When activated,
+    // replace the previous image and later conversation, retaining system KV.
+    // Borrow FP32 Split [vision_rows,dim] for the next user turn. Its image
+    // prefix is processed immediately after system KV; no copy/encoding here.
+    // Caller retains storage through the turn. An Idle staged image can be replaced.
     // --------------------------------------------------------------------------
     ZtaStatus VisionPrompt(TENSOR* visionTokens);
     // --------------------------------------------------------------------------
     // UserPrompt
     //
-    // Copy user text, retain KV history and stage Pending; Execute generates reply.
+    // Copy user text; queue behind active work or stage Pending when idle.
+    // Execute processes queued requests in order and generates the reply.
     // --------------------------------------------------------------------------
     ZtaStatus UserPrompt(const char* text);
     // --------------------------------------------------------------------------
@@ -165,13 +170,17 @@ public:
     // --------------------------------------------------------------------------
     // Clear
     //
-    // Drain and forget conversation; retain model/tokenizer and arena capacity.
+    // Drain and rewind to completed system + current image prefix (or system
+    // alone if no image has completed). Drop subsequent user/assistant history,
+    // any staged image and all queued requests. Retain the numeric workspace.
     // --------------------------------------------------------------------------
     void Clear();
+
     // --------------------------------------------------------------------------
     // Reset
     //
-    // Clear plus release working arena/text capacities; keep weights/tokenizer.
+    // Forget all context, including saved system/image prefixes, and release
+    // working arena/text capacities. Keep model weights/tokenizer resident.
     // --------------------------------------------------------------------------
     void Reset();
     // --------------------------------------------------------------------------
@@ -192,7 +201,7 @@ public:
     //
     // Select argmax; retains any previously set maximum response length.
     // --------------------------------------------------------------------------
-    ZtaStatus SetSamplingPolicyGreedy();
+    ZtaStatus SetSamplingPolicyGreedy(int maxTokenResponse);
     // --------------------------------------------------------------------------
     // ClearStat
     //
@@ -260,15 +269,21 @@ private:
     // Shared prompt submission: copy text into m_userPrompt and enter Pending.
     // Requires Idle, loaded model and nonnull text. A system prompt additionally
     // requires m_pos==0 and no staged image. Empty text is allowed by this method.
-    // SmolVLM text without an image receives a leading space for framing.
+    // Fresh SmolVLM text-only turns receive a leading space. Questions resumed
+    // after Clear continue the saved image framing with its original spacing.
     // Clear only streamed output/console newline state; retain previous KV history.
     // No tokenization or forward pass occurs here. Concurrent submissions return Busy.
     // --------------------------------------------------------------------------
     ZtaStatus submit(const char* text, bool system);
+    // Internal rewind/staging helpers preserve later queued requests. Public
+    // Clear discards them. Queued text is owned; image tensors remain borrowed.
+    void clearCurrentPrompt();
+    void stageVision(TENSOR* tokens);
     // --------------------------------------------------------------------------
     // preparePrompt
     //
-    // Build only the new turn; existing history is already in KV.
+    // Build only the new turn; existing history is already in KV. When Clear
+    // restored an image prefix, omit the already-cached User: and image framing.
     // Pending starts framing and Tokenizing resumes StringToToken with nullptr.
     // Framing: optional first SmolVLM BOS; role prefix; optional image boundary,
     // global-image marker, V placeholder image IDs, closing boundary; user/system
@@ -284,7 +299,8 @@ private:
     // set Idle on Ok or Failed otherwise, and drop temporary prompt/image references.
     // Retain KV/m_pos, weights, runtime allocation, output text and sampling policy.
     // Does not delete the borrowed image or independently drain queued jobs; callers
-    // establish the appropriate completion boundary before finishing.
+    // establish the appropriate completion boundary before finishing. Returns
+    // Pending when another prompt is queued; failures discard queued requests.
     // --------------------------------------------------------------------------
     ZtaStatus finish(ZtaStatus status);
     // --------------------------------------------------------------------------
@@ -364,6 +380,11 @@ private:
     std::vector<int> m_userPrefix, m_systemPrefix, m_assistantPrefix;
     int m_imageToken = -1, m_imageBoundary = -1, m_globalImage = -1, m_endToken = -1;
     TENSOR* m_visionTokens = nullptr; // Borrowed pending/current image, never deleted here.
+    struct PendingPrompt {
+        TENSOR* vision; // Nonnull: replace image; null: submit the owned user text.
+        std::string text;
+    };
+    std::vector<PendingPrompt> m_pendingPrompts;
     // Current-turn metadata only; older turns survive in KV, not this vector.
     std::vector<int> m_promptTokens;
     std::string m_userPrompt;
@@ -371,6 +392,12 @@ private:
     bool m_systemPrompt = false;
     int m_activeQueue = -1;
     uint32_t m_pos = 0; // Number of committed KV positions across all turns.
+    // Prefix boundaries are committed only after accelerator completion.
+    // Clear restores m_prefixPos; a new image starts at m_systemPos.
+    uint32_t m_systemPos = 0, m_prefixPos = 0;
+    // Image prefix includes User: and its closing image marker, but no question.
+    // When rewound here, the next question continues this already-open user turn.
+    bool m_prefixHasImage = false;
     size_t m_promptIndex = 0, m_imageBegin = 0, m_imageEnd = 0;
     int m_endingIndex = 0;
     // Layer-resume flag versus submitted-token completion flag; mutually phased.

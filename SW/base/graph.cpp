@@ -91,6 +91,15 @@ ZtaStatus Graph::Prepare() {
    }
 }
 
+// Drain commands already submitted without calling Execute again. In
+// particular, do not restart a reset encoder merely to retire its graph.
+ZtaStatus Graph::Abort() {
+   while(!ztaIsJobQueueDone(m_queue)) {}
+   m_nextNodeToSchedule=-1;
+   m_timeElapsed=0;
+   return ZtaStatusOk;
+}
+
 // Execute graph
 
 ZtaStatus Graph::run(int timeout) {

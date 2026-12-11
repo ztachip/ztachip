@@ -54,15 +54,17 @@ uint8_t *DisplayCanvas=0;
 //-----------------------------
 
 ZtaStatus DisplayInit(int w,int h) {
-   int r;
+   int r,sz;
    static bool init=false;
    if(init)
       return ZtaStatusOk;
    if(w!=WEBCAM_WIDTH || h!=WEBCAM_HEIGHT)
       return ZtaStatusFail;
+   sz=WEBCAM_WIDTH*3*(WEBCAM_HEIGHT+2);
    // Configure VGA display output stream
    for(r=0;r < NUM_VIDEO_FRAME;r++) {
-      buffer_vga[r]=malloc(WEBCAM_WIDTH*3*(WEBCAM_HEIGHT+2));
+      buffer_vga[r]=malloc(sz);
+      memset(buffer_vga[r],0,sz);
       APB[APB_VIDEO_BUFFER+r]=(unsigned int)buffer_vga[r];
    }
    APB[APB_VIDEO_ENABLE]=1;

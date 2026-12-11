@@ -18,6 +18,7 @@
 
 #include <assert.h>
 #include <algorithm>
+#include <utility>
 #include <cmath>
 #include <stdio.h>
 #include <stdlib.h>
@@ -129,7 +130,7 @@ GraphNodeLLM::~GraphNodeLLM() { Close(); }
 // A successful Create() alone does not imply Verify() will succeed.
 // --------------------------------------------------------------------------
 ZtaStatus GraphNodeLLM::Create() {
-    return m_state == State::Idle ? ZtaStatusOk : ZtaStatusBusy;
+    return m_state == State::Idle && m_pendingPrompts.empty() ? ZtaStatusOk : ZtaStatusBusy;
 }
 
 // --------------------------------------------------------------------------
@@ -143,7 +144,7 @@ ZtaStatus GraphNodeLLM::Create() {
 // --------------------------------------------------------------------------
 ZtaStatus GraphNodeLLM::Open(const char* path) {
     if (!path || !*path) return ZtaStatusFail;
-    if (m_state != State::Idle) return ZtaStatusBusy;
+    if (m_state != State::Idle || !m_pendingPrompts.empty()) return ZtaStatusBusy;
     Close();
     const ZtaStatus status = loadModel(path);
     if (status != ZtaStatusOk) Close();
@@ -527,25 +528,38 @@ ZtaStatus GraphNodeLLM::initializeTokenizer() {
 // --------------------------------------------------------------------------
 // GraphNodeLLM::VisionPrompt
 //
-// Stage a borrowed image-embedding tensor for the next user turn; no inference
-// or copy. Requires Idle with no image already staged, a loaded image-capable
+// Stage or queue a borrowed image-embedding tensor; no inference or copy.
+// Requires a loaded image-capable
 // model, and a nonempty FP32 TensorFormatSplit tensor of shape [V,dim] whose
-// byte length is exactly V*dim*sizeof(float). Returns Busy or Fail on rejection.
+// byte length is exactly V*dim*sizeof(float). Returns Fail on rejection.
 // Caller owns the TENSOR and its buffer and must keep both valid through image
 // prefill (safest: until the turn finishes). Values are checked/converted per
 // row in Execute. Once committed, the image survives as KV history; the pointer
-// is released, not deleted. A fresh VisionPrompt adds another image on a later turn.
+// is released, not deleted. A valid new VisionPrompt discards previous image and
+// user/assistant KV when activated, rewinding to the completed system prefix
+// without freeing RAM. Active work finishes before this queued replacement.
+// Invalid input leaves the existing context/staged image unchanged.
 // --------------------------------------------------------------------------
 ZtaStatus GraphNodeLLM::VisionPrompt(TENSOR* tokens) {
-    if (m_state != State::Idle || m_visionTokens) return ZtaStatusBusy;
+    if (m_state == State::Failed) return ZtaStatusFail;
     if (!m_modelLoaded || m_imageToken < 0 || !tokens || !tokens->GetBuf() ||
         tokens->GetDataType() != TensorDataTypeFloat32 || tokens->GetFormat() != TensorFormatSplit ||
         tokens->GetDimension()->size() != 2 || tokens->GetDimension(0) <= 0 ||
         tokens->GetDimension(1) != int(m_config.dim) ||
         int64_t(tokens->GetDimension(0))*m_config.dim*sizeof(float) != uint64_t(tokens->GetBufLen()))
         return ZtaStatusFail;
-    m_visionTokens = tokens;
+    if (m_state != State::Idle || !m_pendingPrompts.empty())
+        m_pendingPrompts.push_back({tokens,{}});
+    else
+        stageVision(tokens);
     return ZtaStatusOk;
+}
+
+void GraphNodeLLM::stageVision(TENSOR* tokens) {
+    clearCurrentPrompt(); // Preserve requests queued after this image.
+    m_pos = m_prefixPos = m_systemPos;
+    m_prefixHasImage = false;
+    m_visionTokens = tokens;
 }
 
 // --------------------------------------------------------------------------
@@ -554,14 +568,16 @@ ZtaStatus GraphNodeLLM::VisionPrompt(TENSOR* tokens) {
 // Shared prompt submission: copy text into m_userPrompt and enter Pending.
 // Requires Idle, loaded model and nonnull text. A system prompt additionally
 // requires m_pos==0 and no staged image. Empty text is allowed by this method.
-// SmolVLM text without an image receives a leading space for framing.
+// Fresh SmolVLM text-only turns receive a leading space. A question resumed
+// after Clear continues the saved image framing with its original spacing.
 // Clear only streamed output/console newline state; retain previous KV history.
 // No tokenization or forward pass occurs here. Concurrent submissions return Busy.
 // --------------------------------------------------------------------------
 ZtaStatus GraphNodeLLM::submit(const char* text, bool system) {
     if (m_state != State::Idle) return ZtaStatusBusy;
     if (!m_modelLoaded || !text || (system && (m_pos || m_visionTokens))) return ZtaStatusFail;
-    m_userPrompt = m_imageToken >= 0 && !m_visionTokens ? " " : "";
+    const bool resumeImage = m_prefixHasImage && m_pos == m_prefixPos;
+    m_userPrompt = m_imageToken >= 0 && !m_visionTokens && !resumeImage ? " " : "";
     m_userPrompt += text;
     m_systemPrompt = system;
     m_output.clear();
@@ -573,11 +589,16 @@ ZtaStatus GraphNodeLLM::submit(const char* text, bool system) {
 // --------------------------------------------------------------------------
 // GraphNodeLLM::UserPrompt
 //
-// Submit a user turn using submit(text,false). The string is copied, so its
+// Submit or queue a user turn. The string is copied, so its
 // original storage need not survive. A previously staged image is included;
 // existing conversation KV is retained. Execute must be polled to get a reply.
 // --------------------------------------------------------------------------
-ZtaStatus GraphNodeLLM::UserPrompt(const char* text) { return submit(text,false); }
+ZtaStatus GraphNodeLLM::UserPrompt(const char* text) {
+    if (!m_modelLoaded || !text || m_state == State::Failed) return ZtaStatusFail;
+    if (m_state == State::Idle && m_pendingPrompts.empty()) return submit(text,false);
+    m_pendingPrompts.push_back({nullptr,text});
+    return ZtaStatusOk;
+}
 
 // --------------------------------------------------------------------------
 // GraphNodeLLM::SystemPrompt
@@ -586,23 +607,36 @@ ZtaStatus GraphNodeLLM::UserPrompt(const char* text) { return submit(text,false)
 // positions and with no staged image. Execute prefills the system message but
 // does not generate an assistant reply; a later UserPrompt continues from it.
 // --------------------------------------------------------------------------
-ZtaStatus GraphNodeLLM::SystemPrompt(const char* text) { return submit(text,true); }
+ZtaStatus GraphNodeLLM::SystemPrompt(const char* text) {
+    if (!m_pendingPrompts.empty()) return ZtaStatusBusy;
+    return submit(text,true);
+}
 
 // --------------------------------------------------------------------------
 // GraphNodeLLM::Clear
 //
 // Drain outstanding jobs on the active graph queue, then reset conversation
-// state to Idle with m_pos=0. Drop prompt/image references and streamed output;
+// state to Idle at the completed system/current-image prefix. Drop prompt/image
+// references, queued requests and streamed output. The borrowed image is no
+// longer needed once its prefix has been committed. With no completed image,
+// retain system KV only;
 // clear tokenizer state. Keep model weights, tokenizer, prefixes and the numeric
-// arena allocated. KV bytes are not zeroed: m_pos logically invalidates history.
+// arena allocated. KV bytes beyond m_pos are logically invalid and will be
+// overwritten by the next prompt; the retained prefix is never recomputed/copied.
 // Sampling policy and cumulative statistics are retained; use ClearStat separately.
 // Also provides recovery from Failed. This is a blocking operation when jobs remain.
 // --------------------------------------------------------------------------
 void GraphNodeLLM::Clear() {
+    clearCurrentPrompt();
+    m_pendingPrompts.clear();
+}
+
+// Internal rewind without cancelling the requests that follow a queued image.
+void GraphNodeLLM::clearCurrentPrompt() {
     if (m_activeQueue >= 0) while (!AllRequestAreCompleted(m_activeQueue)) {}
     m_activeQueue = -1;
     m_state = State::Idle;
-    m_pos = 0;
+    m_pos = m_prefixPos;
     m_promptIndex = m_imageBegin = m_imageEnd = 0;
     m_endingIndex = 0;
     m_fwInProgress = m_fwWaitForCompletion = false;
@@ -621,16 +655,20 @@ void GraphNodeLLM::Clear() {
 // --------------------------------------------------------------------------
 // GraphNodeLLM::Reset
 //
-// Call Clear, then release tokenizer working memory, prompt/output capacities
-// and the entire numeric arena; null all runtime pointers. Weights, loaded-model
+// Drain via Clear, forget both saved prefixes, then release tokenizer working
+// memory, queued request/prompt/output capacities and the numeric arena; null all
+// runtime pointers. Weights, loaded-model
 // flag, tokenizer object and role prefixes remain resident. The next turn lazily
 // reallocates working memory. Use before another graph needs the working RAM.
 // Sampling policy/statistics are retained. No borrowed vision tensor is freed.
 // --------------------------------------------------------------------------
 void GraphNodeLLM::Reset() {
     Clear();
+    m_pos = m_systemPos = m_prefixPos = 0;
+    m_prefixHasImage = false;
     if (m_tokenizer) m_tokenizer->ClearWorkingMemory();
     std::vector<int>().swap(m_promptTokens);
+    std::vector<PendingPrompt>().swap(m_pendingPrompts);
     std::string().swap(m_userPrompt);
     std::string().swap(m_output);
     free(m_workingMemory);
@@ -698,12 +736,13 @@ ZtaStatus GraphNodeLLM::SetSamplingPolicy(float temperature,float p,float min_p,
 // Returns Ok without a state check. Does NOT reset m_maxTokenResponse; a limit
 // set by a previous non-greedy policy remains in force.
 // --------------------------------------------------------------------------
-ZtaStatus GraphNodeLLM::SetSamplingPolicyGreedy() {
+ZtaStatus GraphNodeLLM::SetSamplingPolicyGreedy(int maxTokenResponse) {
     m_samplingGreedy = true;
     m_samplingThreshold = 0;
     m_minp = 0.0f;
     m_samplingScale = 0;
     m_samplingK = 1;
+    m_maxTokenResponse = maxTokenResponse;
     return ZtaStatusOk;
 }
 
@@ -1047,7 +1086,9 @@ void GraphNodeLLM::safe_printf(char *piece) {
 // --------------------------------------------------------------------------
 // GraphNodeLLM::preparePrompt
 //
-// Build only the new turn; existing history is already in KV.
+// Build only the new turn; existing history is already in KV. After Clear
+// restores an image prefix, User: and image framing are already in KV, so append
+// only the new question and its normal ending/assistant framing.
 // Pending starts framing and Tokenizing resumes StringToToken with nullptr.
 // Framing: optional first SmolVLM BOS; role prefix; optional image boundary,
 // global-image marker, V placeholder image IDs, closing boundary; user/system
@@ -1066,8 +1107,12 @@ ZtaStatus GraphNodeLLM::preparePrompt(int timeout) {
     if (first) {
         m_promptTokens.clear();
         if (m_imageToken >= 0 && !m_pos) m_promptTokens.push_back(m_tokenizer->m_special.BOS);
-        const auto& prefix = m_systemPrompt ? m_systemPrefix : m_userPrefix;
-        m_promptTokens.insert(m_promptTokens.end(),prefix.begin(),prefix.end());
+        const bool resumeImage = !m_systemPrompt && !m_visionTokens &&
+                                 m_prefixHasImage && m_pos == m_prefixPos;
+        if (!resumeImage) {
+            const auto& prefix = m_systemPrompt ? m_systemPrefix : m_userPrefix;
+            m_promptTokens.insert(m_promptTokens.end(),prefix.begin(),prefix.end());
+        }
         m_imageBegin = m_imageEnd = 0;
         if (m_visionTokens) {
             m_promptTokens.push_back(m_imageBoundary);
@@ -1122,6 +1167,8 @@ void GraphNodeLLM::warnContextLimit() {
 // Retain KV/m_pos, weights, runtime allocation, output text and sampling policy.
 // Does not delete the borrowed image or independently drain queued jobs; callers
 // establish the appropriate completion boundary before finishing.
+// Keep the graph pending while another request is queued. Failure discards
+// queued requests; Clear/Reset is required before retrying.
 // --------------------------------------------------------------------------
 ZtaStatus GraphNodeLLM::finish(ZtaStatus status) {
     m_stat.totalTime += uint32_t(TIMEGET()) - m_startTime;
@@ -1131,13 +1178,15 @@ ZtaStatus GraphNodeLLM::finish(ZtaStatus status) {
     m_visionTokens = nullptr;
     m_promptTokens.clear();
     m_userPrompt.clear();
-    return status;
+    if (status != ZtaStatusOk) m_pendingPrompts.clear();
+    return status == ZtaStatusOk && !m_pendingPrompts.empty() ? ZtaStatusPending : status;
 }
 
 // --------------------------------------------------------------------------
 // GraphNodeLLM::Execute
 //
-// Cooperative graph polling entry point. Idle returns Ok, Failed returns Fail;
+// Cooperative graph polling entry point. Idle activates the next queued request
+// (or returns Ok if none remains); Failed returns Fail;
 // a queue different from the active queue returns Busy. First call records the
 // queue/start time and posts a marker; later calls wait via Pending until that
 // queue is complete. Keep polling the same queue until Ok/Fail.
@@ -1165,7 +1214,24 @@ ZtaStatus GraphNodeLLM::finish(ZtaStatus status) {
 // ending tokens, not just displayed response tokens. No vision encoder runs here.
 // --------------------------------------------------------------------------
 ZtaStatus GraphNodeLLM::Execute(int queue,int stepMode) {
-    if (m_state == State::Idle) return ZtaStatusOk;
+    if (m_state == State::Idle) {
+        if (m_pendingPrompts.empty()) return ZtaStatusOk;
+        PendingPrompt prompt = std::move(m_pendingPrompts.front());
+        m_pendingPrompts.erase(m_pendingPrompts.begin());
+        // Preserve unread output across queued turns and image replacements.
+        std::string output = std::move(m_output);
+        ZtaStatus rc = ZtaStatusOk;
+        if (prompt.vision) stageVision(prompt.vision);
+        else rc = submit(prompt.text.c_str(),false);
+        m_output = std::move(output);
+        if (rc != ZtaStatusOk) {
+            m_state = State::Failed;
+            m_pendingPrompts.clear();
+            return rc;
+        }
+        if (m_state == State::Idle)
+            return m_pendingPrompts.empty() ? ZtaStatusOk : ZtaStatusPending;
+    }
     if (m_state == State::Failed) return ZtaStatusFail;
     if (m_activeQueue >= 0 && m_activeQueue != queue) return ZtaStatusBusy;
     if (m_activeQueue < 0) {
@@ -1195,10 +1261,23 @@ ZtaStatus GraphNodeLLM::Execute(int queue,int stepMode) {
         m_fwWaitForCompletion = false;
         ++m_pos;
         ++m_stat.numTokens;
-        if (m_state == State::Prefill && ++m_promptIndex == m_promptTokens.size()) {
-            m_visionTokens = nullptr; // Image is now represented by KV history.
-            if (m_systemPrompt) return finish(ZtaStatusOk);
-            m_state = State::Generate;
+        if (m_state == State::Prefill) {
+            ++m_promptIndex;
+            // Include the closing image boundary, but none of the question.
+            // This also preserves the open User: framing for a later Clear.
+            if (m_visionTokens && m_promptIndex == m_imageEnd + 1) {
+                m_prefixPos = m_pos;
+                m_prefixHasImage = true;
+            }
+            if (m_promptIndex == m_promptTokens.size()) {
+                m_visionTokens = nullptr; // Image is now represented by KV history.
+                if (m_systemPrompt) {
+                    m_systemPos = m_prefixPos = m_pos;
+                    m_prefixHasImage = false;
+                    return finish(ZtaStatusOk);
+                }
+                m_state = State::Generate;
+            }
         } else if (m_state == State::Ending && ++m_endingIndex == 2) {
             return finish(ZtaStatusOk);
         }

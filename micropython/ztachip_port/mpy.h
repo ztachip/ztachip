@@ -100,6 +100,7 @@ extern MPY_HANDLE MPY_GraphNodeLLM_Create(const char *modelFile,
 extern void MPY_GraphNodeLLM_ClearContext(MPY_HANDLE hwd);
 extern void MPY_GraphNodeLLM_Reset(MPY_HANDLE hwd);
 extern void MPY_GraphNodeLLM_UserPrompt(MPY_HANDLE hwd,const char *userPrompt);
+extern void MPY_GraphNodeLLM_SystemPrompt(MPY_HANDLE hwd,const char *systemPrompt);
 extern void MPY_GraphNodeLLM_VisionPrompt(MPY_HANDLE hwd,MPY_HANDLE _visionTensor);
 char *MPY_GraphNodeLLM_GetResponse(MPY_HANDLE hwd);
 MPY_HANDLE MPY_GraphNodeVisionEncoder_Create(const char *path,MPY_HANDLE input,MPY_HANDLE output);
@@ -118,6 +119,7 @@ extern void MPY_GraphNode_Delete(MPY_HANDLE hwd);
 extern void MPY_Graph_Delete(MPY_HANDLE hwd);
 extern MPY_HANDLE MPY_Graph_Create(int numNodes,MPY_HANDLE *nodeLst);
 extern bool MPY_Graph_IsBusy(MPY_HANDLE _graph);
+extern void MPY_Graph_Abort(MPY_HANDLE _graph);
 extern bool MPY_Graph_RunWithTimeout(MPY_HANDLE _graph,uint32_t _timeout);
 extern bool MPY_Graph_Run(MPY_HANDLE _graph);
 extern MPY_HANDLE MPY_TENSOR_Create(eMPY_TensorType _type);

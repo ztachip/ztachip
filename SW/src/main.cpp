@@ -22,7 +22,7 @@ void *__dso_handle=0;
 
 extern int test(void);
 
-extern int vision_ai(void);
+extern void ztachip_demo(void);
 
 extern int chat();
 
@@ -67,7 +67,7 @@ int main() {
    DisplayInit(DISPLAY_WIDTH,DISPLAY_HEIGHT);
    CameraInit(WEBCAM_WIDTH,WEBCAM_HEIGHT);
    for(;;) {
-      vision_ai();
+      ztachip_demo();
    }
    return 0;
 }

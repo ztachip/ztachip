@@ -60,6 +60,9 @@ public:
    Graph();
    ~Graph();
    ZtaStatus Clear();
+   ZtaStatus Abort();
+   // Stop scheduling and drain queued work; keep the node list. The caller
+   // must also Clear/Reset stateful nodes before the next run.
    ZtaStatus Add(GraphNode *node);
    ZtaStatus Verify();
    ZtaStatus Prepare();
