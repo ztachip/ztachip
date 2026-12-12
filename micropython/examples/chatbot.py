@@ -83,7 +83,7 @@ n4=zta.GraphNodeVisionEncoder("VISION_ZTA_Z.ZUF",t1,t2)
 graphVLM=zta.Graph(n3,n4)
 
 #n2=zta.GraphNodeLLM("TEXT_ZTA.ZUF",SYSTEM_PROMPT,0.6,0.9,0.05,40,40)
-n2=zta.GraphNodeLLM("TEXT_ZTA.ZUF",SYSTEM_PROMPT,0.0,0.0,0.0,0,40)
+n2=zta.GraphNodeLLM("TEXT_ZTA.ZUF",SYSTEM_PROMPT,0.0,0.0,0.0,0,80)
 
 graphLLM=zta.Graph(n2)
 # The constructor has queued SystemPrompt. Wait for a question, then process
@@ -158,10 +158,12 @@ while (zta.ButtonState()==0):
             n2.SystemPrompt(SYSTEM_PROMPT)
             imageReady = True
             n2.VisionPrompt(t2)
-            llmBusy = False
-            ui("\n")
-            ui("Ask something about the image")
-            ui("\n")
+            n2.UserPrompt(VISION_PROMPT)
+            llmBusy = True
+            graphLLM.RunWithTimeout(10)
+            #ui("\n")
+            #ui("Ask something about the image")
+            #ui("\n")
     if(llmBusy) :
         if(graphLLM.IsBusy()) :
             graphLLM.RunWithTimeout(40)

@@ -423,6 +423,8 @@ static int chatbot() {
          else if(strcmp(prompt,"$IMAGE")==0) {
             chatbotUI.ShowMessage("PROCESSING IMAGE. PLEASE WAIT...");
             graphLLM.Abort();
+            // We need to free up LLM since we dont have enough memory to keep both VLM and LLM
+            // in memory at same time
             nodeLLM.Reset();
             llmBusy = false;
             graphVLM.Prepare();
@@ -440,8 +442,11 @@ static int chatbot() {
          if(graphVLM.IsRunning())
             graphVLM.Run(40);
          else {
+            // VLM is done so free up VLM memory since we dont have enough
+            // memory for both VLM and LLM at same time
             nodeVisionEncoder.Reset();
             vlmBusy = false;
+            // Not restart LLM with the vision tokens as prompts
             nodeLLM.SystemPrompt(SYSTEM_PROMPT);
             nodeLLM.VisionPrompt(&tensorLLM[1]);
             chatbotUI.ShowMessage("Ask something about the image");
