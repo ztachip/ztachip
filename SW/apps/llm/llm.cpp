@@ -26,15 +26,7 @@
 #include <time.h>
 #include <math.h>
 #include <string.h>
-#include <fcntl.h>
 #include <stdint.h>
-#ifdef __WIN32__
-#include <chrono>
-#endif
-#ifndef __WIN32__
-#include <unistd.h>
-#endif
-#include <sys/stat.h>
 #include "../../base/types.h"
 #include "../../base/util.h"
 #include "../../src/soc.h"
@@ -42,7 +34,6 @@
 #include "../../base/ztalib.h"
 #include "../../base/ztalog.h"
 #include "kernels/llm_m.h"
-#include "reference/llm_ref.h"
 #include "llm.h"
 #include "gguf/zuf.h"
 #include "tokenizer.h"
@@ -52,52 +43,6 @@
 // Stateful Llama-style text decoder with optional precomputed vision embeddings.
 //
 //--------------------------------------------------------------------------
-
-#ifdef __WIN32__
-// When running on PC, replace kernel functions with reference implementation version
-#define kernel_llm_matmul_q4_exe kernel_ref_llm_matmul_q4_exe
-#define kernel_llm_matmul_q8_exe kernel_ref_llm_matmul_q8_exe
-// The decoder activation format remains BFLOAT16.
-#define kernel_llm_quantize_exe kernel_ref_llm_quantize_exe
-#define kernel_llm_rms_exe kernel_ref_llm_rms_exe
-#define kernel_llm_dot_product_exe kernel_ref_llm_dot_product_exe
-#define kernel_llm_dot_product2_exe kernel_ref_llm_dot_product2_exe
-#define kernel_llm_rope_exe kernel_ref_llm_rope_exe
-#define kernel_llm_cosine_exe kernel_ref_llm_cosine_exe
-#define kernel_llm_sine_exe kernel_ref_llm_sine_exe
-#define kernel_llm_residual_exe kernel_ref_llm_residual_exe
-#define kernel_llm_SwiGLU_exe kernel_ref_llm_SwiGLU_exe
-#define kernel_llm_softmax_exe kernel_ref_llm_softmax_exe
-#define kernel_llm_find_max kernel_ref_llm_find_max
-#define kernel_llm_scale_exe kernel_ref_llm_scale_exe
-#define kernel_llm_find_k_max
-#define kernel_llm_token_embedding_exe kernel_ref_llm_token_embedding_exe
-#endif
-
-
-#ifdef __WIN32__
-// --------------------------------------------------------------------------
-// PC completion shim
-//
-// Reference kernels run synchronously; this __WIN32__ completion function is empty.
-// --------------------------------------------------------------------------
-extern "C" void kernel_llm_done()
-{
-}
-// --------------------------------------------------------------------------
-// PC timer shim
-//
-// Return steady-clock milliseconds reduced to 32 bits and cast to int.
-// Target builds instead alias TIMEGET to TimeGet; timeout/stat code expects ms.
-// --------------------------------------------------------------------------
-int TIMEGET()
-{
-    using namespace std::chrono;
-    return int(uint32_t(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count()));
-}
-#else
-#define TIMEGET TimeGet
-#endif
 
 #define K_MAX  100 // Maximum number of highest priority tokens to be chosen from during sampling
 
@@ -197,6 +142,17 @@ ZtaStatus GraphNodeLLM::loadModel(const char* checkpoint_path) {
 
     if(m_zuf.Open(checkpoint_path) != ZtaStatusOk)
         return ZtaStatusFail;
+
+    // The generator writes [layout, vector width, lane group, block size].
+    // Check before using the matrix views. Older hardware files may predate
+    // this marker. PC exports always have it, including for Q4 weights.
+    uint32_t *weightLayout;
+    if (m_zuf.ReadArrayU32("zta.weight_layout", sz, &weightLayout)) {
+        if (sz != 4 || weightLayout[0] != LLM_WEIGHT_LAYOUT || weightLayout[3] != GS)
+            return ZtaStatusFail;
+    } else if (LLM_WEIGHT_LAYOUT == LLM_LAYOUT_ROW_MAJOR) {
+        return ZtaStatusFail;
+    }
 
     if(!m_zuf.ReadItemU32("llama.embedding_length", m_config.dim))
         return ZtaStatusFail;
@@ -711,7 +667,7 @@ void GraphNodeLLM::Close() {
 // maxTokenResponse<0 means no count cap; >=0 limits generated display tokens.
 // Checks only temperature!=0, 0<=p<=1 and 1<=k<=K_MAX (100 here); positive finite
 // temperature and sensible min_p are caller responsibilities. No Idle-state guard.
-// See sampling for actual cutoff semantics and the current PC top-K binding.
+// See sampling() for the order of the probability cutoffs.
 // --------------------------------------------------------------------------
 ZtaStatus GraphNodeLLM::SetSamplingPolicy(float temperature,float p,float min_p,int k,int maxTokenResponse) {
     if(temperature==0)
@@ -791,7 +747,7 @@ void GraphNodeLLM::matmul(int req_id,int N,int D,int gs,int16_t *x_v,float16_t *
 //   x = x + W2*hidden.
 // After all layers: logits=Wcls*RMS(x,w_final), a BF16 [vocab_size] vector.
 //
-// If timeout>0, check elapsed TIMEGET units after each complete layer and
+// If timeout>0, check elapsed TimeGet units after each complete layer and
 // return nullptr to yield; m_l already points to the next layer. No partial
 // layer resume. A nonnull result with timeout>0 may still have queued hardware
 // work: Execute's job marker establishes completion before sampling/commit.
@@ -813,7 +769,7 @@ float16_t* GraphNodeLLM::forward(int token, int pos,int timeout,float16_t* input
 
     // copy the token embedding into x
 
-    tick = TIMEGET();
+    tick = TimeGet();
 
     if(token >= 0) {
         m_l = 0;
@@ -929,7 +885,7 @@ float16_t* GraphNodeLLM::forward(int token, int pos,int timeout,float16_t* input
         kernel_llm_residual_exe(-1,dim,m_runtime.x,false,m_runtime.x,m_runtime.xb); 
 
         if(timeout > 0) {
-            tock = TIMEGET();
+            tock = TimeGet();
             if(tock - tick >= uint32_t(timeout)) {
                 m_l++;
                 return 0; // to be continued;
@@ -966,9 +922,6 @@ float16_t* GraphNodeLLM::forward(int token, int pos,int timeout,float16_t* input
 // Random state is static: seed=1664525*seed+1013904223 modulo 2^32;
 // u=(seed & 0xFFFFFF)/2^24. Seed/candidate arrays are shared across instances.
 //
-// In this file the __WIN32__ kernel_llm_find_k_max macro is empty: the call does
-// not populate candidates via a reference kernel. Non-greedy PC sampling is
-// therefore not fully wired here; greedy argmax is mapped to a reference kernel.
 // Target top-K also inherits its kernel's score/padding constraints. This method
 // waits and flushes caches around CPU probability reads.
 // --------------------------------------------------------------------------
@@ -1171,7 +1124,7 @@ void GraphNodeLLM::warnContextLimit() {
 // queued requests; Clear/Reset is required before retrying.
 // --------------------------------------------------------------------------
 ZtaStatus GraphNodeLLM::finish(ZtaStatus status) {
-    m_stat.totalTime += uint32_t(TIMEGET()) - m_startTime;
+    m_stat.totalTime += uint32_t(TimeGet()) - m_startTime;
     m_activeQueue = -1;
     m_state = status == ZtaStatusOk ? State::Idle : State::Failed;
     m_fwInProgress = m_fwWaitForCompletion = false;
@@ -1191,8 +1144,7 @@ ZtaStatus GraphNodeLLM::finish(ZtaStatus status) {
 // queue/start time and posts a marker; later calls wait via Pending until that
 // queue is complete. Keep polling the same queue until Ok/Fail.
 // stepMode<0 sets timeout=0 (no layer time slicing); otherwise timeout=max(1,
-// stepMode) milliseconds with the expected TIMEGET clock. PC tokenization is
-// unsliced even when forward uses a time budget. A call may enqueue work and
+// stepMode) milliseconds with the expected TimeGet clock. A call may enqueue work and
 // return Pending; this is not a hard wall-clock bound on individual operations.
 //
 // Pending -> Tokenizing -> Prefill -> Generate -> Ending -> Idle.
@@ -1236,19 +1188,14 @@ ZtaStatus GraphNodeLLM::Execute(int queue,int stepMode) {
     if (m_activeQueue >= 0 && m_activeQueue != queue) return ZtaStatusBusy;
     if (m_activeQueue < 0) {
         m_activeQueue = queue;
-        m_startTime = TIMEGET();
+        m_startTime = TimeGet();
         ztaJobDone(GetJobId(queue));
         return ZtaStatusPending;
     }
     if (!AllRequestAreCompleted(queue)) return ZtaStatusPending;
     const int timeout = stepMode < 0 ? 0 : std::max(1,stepMode);
-#ifdef __WIN32__
-    const int tokenizerTimeout = 0;
-#else
-    const int tokenizerTimeout = timeout;
-#endif
     if (m_state == State::Pending || m_state == State::Tokenizing) {
-        const ZtaStatus rc = preparePrompt(tokenizerTimeout);
+        const ZtaStatus rc = preparePrompt(timeout);
         if (rc == ZtaStatusPending) return rc;
         if (rc != ZtaStatusOk) return finish(rc);
         if (m_state == State::Idle) return ZtaStatusOk;

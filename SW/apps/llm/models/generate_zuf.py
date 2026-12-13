@@ -2,6 +2,7 @@
 """Build the tested SmolVLM2-256M vision/text ZUF pair from original safetensors.
 
 Defaults: INT8 token embedding, FLOAT16 subnormals off, 8-wide ZTA layout.
+Use --target sim_pc for row-major reference kernels.
 See README.md for commands, quantization formulas, and zuf.cpp format references.
 No PyTorch or Transformers required. The pinned checkpoint is about 1 GB.
 """
@@ -32,6 +33,12 @@ PATCH_META = {"vision.patch.format":1, "vision.patch.layout":0,
 KNOWN = {
     "VISION_ZTA_Z.ZUF": "4db3efdb5718723a9892661557a77899a36d8268f767b2c13586032523cda66c",
     "TEXT_ZTA.ZUF": "e1f83c78d6ea15be695d6ca4af1de8f10d7f127a1ae6fbb40b96df185c5b1d44",
+}
+
+# Same pinned checkpoint and quantization, with the matrix packing disabled.
+KNOWN_SIM_PC = {
+    "VISION_SIM_PC.ZUF": "695e73b68cf1626bc05343ce7022f6d9e74d29138b4dcff607478147bd9a5e30",
+    "TEXT_SIM_PC.ZUF": "096ef6afe126cfa7dde658151cf322e8dd3201b59f7b8e9780838436d3aff399",
 }
 
 def check(ok, message):
@@ -300,7 +307,9 @@ def sha256(path):
 
 class ZUF:
     """Current ztachip ZUF v1: header followed by aligned typed key/value records."""
-    def __init__(self, path, subnormals=False):
+    def __init__(self, path, subnormals=False, target='zta'):
+        check(target in ('zta', 'sim_pc'), 'Unsupported target')
+        self.reorder = target == 'zta'
         self.subnormals = subnormals
         self.keys = set()
         self.f = open(path, "wb")
@@ -335,19 +344,35 @@ class ZUF:
 
     def matrix(self, name, data, bits):
         q, s = quantize_text(data, bits, self.subnormals)
-        output, input_ = data.shape
-        q = np.frombuffer(reorder_values(q.tobytes(),output,input_,0 if bits==4 else 1,8,8), dtype=np.uint8)
-        s = np.frombuffer(reorder_scales(s.tobytes(),output,input_), dtype='<u2')
-        self.u32(name + ".f", 0 if bits == 4 else 1)
-        self.item(5, name + ".q", q.size, q.tobytes())
-        self.fp16(name + ".s", s)
+        self.quantized_matrix(name, data.shape, bits, q, s)
+
+    def quantized_matrix(self, name, shape, bits, q, scales):
+        """Write Q4/Q8 values and FP16 scales for either decoder or vision.
+
+        For shape [D,N], sim_pc stores D rows of N signed weights and D rows
+        of N/32 scales. The FPGA consumes packed weights and [N/32,D] scales.
+        """
+        # Quantization already produced row-major values and block scales.
+        # Q4 byte pairs and the model's RoPE row permutation apply to both targets.
+        fmt = 0 if bits == 4 else 1
+        values = q.tobytes()
+        factors = scales.tobytes()
+        if self.reorder:
+            output, input_ = shape
+            values = reorder_values(values, output, input_, fmt, 8, 8)
+            factors = reorder_scales(factors, output, input_)
+        self.u32(name + ".f", fmt)
+        self.item(5, name + ".q", len(values), values)
+        self.item(6, name + ".s", scales.size, factors)
 
     def ints(self, name, values):
         a = np.asarray(values, dtype='<u4')
         self.item(1, name, a.size, a.tobytes())
 
     def marker(self):
-        self.ints(MARKER, [1,8,8,32])
+        # [layout, vector width, lane group, block size]. Scalar rows use
+        # unit widths. The 32-weight quantization groups stay the same.
+        self.ints(MARKER, [1,8,8,BLOCK] if self.reorder else [0,1,1,BLOCK])
 
     def close(self):
         self.f.write(b"\0")
@@ -366,10 +391,10 @@ def interleave_qk(weight, heads):
     check(output % (2 * heads) == 0, "Invalid Q/K head width")
     return weight.reshape(heads, 2, output // heads // 2, input_dim).transpose(0, 2, 1, 3).reshape(output, input_dim)
 
-def export_text(w, cfg, processor, out, embedding_bits=8, subnormals=False):
+def export_text(w, cfg, processor, out, embedding_bits=8, subnormals=False, target='zta'):
     bits = 4
     c = cfg.text_config
-    z = ZUF(out, subnormals)
+    z = ZUF(out, subnormals, target)
     try:
         for key, value in {
             "llama.embedding_length": c.hidden_size,
@@ -493,8 +518,8 @@ def inspect_fp16(data, entries):
                 subnormal_scale_values=scale_subnormals, affected_tensors=affected)
 
 
-def export_vision(out, checkpoint, subnormals=False):
-    """Reproduce the schema-2 layout in the user's attached VISION_ZTA_Z.ZUF.
+def export_vision(out, checkpoint, subnormals=False, target='zta'):
+    """Write the schema-2 vision model with the selected linear matrix layout.
 
     Retain the original prompt/piece records for exact reproducibility, even
     though GraphNodeVisionEncoder only needs the tensors and configuration.
@@ -510,14 +535,14 @@ def export_vision(out, checkpoint, subnormals=False):
         check(np.isfinite(tensors[name]).all(), 'Nonfinite tensor: '+name)
     check(prompt.count(cfg[8]) == 64, 'Wrong image token count')
     patch_q, patch_s = quantize_patch(tensors[PATCH].reshape(768,768))
-    z = ZUF(out, subnormals)
+    z = ZUF(out, subnormals, target)
     stats = []
     try:
         z.u32('vision.schema', 2)
         z.ints('vision.config', cfg[:10])
         z.f32('vision.norm_eps', [cfg[10]])
         z.u32('vision.linear.block', 32)
-        z.u32('vision.linear.layout', 1)
+        z.u32('vision.linear.layout', int(z.reorder))
         z.u32('vision.linear.scale_format', 16)
         z.ints('vision.prompt', prompt)
         offsets, blob = [0], bytearray()
@@ -532,12 +557,7 @@ def export_vision(out, checkpoint, subnormals=False):
             if name in linear:
                 q, scales, stat = quantize_q8(x, name, subnormals)
                 stats.append(stat)
-                output, input_ = x.shape
-                raw_q = reorder_values(q.tobytes(), output, input_, 1, 8, 8)
-                raw_s = reorder_scales(scales.tobytes(), output, input_)
-                z.u32(name+'.f', 1)
-                z.item(5, name+'.q', len(raw_q), raw_q)
-                z.item(6, name+'.s', scales.size, raw_s)
+                z.quantized_matrix(name, x.shape, 8, q, scales)
             else:
                 z.f32(name, x)
         z.marker()
@@ -551,10 +571,20 @@ def export_vision(out, checkpoint, subnormals=False):
     return stats
 
 
-def validate_file(path, subnormals):
+def validate_file(path, subnormals, target='zta'):
     """Validate the actual written bytes, alignment, finite values and embedding."""
     data = path.read_bytes()
     entries = index_zuf(data)
+    packed = target == 'zta'
+    known = KNOWN if packed else KNOWN_SIM_PC
+    marker = entries[MARKER]
+    layout = (1,8,8,BLOCK) if packed else (0,1,1,BLOCK)
+    check(marker.count == 4 and struct.unpack_from('<4I', data, marker.offset) == layout,
+          'Wrong matrix layout for '+target)
+    if 'vision.linear.layout' in entries:
+        entry = entries['vision.linear.layout']
+        check(struct.unpack_from('<I', data, entry.offset)[0] == int(packed),
+              'Wrong vision layout for '+target)
     for name, e in entries.items():
         raw = data[e.offset:e.offset+e.size]
         if e.kind == 4:
@@ -573,7 +603,7 @@ def validate_file(path, subnormals):
         check(not np.any(bits & 0x8000), 'Negative embedding scale')
         check(not np.any(values[bits == 0]), 'Nonzero embedding q with zero scale')
     return dict(file_bytes=len(data), records=len(entries), sha256=sha256(path),
-                fp16_audit=audit, matches_saved_default=(sha256(path) == KNOWN.get(path.name)))
+                fp16_audit=audit, matches_saved_default=(sha256(path) == known.get(path.name)))
 
 
 def compare_files(generated, reference):
@@ -609,6 +639,8 @@ def text_configuration(checkpoint):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--target', choices=('zta', 'sim_pc'), default='zta',
+                    help='Matrix layout: packed FPGA (default) or row-major PC reference')
     ap.add_argument('--checkpoint', type=Path, help='Local pinned checkpoint directory; otherwise download it')
     ap.add_argument('--out-dir', type=Path, default=Path('zuf_output'))
     ap.add_argument('--embedding', type=str.upper, choices=('INT8','FLOAT16'), default='INT8')
@@ -620,7 +652,8 @@ def main():
     try:
         check(not args.verify_known or (args.embedding == 'INT8' and args.fp16_subnormals == 'off'),
               '--verify-known applies only to INT8 embedding / subnormals off')
-        outputs = [args.out_dir/n for n in KNOWN]
+        names = KNOWN if args.target == 'zta' else KNOWN_SIM_PC
+        outputs = [args.out_dir/n for n in names]
         report_path = args.out_dir/'build_report.json'
         for path in outputs+[report_path]:
             check(not path.exists(), 'Output already exists; use a fresh --out-dir: '+str(path))
@@ -638,7 +671,7 @@ def main():
         processor = SimpleNamespace(tokenizer=TokenizerAdapter(source/'tokenizer.json'))
         args.out_dir.mkdir(parents=True, exist_ok=True)
         subnormals = args.fp16_subnormals == 'on'
-        report = dict(model=MODEL, revision=REVISION, checkpoint=str(source),
+        report = dict(model=MODEL, revision=REVISION, checkpoint=str(source), target=args.target,
                       embedding=args.embedding, fp16_subnormals=args.fp16_subnormals,
                       input_files={p.name:sha256(p) for p in sorted(source.iterdir())
                                    if p.suffix in ('.json','.safetensors') and p.is_file()},
@@ -648,12 +681,12 @@ def main():
         with tempfile.TemporaryDirectory(prefix='zuf-build-', dir=args.out_dir) as directory:
             stage = Path(directory)
             print('Export vision encoder and connector', flush=True)
-            report['vision_quantization'] = export_vision(stage/outputs[0].name, source, subnormals)
+            report['vision_quantization'] = export_vision(stage/outputs[0].name, source, subnormals, args.target)
             report['embedding_quantization'] = export_text(w, cfg, processor, stage/outputs[1].name,
-                                                          8 if args.embedding == 'INT8' else 16, subnormals)
+                                                          8 if args.embedding == 'INT8' else 16, subnormals, args.target)
             passed = True
             for output, reference in zip(outputs, (args.reference_vision,args.reference_text)):
-                result = validate_file(stage/output.name, subnormals)
+                result = validate_file(stage/output.name, subnormals, args.target)
                 if reference:
                     result['comparison'] = compare_files(stage/output.name, reference)
                     passed &= result['comparison']['byte_identical']

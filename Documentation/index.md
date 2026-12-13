@@ -3,14 +3,12 @@
 A multicore, data-aware, embedded RISC-V accelerator for edge vision and AI inference.
 Fully open source — hardware and software — under the Apache 2.0 license.
 
-### [Getting Started: Running a Vision/AI Demo on Artix-7 FPGA](GettingStarted.md)
+### [Getting Started with ztachip on an FPGA or PC](GettingStarted.md)
 
-Everything needed to see ztachip working on real hardware: building the software
-and the RISC-V toolchain, building the FPGA image, wiring up the camera and VGA
-modules on a Digilent Arty A7 board, and loading and running the vision and LLM
-demos, with the benchmark results measured on that board. The Arty A7 is only the
-reference platform — the guide also covers porting ztachip to another FPGA, ASIC
-or SoC, and running it in simulation with no hardware at all.
+Build the vision and AI demos for the Digilent Arty A7, or start at Section 4
+to run the chatbot on a Windows or Linux PC. The guide covers PC requirements,
+model generation, CMake builds and a sample conversation about a photo.
+It also includes FPGA benchmarks, porting instructions and RTL simulation.
 
 ### [Technical Overview](Overview.md)
 

@@ -23,3 +23,16 @@ tools/ghdl/soc.v
 
 # Generated documentation (build with: sh tools/docs/build.sh)
 Documentation/html
+
+# Windows and Linux build trees and per-user settings for PC examples.
+/SW/sim_pc/**/build/
+/SW/sim_pc/**/out/
+/SW/sim_pc/**/cmake-build-*/
+/SW/sim_pc/**/.vs/
+/SW/sim_pc/**/CMakeUserPresets.json
+/SW/sim_pc/**/compile_commands.json
+
+# Local Python environment and row-major model exports for SW/sim_pc.
+/SW/apps/llm/models/.venv/
+/SW/apps/llm/models/__pycache__/
+/SW/apps/llm/models/generated_pc/

@@ -19,6 +19,18 @@
 #ifndef _TARGET_KERNELS_LLM_M_H_
 #define _TARGET_KERNELS_LLM_M_H_
 
+// Select the kernel API and its matrix layout together. Both graph nodes
+// compare the ZUF layout tag with LLM_WEIGHT_LAYOUT before using the weights.
+// These IDs match generate_zuf.py for learned INT4 and INT8 matrices.
+#define LLM_LAYOUT_ROW_MAJOR 0
+#define LLM_LAYOUT_PCORE     1
+
+#ifdef ZTA_SIM
+#define LLM_WEIGHT_LAYOUT LLM_LAYOUT_ROW_MAJOR
+#include "../../../sim_pc/kernels/llm_sim.h"
+#else
+#define LLM_WEIGHT_LAYOUT LLM_LAYOUT_PCORE
+
 #include "stdint.h"
 #include "../../../base/types.h"
 #include "../../../base/tensor.h"
@@ -161,4 +173,5 @@ extern void kernel_llm_token_embedding_exe(int reqId,int N,int _GS,
 #ifdef __cplusplus
 }
 #endif
-#endif
+#endif // ZTA_SIM
+#endif // _TARGET_KERNELS_LLM_M_H_

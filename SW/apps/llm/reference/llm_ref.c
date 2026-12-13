@@ -28,14 +28,10 @@
 //
 // Counterpart means the same logical operation, not necessarily identical
 // buffer layout, rounding, padding, signature or supported dimensions. Notable
-// differences are called out locally. kernel_ref_llm_find_k_max is only a stub.
-// TENSOR_IS_REORDER affects the Q4/Q8 single-vector matrix references only;
-// the multi-token linear references below still use row-major weights/scales.
-//
-// Some accelerated functions have no matching entry here, including
-// kernel_llm_exp_exe (llm.m) and kernel_llm_quantize_reorder_strided (vlm.m).
-// kernel_llm_linear_i16_strided_exe shares the contiguous INT16 linear math
-// but has no separate strided reference function in this file.
+// differences are called out locally. The BF16 top-K entry matches the
+// accelerated API. The older FP32 entry remains a stub.
+// TENSOR_IS_REORDER affects the Q4/Q8 single-vector matrix references only.
+// Multi-token linear and strided attention use row-major weights and scales.
 // --------------------------------------------------------------------------
 
 #include <stdint.h>
@@ -47,16 +43,22 @@
 #include <float.h>
 #include "../../../../SW/base/types.h"
 #include "../../../../SW/base/util.h"
-#include "../../../../SW/src/soc.h"
 #include "../../../../SW/base/tensor.h"
 #include "../kernels/llm_p.h"
 #include "llm_ref.h"
 
-extern void kernel_llm_done();
+// Accelerated counterpart: kernel_llm_done in kernels/llm.m.
+// All reference calls finish synchronously, so there is no work to drain.
+void kernel_ref_llm_done(void) {
+}
 
 #define WDIM 6 // Number of dimensions of weight tensor
 
-//#define TENSOR_IS_REORDER // Tensors are reordered for running on ztachip
+// The PC generator exports row-major weights. TENSOR_IS_REORDER is reserved
+// for tests that explicitly emulate PCORE address mapping on packed weights.
+#if defined(ZTA_SIM) && defined(TENSOR_IS_REORDER)
+#error "ZTA_SIM requires row-major weights from generate_zuf.py --target sim_pc"
+#endif
 
 #ifdef TENSOR_IS_REORDER
 // --------------------------------------------------------------------------
@@ -330,6 +332,29 @@ void kernel_ref_llm_quantize_exe(int reqId,int N,void *x,TensorDataType xfmt,flo
             }
             int quantized = (int)(quant_value); 
             q[group * GS_DEFAULT + i] = (int16_t)quantized;
+        }
+    }
+}
+
+// --------------------------------------------------------------------------
+// Reference: kernel_ref_llm_quantize_reorder_strided
+// Accelerated counterpart: kernel_llm_quantize_reorder_strided in kernels/vlm.m
+// Read a D-by-N FP32 view, with both strides measured in floats. The K view
+// walks channels within a token. The transposed V view walks tokens within
+// a channel. Gather one group at a time so both views use the same quantizer.
+// Store q[D][N] and BF16 scales[D][N/GS_DEFAULT] in CPU row-major order.
+// --------------------------------------------------------------------------
+void kernel_ref_llm_quantize_reorder_strided(int reqId,int N,int D,const float *x,
+                                            float16_t *s,int16_t *q,int rowStride,int colStride) {
+    assert(N % GS_DEFAULT == 0);
+    float group[GS_DEFAULT];
+    for (int row = 0; row < D; ++row) {
+        for (int col = 0; col < N; col += GS_DEFAULT) {
+            for (int i = 0; i < GS_DEFAULT; ++i)
+                group[i] = x[row * rowStride + (col + i) * colStride];
+            const int offset = row * N + col;
+            kernel_ref_llm_quantize_exe(reqId,GS_DEFAULT,group,TensorDataTypeFloat32,
+                                        s + offset / GS_DEFAULT,q + offset);
         }
     }
 }
@@ -636,6 +661,22 @@ void kernel_ref_llm_linear_i16_exe(
     }
 }
 
+// --------------------------------------------------------------------------
+// Reference: kernel_ref_llm_linear_i16_strided_exe
+// Accelerated counterpart: kernel_llm_linear_i16_strided_exe in kernels/vlm.m
+// Process one token at a time to read or write a single attention head inside
+// a wider tensor. Each group of gs INT16 activations has one BF16 scale.
+// The weight matrix is shared by all tokens.
+// --------------------------------------------------------------------------
+void kernel_ref_llm_linear_i16_strided_exe(int reqId,int tokens,int N,int D,int gs,
+                                          int16_t *x,float16_t *xs,int16_t *w,float16_t *ws,
+                                          float *y,float *bias,float scale,int inputStride,int outputStride) {
+    assert(gs == GS_DEFAULT && inputStride >= N && inputStride % gs == 0 && outputStride >= D);
+    for (int i = 0; i < tokens; ++i)
+        kernel_ref_llm_linear_i16_exe(reqId,1,N,D,gs,x + i * inputStride,xs + i * (inputStride / gs),
+                                      w,ws,y + i * outputStride,bias,scale);
+}
+
 //-----------------------------------------------------------------
 // Reference kernel function
 // Perform dot product y[0:K=1]=SUM(x1[0:N-1]*x2[0:K-1][0:N-1]);
@@ -932,6 +973,34 @@ int kernel_ref_llm_find_max(float16_t *x,uint32_t N) {
 // --------------------------------------------------------------------------
 int kernel_ref_llm_find_k_max(float16_t* x, uint32_t _N, int K, float scale,int* top, float* topp) {
 
+    return 0;
+}
+
+// --------------------------------------------------------------------------
+// Reference: kernel_ref_llm_find_k_max_bf16
+// Accelerated counterpart: kernel_llm_find_k_max in kernels/llm.m
+// Keep the K largest scaled scores in descending BF16 order. Insert after
+// equal scores to retain the earliest input indices when scores tie.
+// --------------------------------------------------------------------------
+int kernel_ref_llm_find_k_max_bf16(float16_t *x,uint32_t N,int K,float scale,int *top,float16_t *topp) {
+    if (K <= 0 || (uint32_t)K > N)
+        return -1;
+    int count = 0;
+    for (uint32_t i = 0; i < N; ++i) {
+        const float16_t score = F2BF(BF2F(x[i]) * scale);
+        if (count == K && BFCMP(score,topp[K - 1]) <= 0)
+            continue;
+        if (count < K)
+            ++count;
+        int j = count - 1;
+        while (j > 0 && BFCMP(score,topp[j - 1]) > 0) {
+            topp[j] = topp[j - 1];
+            top[j] = top[j - 1];
+            --j;
+        }
+        top[j] = (int)i;
+        topp[j] = score;
+    }
     return 0;
 }
 

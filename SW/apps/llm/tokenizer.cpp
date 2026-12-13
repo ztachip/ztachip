@@ -22,10 +22,6 @@
 #include <ctype.h>
 #include <string.h>
 #include <stdint.h>
-#ifndef __WIN32__
-#include <unistd.h>
-#endif
-#include <sys/stat.h>
 #include <vector>
 #include <string>
 #include "../../base/types.h"

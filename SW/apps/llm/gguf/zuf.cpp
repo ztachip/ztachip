@@ -18,40 +18,15 @@
 
 // This file implements ZUF file format
 
+#include "zuf.h"
 #include <assert.h>
-#include <stdio.h>
 #include <stdlib.h>
-#include <ctype.h>
-#include <time.h>
-#include <math.h>
 #include <string.h>
-#include <fcntl.h>
-#include <stdint.h>
-#ifndef __WIN32__
-#include <unistd.h>
-#endif
-#ifdef __WIN32__
-#include <io.h>
-#include <fcntl.h>
-#endif
-#include <sys/stat.h>
-#include <vector>
-#include <string>
 #include "../../../base/util.h"
 #include "../../../base/net.h"
-#include "../../../base/types.h"
-#include "zuf.h"
-#include "gguf.h"
 
 #define BYTE_ALIGNMENT 16 // Tensor begins at byte alignment address
  
-#ifndef __WIN32__
-#define _open open
-#define _read read
-#define _write write
-#define _close close
-#endif
-
 // Constructor
 
 ZUF::ZUF() {
@@ -101,51 +76,26 @@ ZtaStatus ZUF::CreateComplete() {
     return ZtaStatusOk;
 }
 
-// Open an existing ZUF file
+// Open an existing ZUF file. NetTftpDownload reads from the board's TFTP
+// server or from a local file when linked with sim_pc.cpp. Both return the
+// same ZUF container, already in the layout required by the linked kernels.
 
 ZtaStatus ZUF::Open(const char* fname) {
 #ifndef QUANTIZER
-    int fd;
-    size_t sz,sz2;
-    struct stat fileStat;
-    uint8_t* p;
+    size_t sz;
     ZUF_HEADER h;
     uint32_t size;
     uint32_t ver;
 
-    if (m_buf)
-        free(m_buf);
-#ifdef __WIN32__
-    m_buf = 0;
-    m_top = 0;
-    // ZUF is binary. Text-mode Windows reads can translate CRLF and stop at ^Z.
-    FILE* file = fopen(fname, "rb");
-    if (!file)
-        return ZtaStatusFail;
-    if (fseek(file, 0, SEEK_END) != 0) { fclose(file); return ZtaStatusFail; }
-    long length = ftell(file);
-    if (length < (long)sizeof(ZUF_HEADER)) { fclose(file); return ZtaStatusFail; }
-    rewind(file);
-    sz = (size_t)length;
-    m_buf = (uint8_t*)malloc(sz+2*BYTE_ALIGNMENT);
-    if (!m_buf) { fclose(file); return ZtaStatusFail; }
-    m_top = (uint8_t *)((((size_t)m_buf+BYTE_ALIGNMENT-1)/BYTE_ALIGNMENT)*BYTE_ALIGNMENT);
-    p = (uint8_t*)m_top;
-    sz2 = fread(p, 1, sz, file);
-    fclose(file);
-    if (sz2 != sz || memcmp(p, ZUF_MAGIC_NUMBER, 8) != 0) {
-        Close(); m_top = 0; return ZtaStatusFail;
-    }
-    m_top += sizeof(ZUF_HEADER);
-#else
-    printf("Downloading model file %s from TFTP server@10.10.10.10 \r\n", fname);
+    Close();
+    printf("Loading model file %s\r\n", fname);
     sz=NetTftpDownload(0x0a0a0a0a,(char *)fname,(uint8_t *)&h,sizeof(h),false);
     if(sz!=sizeof(h)) {
-        printf("Fail to download model file. Check your Ethernet connection \r\n");
+        printf("Could not load model file\r\n");
         return ZtaStatusFail;
     }
     if(memcmp(h.magicNumber,ZUF_MAGIC_NUMBER,sizeof(h.magicNumber)) != 0) {
-        printf("Invalid ZUF file. This file is a conversion from GGUF by quant program\r\n");
+        printf("Invalid ZUF file signature\r\n");
         return ZtaStatusFail;
     }
     N2H(h.ver,ver);
@@ -155,16 +105,19 @@ ZtaStatus ZUF::Open(const char* fname) {
     }
     N2H(h.len,size);
 
+    if (size <= sizeof(h) || size > UINT32_MAX-256)
+        return ZtaStatusFail;
     m_buf = (uint8_t *)malloc(size+256);
+    if (!m_buf)
+        return ZtaStatusFail;
     m_top = (uint8_t *)((((size_t)m_buf+BYTE_ALIGNMENT-1)/BYTE_ALIGNMENT)*BYTE_ALIGNMENT);
     sz=NetTftpDownload(0x0a0a0a0a,(char *)fname,m_top,size,true);
-    if(sz != size) {
-        printf("Fail to download model file. Check your Ethernet connection \r\n");
+    if(sz != size || m_top[size-1] != ZUF_TYPE_EOF) {
+        Close();
+        printf("Could not load model file\r\n");
         return ZtaStatusFail;
     }
     m_top += sizeof(ZUF_HEADER);
-    printf("Download completed successfully len=%d \r\n",(int)size);
-#endif
 #endif
     return ZtaStatusOk;
 }
@@ -174,7 +127,8 @@ ZtaStatus ZUF::Open(const char* fname) {
 void ZUF::Close() {
     if (m_buf)
         free(m_buf);
-    m_buf = 0; 
+    m_buf = 0;
+    m_top = 0;
 }
 
 // Write a configuration item

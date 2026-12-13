@@ -44,19 +44,10 @@ See the **[ztachip Documentation](https://ztachip.github.io/)** for the technica
 
 # Getting Started
 
-**[Getting started with the demo on Artix-7 FPGA](https://ztachip.github.io/GettingStarted.html)** —
-build the software and the FPGA image, connect the camera and VGA modules to a
-Digilent Arty A7 board, and run the vision and LLM demos. The guide also reports
-the benchmark results measured on that board.
-
-The Arty A7 is the reference platform, not the only one. The same guide covers
-the other two ways to run ztachip:
-
-- **Porting to another FPGA, ASIC or SoC** — what to change in the hardware stack
-  (platform configuration, wrapper library, top-level component) and in the
-  software stack (core count, linker file, boot loader, peripheral drivers).
-- **Running in simulation** — build the simulation image and run the example test
-  programs under an RTL simulator, with no hardware at all.
+- **[Run the demo on an Artix-7 FPGA](https://ztachip.github.io/GettingStarted.html)** — build the software and FPGA image, connect the camera and VGA modules to a Digilent Arty A7 and run the demos. The guide includes benchmark results.
+- **[Run the chatbot on a Windows or Linux PC](https://ztachip.github.io/GettingStarted.html#4-running-ztachip-in-pc-simulation-mode)** — generate the PC ZUF models, build with CMake and ask questions about a local photo. The CPU runs the inference graphs without an FPGA.
+- **[Port ztachip to another FPGA, ASIC or SoC](https://ztachip.github.io/GettingStarted.html#5-porting-ztachip-to-other-fpgas-asics-and-socs)** — adapt the hardware configuration, wrapper library, software and peripheral drivers.
+- **[Run the RTL simulation](https://ztachip.github.io/GettingStarted.html#6-running-ztachip-in-rtl-simulation)** — build the simulation image and run the hardware test programs in an RTL simulator.
 
 ---
 

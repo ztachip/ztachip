@@ -29,8 +29,8 @@
 //   kernel_llm_f32_pixel_shuffle_exe appears in both vlm.m and llm.m in
 //     the supplied sources; it rearranges FP32 values without arithmetic.
 //   SW/apps/llm/reference/llm_ref.c
-//     kernel_ref_llm_* CPU counterparts selected for __WIN32__.
-//     quantizeHead/stridedLinear below adapt the two different storage layouts.
+//     kernels/llm_m.h selects the CPU bindings in sim_pc/kernels/llm_sim.h
+//     under ZTA_SIM. Each backend produces the layout its linear kernel reads.
 //
 // Notation used below: T = patch tokens (256 or 1024), C = 768 channels,
 // H = 12 heads, D = C/H = 64, F = 3072 FFN channels, B = 32 quantization group.
@@ -58,14 +58,6 @@
 #include <cstdio>
 #include <utility>
 
-#ifdef __WIN32__
-#include "reference/llm_ref.h"
-#include <chrono>
-#define VISION_KERNEL(name) kernel_ref_llm_##name
-#else
-#define VISION_KERNEL(name) kernel_llm_##name
-#endif
-
 namespace {
 // Checkpoint dimensions are fixed. Smaller images reuse selected positions
 // from the learned 32x32 grid; they do not change the channel/head/layer counts.
@@ -82,17 +74,6 @@ constexpr int batch = 32;
 #endif
 
 static_assert(VLM_ATTENTION_BATCH_TOKENS > 0, "Attention batch must be positive");
-
-// Monotonic elapsed-time clock for scheduling and statistics, in milliseconds.
-// The uint32_t subtraction used by callers supports ordinary counter wraparound.
-uint32_t milliseconds() {
-#ifdef __WIN32__
-    using namespace std::chrono;
-    return uint32_t(duration_cast<std::chrono::milliseconds>(steady_clock::now().time_since_epoch()).count());
-#else
-    return TimeGet();
-#endif
-}
 
 // Each encoder run owns one contiguous allocation. Every temporary view is
 // 16-byte aligned; Reset() releases the complete allocation.
@@ -193,20 +174,7 @@ static bool linearWeights(ZUF& file, const std::string& prefix, int input, int o
 // Only the current head is materialized, limiting the K/V working memory.
 static void quantizeHead(const float* x, int n, int d, int rowStride, int colStride,
                   float16_t* scales, int16_t* values) {
-#ifdef __WIN32__
-    // The PC reference linear kernel consumes row-major weights and block scales.
-    float group[block];
-    for (int row = 0; row < d; ++row) {
-        for (int col = 0; col < n; col += block) {
-            for (int i = 0; i < block; ++i)
-                group[i] = x[row * rowStride + (col + i) * colStride];
-            const int offset = row * n + col;
-            kernel_ref_llm_quantize_exe(-1, block, group, TensorDataTypeFloat32, scales + offset / block, values + offset);
-        }
-    }
-#else
     kernel_llm_quantize_reorder_strided(-1, n, d, x, scales, values, rowStride, colStride);
-#endif
 }
 
 // Apply an INT16-by-INT16 grouped matrix product to count rows:
@@ -215,18 +183,12 @@ static void quantizeHead(const float* x, int n, int d, int rowStride, int colStr
 // Here t=0..count-1, o=0..d-1 and both SX/SW decode BF16 storage. No bias.
 // inputStride counts INT16 values, outputStride counts FP32 values; activation
 // scale rows have pitch inputStride/32. Weight indices above are logical.
-// PC calls contiguous kernel_ref_llm_linear_i16_exe once per row (llm_ref.c).
-// Target calls kernel_llm_linear_i16_strided_exe once per batch (vlm.m).
+// Both platforms submit the batch through kernel_llm_linear_i16_strided_exe.
+// The PC implementation calls the contiguous reference once per row.
 // For QK use (n,d,scale)=(64,T,1/sqrt(64)); for PV use (T,64,1).
 static void stridedLinear(int count, int n, int d, int16_t* x, float16_t* xs, int16_t* w,
                    float16_t* ws, float* y, float scale, int inputStride, int outputStride) {
-#ifdef __WIN32__
-    for (int i = 0; i < count; ++i)
-        kernel_ref_llm_linear_i16_exe(-1, 1, n, d, block, x + i * inputStride, xs + i * (inputStride / block),
-                                     w, ws, y + i * outputStride, nullptr, scale);
-#else
     kernel_llm_linear_i16_strided_exe(-1, count, n, d, block, x, xs, w, ws, y, nullptr, scale, inputStride, outputStride);
-#endif
 }
 
 } // namespace
@@ -259,14 +221,9 @@ struct GraphNodeVisionEncoder::Model {
     // This changes the backing position array; load is intended for a fresh file.
     bool load(const char* path, int imageWidth, int imageHeight) {
         const int gridWidth = imageWidth / patchSize, gridHeight = imageHeight / patchSize;
-#ifdef __WIN32__
-        const int layout = 0;
-#else
-        const int layout = 1;
-#endif
         uint32_t count, *cfg;
         if (file.Open(path) != ZtaStatusOk || !matches(file,"vision.schema",2) ||
-            !matches(file,"vision.linear.block",block) || !matches(file,"vision.linear.layout",layout) ||
+            !matches(file,"vision.linear.block",block) || !matches(file,"vision.linear.layout",LLM_WEIGHT_LAYOUT) ||
             !matches(file,"vision.linear.scale_format",16) ||
             !matches(file,"vision.patch.format",1) || !matches(file,"vision.patch.layout",0) ||
             !matches(file,"vision.patch.weight_limit",21845) || !matches(file,"vision.patch.input_divisor",127) ||
@@ -388,8 +345,8 @@ struct GraphNodeVisionEncoder::Run {
     // FC2 and the bias-free connector. Advance row/stage after submission.
     void linear(float* input, int n, int d, const Linear& w, float* output, int total, Stage next) {
         const int count = std::min(batch, total - row);
-        VISION_KERNEL(quantize_exe)(-1, count * n, input + row * n, TensorDataTypeFloat32, scales.get(), values.get());
-        VISION_KERNEL(linear_exe)(-1, count, n, d, block, values.get(), scales.get(), w.values, w.scales,
+        kernel_llm_quantize_exe(-1, count * n, input + row * n, TensorDataTypeFloat32, scales.get(), values.get());
+        kernel_llm_linear_exe(-1, count, n, d, block, values.get(), scales.get(), w.values, w.scales,
                                   output + row * d, w.bias, 1.f);
         advance(count, total, next);
     }
@@ -414,7 +371,7 @@ struct GraphNodeVisionEncoder::Run {
         // Position already includes bias. Cache flush exposes producer input writes.
         case Patch:
             FLUSH_DATA_CACHE();
-            VISION_KERNEL(projection_exe)(-1, static_cast<int8_t*>(image.GetBuf()), hidden.get(), model.patch, model.patchScales, model.position,
+            kernel_llm_projection_exe(-1, static_cast<int8_t*>(image.GetBuf()), hidden.get(), model.patch, model.patchScales, model.position,
                                           imageWidth, imageHeight);
             stage = Norm1;
             break;
@@ -424,7 +381,7 @@ struct GraphNodeVisionEncoder::Run {
         //   a[t,c]=(hidden[t,c]-mu[t])/sqrt(var[t]+epsilon)*norm1[c]+bias1[c].
         // The residual stream hidden is preserved.
         case Norm1:
-            VISION_KERNEL(layer_norm_exe)(-1,tokens,width,1.f/width,hidden.get(),a.get(),w.norm1,w.bias1,model.epsilon);
+            kernel_llm_layer_norm_exe(-1,tokens,width,1.f/width,hidden.get(),a.get(),w.norm1,w.bias1,model.epsilon);
             stage = QKV;
             break;
         // Quantize each normalized batch once, reuse it for three Q8 projections
@@ -432,11 +389,11 @@ struct GraphNodeVisionEncoder::Run {
         // Each output is [T,768]; each head occupies 64 adjacent columns.
         case QKV: {
             const int count = std::min(batch, tokens-row);
-            VISION_KERNEL(quantize_exe)(-1,count*width,a.get()+row*width,TensorDataTypeFloat32,scales.get(),values.get());
+            kernel_llm_quantize_exe(-1,count*width,a.get()+row*width,TensorDataTypeFloat32,scales.get(),values.get());
             const Linear weights[] = {w.q, w.k, w.v};
             float* outputs[] = {q, k, v};
             for (int i = 0; i < 3; ++i)
-                VISION_KERNEL(linear_exe)(-1,count,width,width,block,values.get(),scales.get(),weights[i].values,
+                kernel_llm_linear_exe(-1,count,width,width,block,values.get(),scales.get(),weights[i].values,
                                           weights[i].scales,outputs[i]+row*width,weights[i].bias,1.f);
             advance(count,tokens,QuantizeQ);
             break;
@@ -444,11 +401,11 @@ struct GraphNodeVisionEncoder::Run {
         // Quantize all Q rows into token-major INT16 values and BF16 block scales
         // (quantize_exe, llm.m). Head boundaries align with the 32-value groups.
         case QuantizeQ:
-            VISION_KERNEL(quantize_exe)(-1,tokens*width,q,TensorDataTypeFloat32,qScales.get(),qValues.get());
+            kernel_llm_quantize_exe(-1,tokens*width,q,TensorDataTypeFloat32,qScales.get(),qValues.get());
             stage = HeadKV;
             break;
         // Prepare logical K_h[T,64] and V_h^T[64,T] as weight matrices for
-        // INT16 linear. quantizeHead chooses PC row-major or target packed storage.
+        // INT16 linear. The kernel supplies the native weight layout.
         case HeadKV:
             quantizeHead(k + head*hd,hd,tokens,width,1,kScales.get(),kValues.get());
             quantizeHead(v + head*hd,tokens,hd,1,width,vScales.get(),vValues.get());
@@ -467,8 +424,8 @@ struct GraphNodeVisionEncoder::Run {
             const int count = std::min(attentionBatch,tokens-row), offset = row*width+head*hd;
             stridedLinear(count,hd,tokens,qValues.get()+offset,qScales.get()+offset/block,
                           kValues.get(),kScales.get(),scores.get(),1.f/std::sqrt(float(hd)),width,tokens);
-            for (int i = 0; i < count; ++i) VISION_KERNEL(f32_softmax_exe)(scores.get()+i*tokens,tokens);
-            VISION_KERNEL(quantize_exe)(-1,count*tokens,scores.get(),TensorDataTypeFloat32,pScales.get(),pValues.get());
+            for (int i = 0; i < count; ++i) kernel_llm_f32_softmax_exe(scores.get()+i*tokens,tokens);
+            kernel_llm_quantize_exe(-1,count*tokens,scores.get(),TensorDataTypeFloat32,pScales.get(),pValues.get());
             stridedLinear(count,tokens,hd,pValues.get(),pScales.get(),vValues.get(),vScales.get(),a.get()+offset,1.f,tokens,width);
             advance(count,tokens,HeadKV);
             if (stage == HeadKV && ++head == heads) { head = 0; stage = Out; }
@@ -480,13 +437,13 @@ struct GraphNodeVisionEncoder::Run {
         // First residual: hidden[t,c] += projected[t,c]
         // (f32_residual_exe, llm.m). This produces R in the file-level equations.
         case Residual1:
-            VISION_KERNEL(f32_residual_exe)(-1,tokens*width,hidden.get(),hidden.get(),projected.get());
+            kernel_llm_f32_residual_exe(-1,tokens*width,hidden.get(),hidden.get(),projected.get());
             stage = Norm2;
             break;
         // Second LayerNorm uses the same mean/variance equation as Norm1, with
         // norm2/bias2. Write projected and preserve hidden for the second residual.
         case Norm2:
-            VISION_KERNEL(layer_norm_exe)(-1,tokens,width,1.f/width,hidden.get(),projected.get(),w.norm2,w.bias2,model.epsilon);
+            kernel_llm_layer_norm_exe(-1,tokens,width,1.f/width,hidden.get(),projected.get(),w.norm2,w.bias2,model.epsilon);
             stage = FC1;
             break;
         // First FFN projection: expanded=LN2(hidden)*W1^T+b1, shape [T,3072].
@@ -496,7 +453,7 @@ struct GraphNodeVisionEncoder::Run {
         //   GELU(x)=0.5*x*(1+tanh(sqrt(2/pi)*(x+0.044715*x^3))).
         // The selected kernel supplies its own floating-point approximation.
         case Gelu:
-            VISION_KERNEL(f32_gelu_exe)(expanded.get(),tokens*ff);
+            kernel_llm_f32_gelu_exe(expanded.get(),tokens*ff);
             stage = FC2;
             break;
         // Second FFN projection: projected=GELU(FC1)*W2^T+b2, shape [T,768].
@@ -504,14 +461,14 @@ struct GraphNodeVisionEncoder::Run {
         // Second residual: hidden += projected (f32_residual_exe, llm.m).
         // Proceed to the next transformer layer or final post-normalization.
         case Residual2:
-            VISION_KERNEL(f32_residual_exe)(-1,tokens*width,hidden.get(),hidden.get(),projected.get());
+            kernel_llm_f32_residual_exe(-1,tokens*width,hidden.get(),hidden.get(),projected.get());
             if (layer + 1 == layers) stage = PostNorm;
             else { ++layer; stage = Norm1; }
             break;
         // LayerNorm with postNorm/postBias; same channel-wise equation as Norm1.
         // All 12 transformer layers have completed; write final normalized features.
         case PostNorm:
-            VISION_KERNEL(layer_norm_exe)(-1,tokens,width,1.f/width,hidden.get(),a.get(),model.postNorm,model.postBias,model.epsilon);
+            kernel_llm_layer_norm_exe(-1,tokens,width,1.f/width,hidden.get(),a.get(),model.postNorm,model.postBias,model.epsilon);
             stage = Shuffle;
             break;
         // Spatial-to-channel rearrangement (f32_pixel_shuffle_exe, vlm.m/llm.m).
@@ -520,7 +477,7 @@ struct GraphNodeVisionEncoder::Run {
         // Here a is viewed as [grid,grid,768]. Output has T/16 rows of width12288;
         // this operation reduces token count by16 without discarding feature values.
         case Shuffle:
-            VISION_KERNEL(f32_pixel_shuffle_exe)(-1,grid,width,shuffle,a.get(),expanded.get());
+            kernel_llm_f32_pixel_shuffle_exe(-1,grid,width,shuffle,a.get(),expanded.get());
             stage = Connector;
             break;
         // Bias-free Q8 projection [T/16,12288] -> [T/16,576], using linear().
@@ -652,12 +609,12 @@ ZtaStatus GraphNodeVisionEncoder::Verify() {
 // or Setup when idle. That bucket can include waiting for the previous slice's
 // fence because the logical stage advances at submission time.
 ZtaStatus GraphNodeVisionEncoder::Execute(int queue, int stepMode) {
-    const uint32_t start = milliseconds();
+    const uint32_t start = TimeGet();
     // Index 0 covers setup. Other entries are the stage at call entry, including
     // its completion polls. One Execute call never advances into another stage.
     const size_t stage = m_queue >= 0 ? size_t(m_run->stage) + 1 : 0;
     const ZtaStatus status = execute(queue, stepMode);
-    const uint32_t elapsed = milliseconds() - start;
+    const uint32_t elapsed = TimeGet() - start;
     m_stageStats[stage].maxMs = std::max(m_stageStats[stage].maxMs, elapsed);
     ++m_stageStats[stage].calls;
     m_maxExecuteMs = std::max(m_maxExecuteMs, elapsed);
@@ -701,12 +658,12 @@ ZtaStatus GraphNodeVisionEncoder::execute(int queue, int stepMode) {
         // Keep workspace for reuse. The application chooses when to Reset().
         return ZtaStatusOk;
     }
-    const uint32_t start = milliseconds();
+    const uint32_t start = TimeGet();
     const uint32_t budget = stepMode > 0 ? uint32_t(stepMode) : 1;
     const Run::Stage stage = m_run->stage;
     do {
         m_run->step(*m_model,*m_image,static_cast<float*>(m_tokens->GetBuf()));
-    } while (m_run->stage == stage && (stepMode < 0 || milliseconds()-start < budget));
+    } while (m_run->stage == stage && (stepMode < 0 || TimeGet()-start < budget));
     // Fence this slice on the owning graph queue. Scratch and weight views stay
     // alive until the fence completes, including across the final connector.
     ztaJobDone(GetJobId(queue));

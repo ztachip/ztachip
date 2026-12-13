@@ -61,11 +61,11 @@ typedef struct {
 class TokenizerSPM : public Tokenizer {
 public:
     TokenizerSPM();
-    virtual ~TokenizerSPM();
+    ~TokenizerSPM() override;
 public:
     virtual void Build(float *scoreLst,char *tokens,uint32_t vocab_size,uint32_t max_token_length);
-    virtual char* TokenToString(int prev_token, int token);
-    virtual ZtaStatus StringToToken(char *text, int8_t bos, int8_t eos, std::vector<int> &tokens,int timeout=0);
+    char* TokenToString(int prev_token, int token) override;
+    ZtaStatus StringToToken(char *text, int8_t bos, int8_t eos, std::vector<int> &tokens,int timeout=0) override;
 private:
     int lookup(char *str);
 private:
@@ -81,12 +81,12 @@ private:
 class TokenizerBFE : public Tokenizer {
 public:
     TokenizerBFE();
-    virtual ~TokenizerBFE();
+    ~TokenizerBFE() override;
     void Clear() override;
     void ClearWorkingMemory() override;
     void Build(uint32_t vocabSize, char* vocab, uint32_t mergeSize, char* merge,uint32_t max_token_length);
-    virtual ZtaStatus StringToToken(char* text, int8_t bos, int8_t eos, std::vector<int> &tokens,int timeout=0);
-    virtual char* TokenToString(int prev_token, int token);
+    ZtaStatus StringToToken(char* text, int8_t bos, int8_t eos, std::vector<int> &tokens,int timeout=0) override;
+    char* TokenToString(int prev_token, int token) override;
 private:
     int lookupToken(char *str);
     uint8_t hashFunc(char* s);

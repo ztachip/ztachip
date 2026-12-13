@@ -19,6 +19,12 @@
 #ifndef _SOC_H_
 #define _SOC_H_
 
+// Only the board has memory-mapped registers and peripheral APIs.
+// PC applications get portable clock and cache operations from sim_pc.
+#ifdef ZTA_SIM
+#include "../sim_pc/base/sim_pc.h"
+#else
+
 #include <stdint.h>
 #include "../base/types.h"
 #include "../base/zta.h"
@@ -123,11 +129,7 @@
 // This is dependent on the Riscv implementation since flushing datacache
 // is not defined in official Riscv specs
 
-#ifdef __WIN32__
-#define FLUSH_DATA_CACHE() {}
-#else
 #define FLUSH_DATA_CACHE()  {asm(".word 0x500F");}
-#endif
 
 extern uint8_t *DisplayCanvas;
 
@@ -171,5 +173,6 @@ int EthernetLiteReceive(uint8_t *pkt,int pktLen);
 #define TimeGet() (APB[APB_TIME_GET])
 
 #define Time2Get() (APB[APB_TIME2_GET])
+#endif // ZTA_SIM
 
-#endif
+#endif // _SOC_H_

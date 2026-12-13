@@ -75,6 +75,23 @@ This produces `generated/VISION_ZTA_Z.ZUF`, `generated/TEXT_ZTA.ZUF`, and `gener
 
 `--verify-known` is **optional**. It only compares the generated files with the saved reference hashes and does not change the generated data. `test_generate_zuf.py` is also optional; neither is required for normal model generation.
 
+## PC simulation
+
+After activating the same Python environment, run this command from `SW/apps/llm/models`.
+
+```sh
+python generate_zuf.py --target sim_pc --out-dir generated_pc --verify-known
+```
+
+The [PC chatbot](../../../sim_pc/vlm/README.md) loads `generated_pc/VISION_SIM_PC.ZUF` and `generated_pc/TEXT_SIM_PC.ZUF`. Use a separate directory for each target so the two build reports stay independent. The default `--target zta` keeps the FPGA filenames and packed binary format.
+
+| Target | Matrix values | FP16 scales | `vision.linear.layout` | `zta.weight_layout` |
+|---|---|---|---|---|
+| `zta` | 8-wide PCORE packing | [input/32, output] | 1 | [1,8,8,32] |
+| `sim_pc` | Row-major [output, input] | [output, input/32] | 0 | [0,1,1,32] |
+
+The layout marker records layout ID, vector width, lane group and quantization block size. The PC skips the hardware permutation for the 73 vision matrices, 210 decoder matrices and the output projection. Both targets keep adjacent INT4 nibbles paired, preserve the RoPE row permutation described below, and use the same patch projection and token embedding layouts. No weights are reordered during PC model loading.
+
 ## Checkpoint download or local input
 
 Without `--checkpoint`, the script downloads this fixed checkpoint using `huggingface_hub`:
@@ -95,7 +112,7 @@ On Windows, for example:
 python generate_zuf.py --checkpoint "C:\models\SmolVLM2-256M" --out-dir generated --embedding INT8 --fp16-subnormals off
 ```
 
-Required JSON files are `config.json`, `tokenizer.json`, `tokenizer_config.json`, `preprocessor_config.json`, and `chat_template.json`. Safetensors may be a single file or shards; F32, F16, and BF16 source tensors are accepted. No PyTorch, Transformers, or GGUF conversion is required. This exporter is specific to this model and the 8-wide target layout.
+Required JSON files are `config.json`, `tokenizer.json`, `tokenizer_config.json`, `preprocessor_config.json`, and `chat_template.json`. Safetensors may be a single file or shards; F32, F16, and BF16 source tensors are accepted. No PyTorch, Transformers, or GGUF conversion is required. This exporter supports the 8-wide FPGA and row-major PC layouts for this model.
 
 The output directory receives the two ZUFs and `build_report.json`, which records input hashes, dependency versions, output hashes, subnormal counts, and quantization statistics. Existing outputs are rejected; use a new directory for each build. Files are staged and validated before being moved to their final names.
 
@@ -103,11 +120,13 @@ The output directory receives the two ZUFs and `build_report.json`, which record
 
 | Option | Default | Meaning |
 |---|---|---|
+| `--target zta` | Yes | Pack values and scales for the FPGA |
+| `--target sim_pc` | No | Preserve row-major values and scales for the reference kernels |
 | `--embedding INT8` | Yes | Row-major signed INT8 token embeddings with one FLOAT16 scale per 32 weights |
 | `--embedding FLOAT16` | No | Row-major FLOAT16 token embedding table |
 | `--fp16-subnormals off` | Yes | Flush FLOAT16 subnormals to positive zero |
 | `--fp16-subnormals on` | No | Retain FLOAT16 subnormals |
-| `--verify-known` | No | Require the exact two saved default SHA-256 hashes; fail if either differs |
+| `--verify-known` | No | Check both default SHA-256 hashes for the selected target |
 | `--reference-vision FILE` | None | Additionally compare every record and the complete file with a supplied reference |
 | `--reference-text FILE` | None | Same comparison for text |
 
@@ -126,14 +145,14 @@ python generate_zuf.py --checkpoint checkpoint --out-dir checked --verify-known 
 
 `--verify-known` is only valid with INT8 embedding and subnormals off, because other settings intentionally change the files. A failed reference comparison writes diagnostic details but does not publish the staged model files.
 
-Both embedding options produce the requested filename **TEXT_ZTA.ZUF**. Match the runtime's `LLM_TOKEN_EMBEDDING_INT8` setting: `1` for INT8, `0` for FLOAT16. Configure the model-loading path to the generated filename; an older demo may select a differently named file for FLOAT16.
+The target selects the text filename, `TEXT_ZTA.ZUF` or `TEXT_SIM_PC.ZUF`. Match the runtime's `LLM_TOKEN_EMBEDDING_INT8` setting: `1` for INT8, `0` for FLOAT16. Configure the model-loading path to the generated filename; an older demo may select a differently named file for FLOAT16.
 
 ## Generation procedure and math
 
 1. Read the checkpoint tensors and tokenizer. Check the model dimensions, RMS epsilon, RoPE base, vision activation, and image normalization.
 2. Quantize vision matrices, the patch projection, text matrices, and the selected token embedding format using the same numerical rules as the earlier exporters.
 3. Permute text Q/K output rows from Hugging Face's split-half RoPE convention to the adjacent-pair convention used by the decoder.
-4. Reorder matrix weights and scales for the ZTA kernels. Token embeddings and the patch projection retain their own row-major layouts.
+4. Apply matrix packing only for `--target zta`. Token embeddings and the patch projection retain their own row-major layouts.
 5. Write aligned ZUF records, audit the written data, and optionally compare the complete files against known references.
 
 For a matrix `W[r,c]`, `r` is the output row and `c` is the input column. A quantization group `g` covers columns `32*g` through `32*g+31` within one row. The reconstructed weight is:
@@ -144,10 +163,10 @@ Wapprox[r,c] = q[r,c] * s[r,g]
 
 | Weights | Stored representation |
 |---|---|
-| Vision attention/MLP and connector: 73 matrices | INT8 + IEEE FLOAT16 scales, block 32, target reorder |
+| Vision attention/MLP and connector: 73 matrices | INT8 + IEEE FLOAT16 scales, block 32, selected layout |
 | Vision patch projection | INT16 + FP32 scale per output channel, row-major; original FP32 patch tensor also retained |
-| Text decoder: 210 matrices | INT4 + IEEE FLOAT16 scales, block 32, target reorder |
-| Text output/logits matrix | INT8 + IEEE FLOAT16 scales, block 32, target reorder |
+| Text decoder: 210 matrices | INT4 + IEEE FLOAT16 scales, block 32, selected layout |
+| Text output/logits matrix | INT8 + IEEE FLOAT16 scales, block 32, selected layout |
 | Token embedding, default | INT8 + IEEE FLOAT16 scales, block 32, row-major |
 | Token embedding, optional | FLOAT16, row-major |
 | Norm weights, vision biases, position embedding | FP32 |
@@ -191,7 +210,7 @@ target_bytes = row_major_bytes.reshape(shape).transpose(3,2,0,4,1,5)
 target_scales = row_major_scales.reshape(D,N//32).T
 ```
 
-The metadata marker is `zta.weight_layout=[1,8,8,32]`. These are target files; they are not the unreordered SIM files expected by a PC scalar matmul path.
+For `--target sim_pc`, the generator writes `row_major_bytes` and `row_major_scales` directly.
 
 ## FLOAT16 subnormals
 

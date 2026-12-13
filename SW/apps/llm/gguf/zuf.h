@@ -21,17 +21,8 @@
 #ifndef __ZUF_H_
 #define __ZUF_H_
 
-#include <assert.h>
-#include <stdlib.h>
-#include <ctype.h>
-#include <string.h>
-#include <fcntl.h>
-#include <string>
+#include <stdio.h>
 #include <stdint.h>
-#include <stdbool.h>
-#include <sys/types.h>
-#include <vector>
-#include <string>
 #include "../../../base/types.h"
 
 #define ZUF_VERSION 1 // Current supported version

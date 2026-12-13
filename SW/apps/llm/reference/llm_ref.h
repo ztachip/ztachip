@@ -30,12 +30,19 @@
 extern "C" {
 #endif
 
+// Synchronous counterpart of the accelerator completion wait.
+extern void kernel_ref_llm_done(void);
+
 extern void kernel_ref_llm_matmul_q4_exe(int _req_id,int N,int D,int gs,int16_t *x_v,float16_t *x_s,
                                           uint8_t *w_v,float16_t *w_s,float16_t *result);
 extern void kernel_ref_llm_matmul_q8_exe(int _req_id,int N,int D,int gs,int16_t *x_v,float16_t *x_s,
                                           uint8_t *w_v,float16_t *w_s,float16_t *result);
 
 extern void kernel_ref_llm_quantize_exe(int reqId,int N,void *x,TensorDataType xfmt,float16_t *s,int16_t *q);
+
+// Strides count FP32 elements. Values and scales are written in row-major order.
+extern void kernel_ref_llm_quantize_reorder_strided(int reqId,int N,int D,const float *x,
+                                                   float16_t *s,int16_t *q,int rowStride,int colStride);
 
 // One selected row: signed INT8[N], IEEE FP16 scales[N/32] -> IEEE FP16[N].
 // N is a positive multiple of 32. No allocation, table expansion, or reordering.
@@ -81,6 +88,11 @@ extern void kernel_ref_llm_linear_i16_exe(int req_id,
                                         float* bias,
                                         float scale);
 
+// inputStride counts INT16 elements and outputStride counts FP32 elements.
+extern void kernel_ref_llm_linear_i16_strided_exe(int reqId,int tokens,int N,int D,int gs,
+                                                 int16_t *x,float16_t *xs,int16_t *w,float16_t *ws,
+                                                 float *y,float *bias,float scale,int inputStride,int outputStride);
+
 extern void kernel_ref_llm_dot_product_exe(int reqId,int N,int K,float16_t *x1,float16_t *_x2,int _x2_dim,float16_t *_y,float scale);
 
 extern void kernel_ref_llm_dot_product2_exe(int reqId,int N,int _K,float16_t *x1,float16_t *x2,int x2_dim,float16_t *_y);
@@ -108,6 +120,9 @@ extern void kernel_ref_llm_f32_softmax_exe(float *x,int N);
 extern int kernel_ref_llm_find_max(float16_t *x,uint32_t N);
 
 extern int kernel_ref_llm_find_k_max(float16_t* x, uint32_t _N_, int K, float scale, int* top, float* topp);
+
+// BF16 output matches kernel_llm_find_k_max. Equal scores retain input order.
+extern int kernel_ref_llm_find_k_max_bf16(float16_t *x,uint32_t N,int K,float scale,int *top,float16_t *topp);
 
 extern void kernel_ref_llm_projection_exe(int reqId,int8_t *image,float *output,int16_t *weight,float *weight_scale,float *position,int imageWidth,int imageHeight);
 

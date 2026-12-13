@@ -24,7 +24,6 @@
 #include <vector>
 #include "../../base/types.h"
 #include "../../base/graph.h"
-#include "kernels/llm_m.h"
 #include "tokenizer.h"
 #include "gguf/zuf.h"
 
@@ -48,8 +47,9 @@
 // WeightTensor -- borrowed ZUF matrix descriptor
 //
 // q points to packed Q4/Q8 weight storage, s to IEEE FP16 group scales.
-// Logical shape is [output,input]; target layout is pre-reordered, scales are
-// [group,output]. No allocation/free belongs to this descriptor. Data is valid
+// The PC reads [output,input] weights with [output,group] scales. The FPGA
+// reads packed weights with [group,output] scales. Both borrow the ZUF data.
+// No allocation/free belongs to this descriptor. Data is valid
 // only while the owning node's m_zuf remains open.
 // --------------------------------------------------------------------------
 typedef struct {
@@ -193,7 +193,7 @@ public:
     // SetSamplingPolicy
     //
     // Configure temperature/top-K/cumulative-p/min-p and response cap.
-    // See implementation for exact cutoff behavior and PC non-greedy limitation.
+    // See sampling() for the exact cutoff behavior.
     // --------------------------------------------------------------------------
     ZtaStatus SetSamplingPolicy(float temperature,float p,float min_p,int k,int maxTokenResponse);
     // --------------------------------------------------------------------------
