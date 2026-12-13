@@ -605,8 +605,9 @@ MEDIA = 'media'
 
 # Page names used by the previous documentation site. Links to them are still
 # out in the wild, so the build leaves a redirect at each old name.
+# The Pages workflow adds the legacy overview.html redirect on Linux.
+# Writing it here would overwrite Overview.html on case-insensitive drives.
 REDIRECTS = {
-    'overview.html': 'Overview.html',
     'hardware_design.html': 'HardwareDesign.html',
     'programmer_guide.html': 'ztachip_programmer_guide.html',
     'visionai_guide.html': 'visionai_programmer_guide.html',
