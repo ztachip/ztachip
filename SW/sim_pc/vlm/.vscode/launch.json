@@ -1,0 +1,26 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "VLM (Windows MSVC)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "preLaunchTask": "Build VLM",
+      "program": "${workspaceFolder}/build/windows/RelWithDebInfo/vlm.exe",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": []
+    },
+    {
+      "name": "VLM (Linux GDB)",
+      "type": "cppdbg",
+      "request": "launch",
+      "preLaunchTask": "Build VLM",
+      "program": "${workspaceFolder}/build/linux/vlm",
+      "cwd": "${workspaceFolder}",
+      "externalConsole": false,
+      "MIMode": "gdb",
+      "args": []
+    }
+  ]
+}

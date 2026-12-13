@@ -1,0 +1,25 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Configure VLM",
+      "type": "process",
+      "command": "cmake",
+      "args": ["--preset", "linux"],
+      "windows": { "args": ["--preset", "windows"] },
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Build VLM",
+      "dependsOn": "Configure VLM",
+      "type": "process",
+      "command": "cmake",
+      "args": ["--build", "--preset", "linux"],
+      "windows": { "args": ["--build", "--preset", "windows"], "problemMatcher": "$msCompile" },
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": "$gcc",
+      "group": { "kind": "build", "isDefault": true }
+    }
+  ]
+}
