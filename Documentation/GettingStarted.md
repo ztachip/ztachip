@@ -410,7 +410,7 @@ The first question processes the image tokens. Later questions reuse the same im
 
 **Any key cancels image processing or answer generation.** Wait for the cursor before typing the next command.
 
-[Demo video](https://www.youtube.com/watch?v=ng0nCEYE6fc&t=499s) · [More MicroPython examples](../micropython/examples)
+[Demo video](https://www.youtube.com/watch?v=032UpIU4tdA) · [More MicroPython examples](../micropython/examples)
 
 ### 3.9 Benchmark
 

@@ -30,7 +30,7 @@ Python.
 Everything is open source under the Apache 2.0 license — RTL, compiler, software
 stack and demos.
 
-[▶ Watch the demo video](https://www.youtube.com/watch?v=ng0nCEYE6fc&t=499s)
+[▶ Watch the demo video](https://www.youtube.com/watch?v=032UpIU4tdA)
 
 ![ztachip Architecture](./Documentation/images/ztachip_ai_agent.png)
 
