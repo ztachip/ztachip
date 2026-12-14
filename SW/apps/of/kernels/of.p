@@ -19,8 +19,8 @@
 #include "../../../base/zta.h"
 #include "of.h"
 
-// Doing dense optical flow using Lucas-Kanade method.
-// https://en.wikipedia.org/wiki/Lucas%E2%80%93Kanade_method
+// Optical flow workers for of.m. Each thread handles one position
+// in the 4x4 output. Each lane holds a different vertical tile.
 
 _share vint16 of::inbuf1[OF_MAX_INBUF];
 _share vint16 of::inbuf2[OF_MAX_INBUF];
@@ -36,6 +36,7 @@ vint32 of::_A;
 vint32 of::_B;
 vint32 of::_C;
 
+// Align both frame pointers to the same 3x3 window in the 6x6 inputs.
 _kernel_ void of::init() {
    int i,j;
    i=tid;
@@ -43,7 +44,7 @@ _kernel_ void of::init() {
    in1_p=&inbuf1[j];
    in2_p=&inbuf2[j];
    pad = (TILE_DX_DIM-1);
-   // Kernel used to detect gradient
+   // Shared Sobel X and Y coefficients.
    k_x[0][0]=-1;
    k_x[0][1]=0;
    k_x[0][2]=1;
@@ -65,6 +66,8 @@ _kernel_ void of::init() {
    k_y[2][2]=1;
 }
 
+// Accumulate Sobel X and Y on the current frame and sum current minus
+// previous over the same nine samples. Store all three derivatives at tid.
 _kernel_ void of::calc_gradient() {
    int x,y;
    vint16 max,min;
@@ -75,7 +78,6 @@ _kernel_ void of::calc_gradient() {
    p2=in2_p;
    idx=tid;
 
-   // Calculate gradient in X-direction....
 
    _A=0;
    _B=0;
@@ -99,7 +101,7 @@ _kernel_ void of::calc_gradient() {
    t_gradient[idx]=_C>>0;
 }
 
-// Calculate optical flow with Lucas-Kanade method 
+// The second pass uses a 5x5 window over the three gradient planes.
 
 _share vint16 of1::x_gradient[OF1_MAX_INBUF];
 _share vint16 of1::y_gradient[OF1_MAX_INBUF];
@@ -115,6 +117,9 @@ vint32 of1::IYT;
 vint32 of1::T;
 vint32 of1::A;
 
+// Address an 8-wide input row. After the window sums are complete,
+// reuse columns 4..7 of the first four rows for the results. Columns
+// 2..3 remain available for the next block's left border in of.m.
 _kernel_ void of1::init() {
    int i,j;
    i=tid;
@@ -124,6 +129,10 @@ _kernel_ void of1::init() {
    pad = (OF1_TILE_DX_DIM-1);
 }
 
+// Accumulate five products in 32 bits per lane, then shift each sum
+// by 16 before combining them. Store the scaled determinant and both
+// numerators in the old gradient slots. A zero determinant masks both
+// numerators, so that lane also returns zero after the reciprocal step.
 _kernel_ void of1::calc_lucus_kanade() {
    int x,y;
    vint16 *x_p,*y_p;
@@ -134,7 +143,6 @@ _kernel_ void of1::calc_lucus_kanade() {
    y_p=&y_gradient[input_idx];
    t_p=&t_gradient[input_idx];
 
-   // Calculate gradient in X-direction....
 
    IX2=0;
    IY2=0;
@@ -166,10 +174,10 @@ _kernel_ void of1::calc_lucus_kanade() {
    IXT=IXT>>16;
    IYT=IYT>>16;
 
-   // Calculate determinant
+   // Store half the determinant in the temporal gradient buffer.
    T=0;t1=IX2>>0;t2=IY2>>0;T+=t1*t2;t1=IXY>>0;T-=t1*t1;t_gradient[output_idx]=T>>1;
 
-   // Calculate xvect,yvect
+   // Scale the two numerators by 1/4 before storing in 16-bit slots.
    T=0;t1=IY2>>0;t2=IXT>>0;T+=t1*t2;t1=IXY>>0;t2=IYT>>0;T+=t1*t2;x_gradient[output_idx]=T>>2;
    T=0;t1=IXY>>0;t2=IXT>>0;T+=t1*t2;t1=IX2>>0;t2=IYT>>0;T-=t1*t2;y_gradient[output_idx]=T>>2;
 
@@ -179,6 +187,8 @@ _kernel_ void of1::calc_lucus_kanade() {
    _VMASK=-1;
 }
 
+// of.m has replaced the determinant with its scaled reciprocal using
+// REMAP(0). Multiply both components by it and drop ten fractional bits.
 _kernel_ void of1::calc_lucus_kanade_final() {
   A=x_gradient[output_idx]*t_gradient[output_idx];
   x_gradient[output_idx]=A>>10;

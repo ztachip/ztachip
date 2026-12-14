@@ -19,7 +19,9 @@
 #include "../../../base/zta.h"
 #include "fcn.h"
 
-//---  Process fully-connected layer (innerproduct)
+// Fully connected. Each thread keeps a private weight vector per
+// input and a running sum per output lane. The input chunk is shared
+// by all threads on this PCORE. See innerProduct in fcn.m for packing.
 
 _share int16 inner_product::bot[IP_CHUNK_SIZE];
 vint16 inner_product::coef[IP_CHUNK_SIZE];
@@ -29,16 +31,19 @@ vint32 inner_product::_A;
 vint16 inner_product::biasHi;
 vint16 inner_product::biasLo;
 
+// Cache the final right shift for all batches on this HART.
 _kernel_ void inner_product::init(int _out_scale) {
    out_scale=_out_scale;
 }
 
+// Reconstruct the signed bias once per batch, before any partial sums.
 _kernel_ void inner_product::start() {
    _A = biasHi;
    _A = (_A << (DATA_BIT_WIDTH-2));
    _A += biasLo;
 }
 
+// Accumulate eight scalar inputs against eight vectors of weights.
 _kernel_ void inner_product::exe() {
    int i;
 #pragma unroll
@@ -47,27 +52,27 @@ _kernel_ void inner_product::exe() {
    }
 }
 
-// Activation
+// Shift into the transfer register. The SPU applies the activation.
 
 _kernel_ void inner_product::activate_none() {
    top = _A >> out_scale;
 }
 
-// ---- Pooling layer...
+// The max_pool workers implement global average pooling.
 
 vint16 max_pool::bot[POOL_BOT_SIZE];
 vint32 max_pool::_A;
 int max_pool::out_scale;
 vint16 max_pool::top;
 
+// Initialize the per-lane channel sums and remember the output shift.
 _kernel_ void max_pool::init(int _out_scale) {
    out_scale=_out_scale;
    _A=0;
 }
 
-// Do pooling averate.
-// Since pcore cannot do division, just do addition here
-// Divide for averaging is done by stream processor later
+// Accumulate POOL_BOT_SIZE pixels per channel. Each lane retains its
+// sum across all chunks of the plane, including the padded final chunk.
  
 _kernel_ void max_pool::exe() {
    vint16 *p;
@@ -80,17 +85,18 @@ _kernel_ void max_pool::exe() {
    }
 }
 
+// Pass the scaled sum to the SPU and clear the next batch's accumulators.
 _kernel_ void max_pool::finish() {
    top = _A >> out_scale;
    _A = 0;
 }
 
-// --- Do concatenation layer.
+// Shared staging area for kernel_concatenate_exe and kernel_logistic_exe.
 
 _share int16 concatenate::buf[CONCATENATE_BUFSZ];
 
-// No pcore code required for concatenation layer
-// Concatenation layer is processed by mcore and stream processor only
+// dummy references the buffer so the PCORE image exposes it to fcn.m.
+// Neither transfer path launches this function.
 
 _kernel_ void concatenate::dummy(int16 _dummy) {
    buf[0]=_dummy;

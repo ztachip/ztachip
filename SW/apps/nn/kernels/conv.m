@@ -23,7 +23,23 @@
 #include "conv.h"
 #include "conv.p.img"
 
-// Every kernel module must be declared with line below
+// Convolution scheduling and data layout (PCORE arithmetic in conv.p).
+// Each HART owns separate PCORE registers. The HARTs split output channels
+// and switch explicitly at ztaTaskYield(). A PCORE executes from registers,
+// so one HART can transfer tiles to or from DDR while the other computes.
+//
+// In PCORE(group,groupsz)[J][L], group counts independent output vectors
+// and groupsz counts cores sharing one vector of filters. Lane I in
+// group J computes channel i + J*VECTOR_WIDTH + I. Core L within the
+// group and thread tid select a spatial position. req->group separately
+// defines which input channels the network connects to each output.
+//
+// GenConvolutionWeight packs [input channel][output vector][tap][lane]
+// so each tap is one contiguous vector. The stream processor (SPU)
+// adds input and weight offsets on load via REMAP(1) and REMAP(2).
+// GenBias subtracts the activation minimum in accumulator units before
+// splitting the bias. The PCORE shifts the sum to fit the SPU input range.
+// REMAP(0) restores the offset, rescales and clamps on the way to DDR.
 >DECLARE_MODULE; 
 
 //#define MONITOR
@@ -58,7 +74,11 @@ typedef struct {
    uint32_t stream;
 } RequestConv;
 
-// Perform 3x3 convolution
+// Regular 3x3. ConvolutionStrategy() in ../nn_conv2d.cpp picks a width
+// that minimizes horizontal passes. It scores feasible groupsz and dycnt
+// by the fraction of useful output channels and rows in the rounded tiles.
+// More cores per group cover more rows but reduce channel parallelism.
+// For accumulator kk the output is at (r + kk*groupsz + L, c + tid).
 
 static void convolution_3x3(void *_p,int pid) {
    RequestConv *req=(RequestConv *)_p;
@@ -103,6 +123,8 @@ static void convolution_3x3(void *_p,int pid) {
    step=group<<VECTOR_DEPTH;
    kz=req->ksz*req->ksz;
    gkz=kz*group*VECTOR_WIDTH;
+   // A run of n outputs needs (n-1)*stride + ksz input samples.
+   // Align the input row pitch to a vector and reuse overlapping windows.
    x=conv_dx*req->stride+req->ksz-req->stride;
    x=ROUND(x,VECTOR_WIDTH);
    y=conv_dy*req->stride+req->ksz-req->stride;
@@ -140,6 +162,8 @@ static void convolution_3x3(void *_p,int pid) {
       from=ROUND(req->topcnt/2,step);
       to=req->topcnt;
    }
+   // Broadcast one input plane's tile to every core. Only the cores in
+   // a group share its weight vector. Reuse both across the dycnt rows.
    > $coef_pcore := REMAP(2) DTYPE(weightfmt)PCORE(group,groupsz)[:][*].convolution::coef[0:kz-1][:];
    > $bot_pcore := REMAP(1)DTYPE(botfmt) PCORE(np)[*].convolution::bot[0:x*y-1];
    for(i=from;i < to;i += step) {
@@ -150,6 +174,8 @@ static void convolution_3x3(void *_p,int pid) {
       > $coef_ddr := DTYPE(weightfmt)MEM(coef,botcnt2,topcnt3)[$][rowi:rowi+gkz-1];
       for(r=0,r2=-req->pad;r < req->topdim;r += conv_dy,r2 += stride_dy) {
          for(c=0,c2=-req->pad;c < req->topdim;c += conv_dx,c2+=stride_dx) {
+            // Pad with the quantized zero point so REMAP(1) gives zero.
+            // Keep sums in registers across all input channels of this tile.
             > $bot_ddr := PAD(-req->input_offset) DTYPE(botfmt)MEM(bot,botcnt,botdim,botdim)[$][r2:r2+y-1][c2:c2+x-1];
             > convolution::start.count <= INT16(dycnt);
             > EXE_LOCKSTEP(convolution::start,np);
@@ -174,6 +200,10 @@ static void convolution_3x3(void *_p,int pid) {
             > EXE_LOCKSTEP(convolution::activate,np);
             }
             ztaTaskYield();
+            // Write [row][column][channel], [channel][row][column] or both
+            // directly from the same sums. CONCURRENT accesses register banks
+            // in parallel and can use scratch SRAM to reorder the transfer.
+            // MEM bounds discard excess columns, rows and channels at the edges.
             if(req->out_interleave==kTensorFormatInterleaved || req->out_interleave==kTensorFormatFlatAndInterleaved) {
                if(conv_dx2==NUM_THREAD_PER_CORE) {
                   > DTYPE(topfmt)MEM(req->top_interleave,req->topdim,req->topdim,req->topcnt)[r:r+conv_dy-1][c:c+conv_dx2-1][i:i+step-1] <= REMAP(0) DTYPE(topfmt)  FOR(M=0:dycnt-1) FOR(L=0:groupsz-1) FOR(K=0:NUM_THREAD_PER_CORE-1) FOR(J=0:group-1) FOR(I=0:VECTOR_WIDTH-1) PCORE(group,groupsz)[J][L].THREAD[K].convolution::top[M][I];
@@ -195,7 +225,10 @@ static void convolution_3x3(void *_p,int pid) {
 
 #define MIN_DYCNT  5 // Minimum dycnt required to avoid MCORE instruction FIFO underrun.
 
-// Doing 1x1 convolution
+// Pointwise 1x1. Flatten each plane so threads can span row boundaries.
+// Core L, thread tid and accumulator k handle spatial index
+// mm + (k*groupsz + L)*conv_dx + tid. Each coefficient vector is reused
+// across all these positions before advancing to the next input channel.
 
 static void convolution_1x1(void *_p,int pid) {
    RequestConv *req=(RequestConv *)_p;
@@ -237,13 +270,11 @@ static void convolution_1x1(void *_p,int pid) {
    topoffset=0;
    for(group=NUM_PCORE,groupsz=1;group >= 1;group=(group>>1),groupsz=(groupsz<<1)) {
       
-      // pcores are divided into group where each group work on the 
-      // same convolution tensor.
-      // We want to start with the smallest group so that we can process
-      // as many tensors at the same time as we can
-      // And the remaining tensors after each pass will be processed in a larger group
-      // This ensures maximum usage of computation resources with the least
-      // waste...
+      // Start with one core per output vector. Take whole batches per HART,
+      // then halve the number of groups and double the spatial work per group.
+      // With 4 cores, 8 lanes and 112 outputs, each HART handles 56 channels
+      // in passes of 32, 16 and 8 using 1, 2 and 4 cores per vector.
+      // At one group, round up to cover any remaining partial vector.
 
       topoffset+=topcnt; 
       topcnt=req->topcnt-topoffset;
@@ -261,7 +292,8 @@ static void convolution_1x1(void *_p,int pid) {
       if(topcnt==0)
          continue;
 
-      // First round, do everything in groupsz=1
+      // For one core per group, try 14..16 threads and keep the smallest
+      // count that minimizes the number of passes over the plane.
       if(groupsz==1) {
          for(i=NUM_MIN_THREAD_FOR_MAX_EFFICIENCY;i <= NUM_THREAD_PER_CORE;i++) {
             dycnt=(topsz+(i*groupsz)-1)/(i*groupsz);
@@ -271,11 +303,13 @@ static void convolution_1x1(void *_p,int pid) {
             }
          }
       } else {
-         // When groupsz>1; conv_dx has to be NUM_THREAD inorder to be able to do TX efficiently
+         // Use full thread blocks to transfer adjacent cores' results together.
          conv_dx=NUM_THREAD_PER_CORE;
       }
       step=group<<VECTOR_DEPTH;
       gkz=kz*group*VECTOR_WIDTH;
+      // Each thread holds at most eight vector sums. Limit the spatial
+      // block again if the shared input tile would exceed register space.
       dysz=conv_dx*groupsz;
       dycnt=(topsz+dysz-1)/dysz;
       if(dycnt > CONV_1X1_Y_DIM)
@@ -291,17 +325,16 @@ static void convolution_1x1(void *_p,int pid) {
       bot=req->bot;
       coef=req->coef;
 
-      // Check if we can do 2 top element at a time.
+      // If a whole plane fits, try loading two input channels per transfer.
+      // An even count avoids a special last pair. Both feed the same sums.
       if((xy>=topsz) && (botcnt2&1)==0 && (dycnt <= (CONV_1X1_Y_DIM/2)) && ROUND(xy*2,VECTOR_WIDTH) <= CONV_1X1_BOTSZ) {
-         // Can do 2 at a time of a top element fit within one interation and there is enough memory
-         // to hold 2. And number of botcnt is even
          dzcnt=2;
       } else {
          dzcnt=1;
       }
       if(req->group > 2) ztaAbort(0);
 
-      // Initialize convolution module...
+      // Each core starts at its own conv_dx-wide slice of the plane.
 
       > DTYPE(INT16)PCORE(np)[*][:].convolution1x1::init._out_scale <= INT16(req->activation_scale);
       > DTYPE(INT16)PCORE(np)[*][:].convolution1x1::init._dysz <= INT16(dysz);
@@ -341,10 +374,9 @@ static void convolution_1x1(void *_p,int pid) {
             if(dycnt2 > dycnt)
                dycnt2=dycnt;
             if(dycnt2 > MIN_DYCNT && dycntLast < MIN_DYCNT) {
-               // dycnt needs at least to be MIN_DYCNT to avoid not feeding instruction to mcore fast enough
-               // The last loop may not have enough dycnt, so offload some dycnt from previous loop to the last 
-               // loop.
-               // Its important to make sure mcore instruction fifo is always fed with enough instructions
+               // Move some positions to a short final block. More MACs per
+               // launch give the host time to keep the MCORE instruction FIFO
+               // supplied. Leave at least MIN_DYCNT in the current block.
                int extra;
                extra=(dycnt2-MIN_DYCNT);
                if(extra > (MIN_DYCNT-dycntLast))
@@ -352,6 +384,9 @@ static void convolution_1x1(void *_p,int pid) {
                dycnt2-=extra;
                dycntLast+=extra;
             }
+            // Select the unrolled worker for the actual number of sums.
+            // xy2 counts positions, xy3 includes transfer alignment and
+            // xy4 covers all input planes fetched by this transfer.
             f=ztaBuildKernelFunc(kfunc[dycnt2-1],NUM_PCORE,conv_dx);
             xy2=conv_dx*groupsz*dycnt2;
             xy3=ROUND(xy2,VECTOR_WIDTH);
@@ -363,7 +398,7 @@ static void convolution_1x1(void *_p,int pid) {
             > convolution1x1::start.count <= INT16(dycnt2);
             > EXE_LOCKSTEP(convolution1x1::start,np);
 
-            // Do convolution...
+            // For a pair, the second plane starts at botsz and uses coef[1].
             
             if(dzcnt > 1) {
                cnt=botcnt2/dzcnt;
@@ -390,7 +425,7 @@ static void convolution_1x1(void *_p,int pid) {
             }
             ztaTaskYield();	
             
-            // Do activation step... 
+            // Pack each shifted vector at [jj*conv_dx + tid] in shared top.
             
             for(jj=0;jj < dycnt2;jj++)
             { 
@@ -400,24 +435,21 @@ static void convolution_1x1(void *_p,int pid) {
             }
             ztaTaskYield();
             
-            // Output results...
+            // For multi-core groups, interleave the spatial slices in L order.
+            // One core per group already has contiguous positions in top.
             
             if(groupsz > 1) {
                if(req->out_interleave==kTensorFormatInterleaved || req->out_interleave==kTensorFormatFlatAndInterleaved) {
-                  // Output in interleave format
                   > DTYPE(topfmt)MEM(req->top_interleave,topsz,req->topcnt)[mm:mm+xy2-1][i:i+step-1] <= REMAP(0) DTYPE(topfmt)  FOR(M=0:dycnt2-1) FOR(L=0:groupsz-1) FOR(K=0:NUM_THREAD_PER_CORE-1) FOR(J=0:group-1) FOR(I=0:VECTOR_WIDTH-1) PCORE(group,groupsz)[J][L].convolution1x1::top(CONV_1X1_Y_DIM,NUM_THREAD_PER_CORE,VECTOR_WIDTH)[M][K][I];
                }
                if(req->out_interleave==kTensorFormatFlat || req->out_interleave==kTensorFormatFlatAndInterleaved) {
-                  // Output in non-interleave format
                   > DTYPE(topfmt)MEM(req->top,req->topcnt,topsz)[i:i+step-1][mm:mm+xy2-1] <= REMAP(0) DTYPE(topfmt) CONCURRENT FOR(J=0:group-1) FOR(I=0:VECTOR_WIDTH-1) FOR(K=0:dycnt2-1) PCORE(group,groupsz)[J][:].convolution1x1::top(CONV_1X1_Y_DIM,2,8,VECTOR_WIDTH)[K][:][:][I];
                }
             } else {
                if(req->out_interleave==kTensorFormatInterleaved || req->out_interleave==kTensorFormatFlatAndInterleaved) {
-                  // Output in interleave format
                   > DTYPE(topfmt)MEM(req->top_interleave,topsz,req->topcnt)[mm:mm+xy2-1][i:i+step-1] <= REMAP(0) DTYPE(topfmt)  FOR(K=0:xy2-1) FOR(J=0:group-1) FOR(I=0:VECTOR_WIDTH-1) PCORE(group)[J].convolution1x1::top(CONV_1X1_Y_DIM*NUM_THREAD_PER_CORE,VECTOR_WIDTH)[K][I];
                }
                if(req->out_interleave==kTensorFormatFlat || req->out_interleave==kTensorFormatFlatAndInterleaved) {
-                  // Output in non-interleave format
                   > DTYPE(topfmt)MEM(req->top,req->topcnt,topsz)[i:i+step-1][mm:mm+xy3-1] <= REMAP(0) DTYPE(topfmt) CONCURRENT FOR(J=0:group-1) FOR(I=0:VECTOR_WIDTH-1) FOR(K=0:xy3/8-1) PCORE(group)[J].convolution1x1::top(CONV_1X1_Y_DIM*NUM_THREAD_PER_CORE/8,8,VECTOR_WIDTH)[K][:][I];
                }
             }
@@ -427,7 +459,10 @@ static void convolution_1x1(void *_p,int pid) {
    }
 }
 
-// Perform depth-wise convolution
+// Depthwise 3x3. Each lane filters its own channel, so the complete
+// filter can stay in registers while the core visits every spatial tile.
+// Choose the smallest width giving the fewest horizontal passes within
+// CONV_DEPTHWISE_BOT_DX. Stride directly limits how many columns fit.
 
 static void convolution_depthwise(void *_p,int pid) {
    RequestConv *req=(RequestConv *)_p;
@@ -486,17 +521,14 @@ static void convolution_depthwise(void *_p,int pid) {
       conv_dx2=NUM_THREAD_PER_CORE;
    topcnt=0;
    topoffset=0;
+   // Even one row per core must fit the input height. This limits how
+   // many cores can cooperate on the remaining channel vectors.
    maxgroupsz=(CONV_DEPTHWISE_BOT_DY-req->ksz+req->stride)/req->stride;
    mingroup=(NUM_PCORE+maxgroupsz-1)/maxgroupsz;
    for(group=NUM_PCORE;group >= mingroup;group=group/2) {
 
-      // pcores are divided into group where each group work on the 
-      // same convolution tensor.
-      // We want to start with the smallest group so that we can process
-      // as many tensors at the same time as we can
-      // And the remaining tensors after each pass will be processed in a larger group
-      // This ensures maximum usage of computation resources with the least
-      // waste...
+      // As in the 1x1 path, trade channel parallelism for spatial work
+      // on the tail. Round up only at the last feasible group count.
 
       topoffset+=topcnt; 
       topcnt=req->topcnt-topoffset;
@@ -514,6 +546,9 @@ static void convolution_depthwise(void *_p,int pid) {
       if(topcnt==0)
          continue;
       groupsz=NUM_PCORE/group;
+      // If conv_dx <= 8, a second row can use threads 8..15. Keep it
+      // only if the input fits. Then fit as many row blocks (dycnt) as
+      // the input height and per-thread result registers allow.
       dxcnt=NUM_THREAD_PER_CORE/conv_dx;
       if(dxcnt>2) dxcnt=2;
       if((dxcnt*groupsz*req->stride+(req->ksz-req->stride)) > CONV_DEPTHWISE_BOT_DY)
@@ -537,7 +572,7 @@ static void convolution_depthwise(void *_p,int pid) {
       if(x > CONV_DEPTHWISE_BOT_DX) ztaAbort(0);
       if(y > CONV_DEPTHWISE_BOT_DY) ztaAbort(0);
 
-      // Initialize module...
+      // init maps one row per core. init2 maps two rows per core.
 
       > DTYPE(INT16)PCORE(np)[*][:].convolution_depthwise::init.stride <= INT16(req->stride);
       > DTYPE(INT16)PCORE(np)[*][:].convolution_depthwise::init._out_scale <= INT16(req->activation_scale);
@@ -569,6 +604,8 @@ static void convolution_depthwise(void *_p,int pid) {
 
       > $coef_pcore := REMAP(2) DTYPE(weightfmt)PCORE(group,groupsz)[:][*].convolution_depthwise::coef[0:kz-1][:];
 
+      // Gather either DDR layout into bot[pixel][lane]. Replicate a
+      // channel vector only within its group. Padding here is raw byte 0.
       >VAR $bot_pcore;
       if(req->in_interleave) {
          > $bot_pcore := REMAP(1) DTYPE(botfmt) FOR(XY=0:x*y-1) FOR(K=0:group-1) PCORE(group,groupsz)[K][*].convolution_depthwise::bot[XY][:];
@@ -597,7 +634,7 @@ static void convolution_depthwise(void *_p,int pid) {
                if(dx > conv_dx)
                   dx=conv_dx;
 
-               // Do convolution...
+               // Advance by dxcnt rows per core in the group for each kk.
 
                for(kk=0,offset=0;kk < dycnt;kk++,offset+=dxcnt*dysz) {
                   if((r+kk*conv_dy2*dxcnt) >= req->topdim)
@@ -608,7 +645,8 @@ static void convolution_depthwise(void *_p,int pid) {
                }
                ztaTaskYield();
 
-               // Output results...
+               // Gather [kk][core within group][row within core] for
+               // each channel. Bounded stores trim the rounded thread blocks.
 
                > DTYPE(topfmt)MEM(req->top,req->topcnt,req->topdim,req->topdim)[i:i+step-1][r:r+conv_dy-1][c:c+conv_dx2-1] <= REMAP(0) DTYPE(topfmt) CONCURRENT FOR(J=0:group-1) FOR(I=0:VECTOR_WIDTH-1) FOR(K=0:dycnt-1) PCORE(group,groupsz)[J][:].THREAD(2,8)[0:threadSubBlock-1][:].convolution_depthwise::top[K][I];
             }
@@ -624,7 +662,9 @@ typedef struct {
    uint32_t stream;
 } RequestAdd;
 
-// Perform add layer 
+// Residual add. Divide the flat tensor at a batch boundary. Each
+// (core, thread, lane) owns one element. REMAP(1) and REMAP(2) bring
+// the inputs to a common scale and REMAP(0) quantizes the sum.
 
 static void do_add_process(void *_p,int pid)
 {
@@ -651,7 +691,7 @@ static void do_add_process(void *_p,int pid)
    }
 }
 
-// Process add request
+// Load the three add tables once for both HARTs.
 
 void kernel_add_exe(
    unsigned int _req_id,
@@ -678,7 +718,7 @@ void kernel_add_exe(
    ztaJobDone(_req_id);
 }
 
-// Process convolution request
+// Dispatch a flat input to the pointwise or spatial convolution worker.
 
 void kernel_convolution_exe(
    unsigned int _req_id,
@@ -747,7 +787,7 @@ void kernel_convolution_exe(
 }
 
 
-// Process depth_wise convolution request
+// Depthwise accepts either input layout and writes the flat output.
 
 void kernel_convolution_depthwise_exe(
    unsigned int _req_id,

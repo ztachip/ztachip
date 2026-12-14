@@ -19,8 +19,9 @@
 #include "../../../base/zta.h"
 #include "gaussian.h"
 
-// Perform gaussian blurring algorithm
-// Refer to https://en.wikipedia.org/wiki/Gaussian_blur
+// Gaussian blur. gaussian.m stages the input with a three-pixel
+// border. Each shared entry contains the same position in eight tiles.
+// All threads and lanes reuse the same scalar Q10 filter coefficients.
 
 _share vint16 iconv::inbuf[ICONV_MAX_INBUF];
 _share vint16 iconv::outbuf[ICONV_MAX_OUTBUF];
@@ -30,6 +31,9 @@ vint16 *iconv::out_p;
 int iconv::pad;
 vint32 iconv::_A;
 
+// tid%8 selects the column and tid/8 the first output row. The input
+// pitch is 14 and the output pitch is 8. After seven taps, skip seven
+// input entries to reach the start of the next filter row.
 _kernel_ void iconv::init(int _ksz) {
    int i,j;
    i=tid;
@@ -39,7 +43,9 @@ _kernel_ void iconv::init(int _ksz) {
    pad = (TILE_DX_DIM-1);
 }
 
-// Do 7x7 convolution
+// Compute rows tid/8 and tid/8 + 2. Each unrolled 7x7 dot product
+// stays in a 32-bit vector accumulator. The final shifts implement
+// (sum + 512) >> 10, rounding the Q10 result to an integer pixel.
 
 _kernel_ void iconv::exe_7x7() {
    int x,y,i;

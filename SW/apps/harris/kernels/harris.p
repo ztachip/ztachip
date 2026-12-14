@@ -1,8 +1,9 @@
 #include "../../../base/zta.h"
 #include "harris.h"
 
-// Perform harris-corner algorithm
-// Refer to https://en.wikipedia.org/wiki/Harris_Corner_Detector
+// Harris workers for harris.m. Thread tid writes one of 16 positions.
+// A vector lane tracks that position in a separate 4x4 tile. Each 6x6
+// input includes the one-pixel border required by the 3x3 windows.
 
 _share vint16 harris::inbuf[HARRIS_MAX_INBUF];
 _share vint16 harris::x_gradient[HARRIS_MAX_OUTBUF];
@@ -16,6 +17,7 @@ int harris::pad;
 vint32 harris::_A;
 vint32 harris::_B;
 
+// Map tid to a window origin with pitch six and to outputs with pitch four.
 _kernel_ void harris::init() {
    int i,j;
    i=tid;
@@ -24,7 +26,7 @@ _kernel_ void harris::init() {
    x_gradient_p=&x_gradient[i];
    y_gradient_p=&y_gradient[i];
    pad = (TILE_DX_DIM-1);
-   // Kernel used for harris-corner algo
+   // Shared Sobel coefficients for the two spatial derivatives.
    k_x[0][0]=-1;
    k_x[0][1]=0;
    k_x[0][2]=1;
@@ -45,6 +47,7 @@ _kernel_ void harris::init() {
    k_y[2][2]=1;
 }
 
+// Accumulate both derivatives in one traversal, then store signed values.
 _kernel_ void harris::calc_gradient() {
    int x,y;
    vint16 max,min;
@@ -52,7 +55,6 @@ _kernel_ void harris::calc_gradient() {
 
    p2=in_p;
 
-   // Calculate gradient in X-direction....
 
    _A=0;
    _B=0;
@@ -70,7 +72,7 @@ _kernel_ void harris::calc_gradient() {
    y_gradient_p[0]=_B>>0;
 }
 
-// Phase 1
+// Pass 1. Compute a nonnegative Harris response per pixel.
 
 _share vint16 harris1::x_gradient[HARRIS_MAX_INBUF];
 _share vint16 harris1::y_gradient[HARRIS_MAX_INBUF];
@@ -83,6 +85,7 @@ vint32 harris1::_YY;
 vint32 harris1::_XY;
 vint32 harris1::_SUM;
 
+// Use the same window origin and row skip for both gradient planes.
 _kernel_ void harris1::init() {
    int i,j;
    i=tid;
@@ -92,7 +95,9 @@ _kernel_ void harris1::init() {
    pad = (TILE_DX_DIM-1);
 }
 
-// Calculate gradient...
+// Sum gx*gx, gy*gy and gx*gy over 3x3. Divide each sum by 2^11 with
+// rounding before computing trace^2/16 - det. Divide this value by
+// 2^11 with rounding, then negate and clip negative scores to zero.
 
 _kernel_ void harris1::calc() {
    int i;
@@ -104,7 +109,6 @@ _kernel_ void harris1::calc() {
    x_p=x_gradient_p;
    y_p=y_gradient_p;
 
-   // Calculate gradient in X-direction....
 
    _XX=0;
    _YY=0;
@@ -135,13 +139,13 @@ _kernel_ void harris1::calc() {
    _XY+=1;
    xy=_XY>>1;
    
-   // Calculate TRACE
+   // Form trace squared as (xx + yy)^2.
    _SUM=xx*yy;
    _SUM=(_SUM<<1);
    _SUM += xx*xx;
    _SUM += yy*yy;
 
-   // TRACE*0.0625
+   // Apply the Harris coefficient 1/16 to the squared trace.
    _SUM = _SUM >> 4;
          
    _SUM -= xx*yy;
@@ -158,8 +162,7 @@ _kernel_ void harris1::calc() {
    _VMASK=-1;
 }
 
-// Phase 2
-// Calculate score
+// Pass 2. Local non-maximum suppression on the score plane.
 
 _share vint16 harris2::score[HARRIS_MAX_INBUF];
 _share vint16 harris2::output[TILE_DX_DIM*TILE_DY_DIM];
@@ -167,6 +170,7 @@ vint16 *harris2::score_p;
 vint16 *harris2::output_p;
 int harris2::pad;
 
+// Map each 3x3 score window to the corresponding packed output.
 _kernel_ void harris2::init() {
    int i,j;
    i=tid;
@@ -176,6 +180,8 @@ _kernel_ void harris2::init() {
    pad = (TILE_DX_DIM-1);
 }
 
+// Set a lane's mask bit if any neighbor exceeds its center. The strict
+// comparison preserves equal maxima, including adjacent tied scores.
 _kernel_ void harris2::calc() {
    int x,y;
    vint16 *p2;
@@ -184,7 +190,7 @@ _kernel_ void harris2::calc() {
 
    p2=score_p;
 
-   // Calculate gradient in X-direction....
+   // The center of a 3x3 window in a six-column input is at offset 7.
 
    v=p2[7];
    c=0;

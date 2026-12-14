@@ -39,6 +39,7 @@ SRCS = 	base/newlib.c \
 	base/net.cpp \
 	src/test.cpp \
 	src/test_llm.cpp \
+	src/test_cnn.cpp \
 	src/vision_ai.cpp \
 	src/mpy.cpp \
 	apps/main/kernels/main.m.c \
@@ -73,6 +74,13 @@ SRCS = 	base/newlib.c \
 	apps/llm/kernels/llm.m.c \
 	apps/llm/kernels/vlm.m.c \
 	apps/llm/reference/llm_ref.c \
+	apps/canny/reference/canny_ref.c \
+	apps/color/reference/color_ref.c \
+	apps/gaussian/reference/gaussian_ref.c \
+	apps/harris/reference/harris_ref.c \
+	apps/of/reference/of_ref.c \
+	apps/resize/reference/resize_ref.c \
+	apps/nn/reference/nn_ref.c \
 	apps/llm/llm.cpp \
 	apps/llm/vision_encoder.cpp \
 	apps/llm/tokenizer.cpp \

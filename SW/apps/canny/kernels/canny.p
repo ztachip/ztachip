@@ -19,8 +19,9 @@
 #include "../../../base/zta.h"
 #include "canny.h"
 
-// Perform canny edge detection algorithm
-// Refer to https://en.wikipedia.org/wiki/Canny_edge_detector
+// Canny runs the three passes in canny.m. In every pass, tid covers
+// one position in a 4x4 tile. A vector holds that position in eight
+// vertical tiles. _VMASK selects lanes and -1 enables all lanes again.
 
 _share vint16 canny::inbuf[CANNY_MAX_INBUF];
 _share vint16 canny::magnitude[CANNY_MAX_OUTBUF];
@@ -34,6 +35,8 @@ int canny::pad;
 vint32 canny::_A;
 vint32 canny::_B;
 
+// Point in_p at the top left of this thread's 3x3 window in a 6x6
+// input. Outputs have pitch four. pad skips to the next window row.
 _kernel_ void canny::init() {
    int i,j;
    i=tid;
@@ -43,7 +46,7 @@ _kernel_ void canny::init() {
    phase_p=&phase[i];
    pad = (TILE_DX_DIM-1);
 
-   // Convolution kernels used by canny edgeDetection algo
+   // Sobel X and Y masks shared by all threads on this core.
    k_x[0][0]=-1;
    k_x[0][1]=0;
    k_x[0][2]=1;
@@ -65,6 +68,9 @@ _kernel_ void canny::init() {
    k_y[2][2]=1;
 }
 
+// Compute both Sobel sums from the same samples. Use the sign of gx*gy
+// to choose a diagonal before taking absolute values. Approximate the
+// length with max + min/2 and classify the axis without atan or division.
 _kernel_ void canny::calc_gradient() {
    int x,y;
    vint16 *p2;
@@ -74,7 +80,6 @@ _kernel_ void canny::calc_gradient() {
 
    p2=in_p;
 
-   // Calculate gradient in X-direction....
 
    _A=0;
    _B=0;
@@ -114,7 +119,8 @@ _kernel_ void canny::calc_gradient() {
 
    magnitude_p[0]=max+(min>>1);
 
-   // Calculate phase
+   // Compare 8*|gy| with 19*|gx| and 3*|gx|. Equality retains the
+   // diagonal selected above.
 
    _A=x_gradient*19;
    t=_A-y_gradient*8;
@@ -130,8 +136,7 @@ _kernel_ void canny::calc_gradient() {
 }
 
 
-// Phase 1 canny...
-// Perform local maxima suppression
+// Pass 1. Non-maximum suppression along the selected gradient axis.
 
 _share vint16 canny1::magnitude[CANNY_MAX_INBUF];
 _share vint16 canny1::phase[TILE_DX_DIM*TILE_DY_DIM];
@@ -140,6 +145,7 @@ vint16 *canny1::m_p;
 vint16 *canny1::phase_p;
 vint16 *canny1::maxima_p;
 
+// Only magnitude needs the 6-wide pitch. Phase and maxima use tid.
 _kernel_ void canny1::init() {
    int i,j;
    i=tid;
@@ -149,6 +155,8 @@ _kernel_ void canny1::init() {
    maxima_p=&maxima[i];
 }
 
+// The center is at offset 7. Suppress ties on either side. Each
+// direction tests its own pair of offsets under a vector mask.
 _kernel_ void canny1::calc_maxima() {
    int c;
    vint16 v;
@@ -174,7 +182,7 @@ _kernel_ void canny1::calc_maxima() {
    maxima_p[0]=0;
    _VMASK=-1;
 
-   // North-East direction
+   // Offsets 2 and 12 are the upper right and lower left.
    c=EQ(phase_p[0],DIRECTION_NW_SE);
    _VMASK=GE(m_p[2],v) & c;
    maxima_p[0]=0;
@@ -183,7 +191,7 @@ _kernel_ void canny1::calc_maxima() {
    maxima_p[0]=0;
    _VMASK=-1;
 
-   // North-West direction
+   // Offsets 0 and 14 are the upper left and lower right.
    c=EQ(phase_p[0],DIRECTION_NE_SW);
    _VMASK=GE(m_p[0],v) & c;
    maxima_p[0]=0;
@@ -193,8 +201,7 @@ _kernel_ void canny1::calc_maxima() {
    _VMASK=-1;  
 }
 
-// Phase 2 canny. 
-// Do edge detection threshold hysteresis
+// Pass 2. Single-step hysteresis on the suppressed magnitudes.
 
 _share vint16 canny2::maxima[CANNY_MAX_INBUF];
 _share vint16 canny2::output[TILE_DX_DIM*TILE_DY_DIM];
@@ -203,6 +210,7 @@ vint16 *canny2::out_p;
 _share int16 canny2::threshold_lo;
 _share int16 canny2::threshold_hi;
 
+// Address the padded 3x3 neighborhood and the packed mask separately.
 _kernel_ void canny2::init() {
    int i,j;
    i=tid;
@@ -211,7 +219,9 @@ _kernel_ void canny2::init() {
    out_p=&output[i];
 }
 
-// Calculate edge threshold hystersis
+// Keep a strong center (>= hi), or a center >= lo next to a strong
+// pixel. All comparisons read the original maxima, so a promoted pixel
+// cannot propagate the edge through a chain of weak pixels.
 
 _kernel_ void canny2::threshold_hysteris() {
    int c;

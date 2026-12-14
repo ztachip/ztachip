@@ -21,8 +21,14 @@
 #include "gaussian.p.img"
 #include "gaussian.h"
 
-// Kernel to perform gaussian blurring 
-// Refer to https://en.wikipedia.org/wiki/Gaussian_blur
+// Planar 7x7 Gaussian blur. Only a tile fits in PCORE registers.
+// Split each channel into horizontal bands. Each HART owns its registers
+// and yields explicitly so DDR transfers overlap the other HART's local
+// computation. Broadcast the same Q10 filter once per HART for all planes.
+//
+// Each core computes eight columns. Lane K covers four rows starting
+// at y*dy + 4*K. A 14x10 input supplies an 8x4 output per lane. The 16
+// threads cover rows 0 and 1, then 2 and 3 in iconv::exe_7x7 (gaussian.p).
 
 // Every kernel module must be declared with line below
 >DECLARE_MODULE; 
@@ -45,6 +51,9 @@ typedef struct {
    int dst_h;
 } Request;
 
+// CONCURRENT accesses banks in parallel and can reorder via scratch
+// SRAM. The bounded MEM transfers pad missing input samples and trim
+// the final store to the destination plane.
 static void iconv(void *_p,int pid) {
    Request *req=(Request *)_p;
    int from,to;
@@ -59,6 +68,9 @@ static void iconv(void *_p,int pid) {
    x_off=req->x_off;
    y_off=req->y_off;
    pad=(req->ksz/2);
+   // On four cores dx2 is 32 columns and dx is 29. Keep the three
+   // columns needed on the left, exchange borders between neighbors
+   // and recompute the overlap as the next block starts.
    dx2=NUM_PCORE*TILE_DX_DIM;
    dx=NUM_PCORE*TILE_DX_DIM-pad;
    dy=TILE_DY_DIM*VECTOR_WIDTH;
@@ -76,7 +88,7 @@ static void iconv(void *_p,int pid) {
       to=dycnt;
    }
 
-   // Load the convolution kernel...
+   // Initialize window pointers before loading the 49 shared coefficients.
    >DTYPE(INT16)PCORE(NUM_PCORE)[*][:].iconv::init._ksz <= INT16(req->ksz);
 
    > EXE_LOCKSTEP(iconv::init,NUM_PCORE);
@@ -95,26 +107,25 @@ static void iconv(void *_p,int pid) {
       for(y=from;y < to;y++) {
          for(x=0;x < dxcnt;x++) {
             cnt=NUM_PCORE;
-            // Copy the left-pad from left most tiles edges from memory.
+            // Carry the next left border from the previous block's last core.
             if(x>0) {
                >DTYPE(UINT8)PCORE(NUM_PCORE)[0].iconv::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= 
                >DTYPE(UINT8)PCORE(NUM_PCORE)[cnt-1].iconv::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM-pad:TILE_DX_DIM+pad-pad-1][:];
             } else {
-               // There is nothing at the left. So set it to zero...
+               // Zero the left border of the first block.
                >DTYPE(INT8)PCORE(NUM_PCORE)[0].iconv::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= INT8(0);
             }
 
-            // Copy input to PCORE array...
+            // Load adjacent columns and stack vertical tiles in vector lanes.
             >CONCURRENT DTYPE(UINT8) FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:TILE_DY_DIM+2*pad-1) FOR(II=0:NUM_PCORE-1) FOR(J=pad:pad+TILE_DX_DIM-1) PCORE(NUM_PCORE)[II].iconv::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[I][J][K] <= 
             >DTYPE(UINT8)MEM(input,inputLen(h,TILE_DY_DIM+,req->src_w))[y*VECTOR_WIDTH:y*VECTOR_WIDTH+VECTOR_WIDTH-1][0:TILE_DY_DIM+2*pad-1][x*dx+x_off:x*dx+dx2+x_off-1];
 
-            // Copy the gap from adjacent tile.
-
-            // Copy left margin from right tiles to the immediate left tiles...
+            // LATEST waits for writes to the source registers to finish.
+            // Fill right borders from the next core's first columns.
             >DTYPE(UINT8)PCORE(NUM_PCORE)[0:cnt-2].iconv::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM+pad:TILE_DX_DIM+2*pad-1][:] <=
             >DTYPE(UINT8) LATEST PCORE(NUM_PCORE)[1:cnt-1].iconv::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][pad:2*pad-1][:];
 
-            // Copy right margin from left tiles to the immediate right tiles...
+            // Fill left borders from the preceding core's last columns.
             >DTYPE(UINT8)PCORE(NUM_PCORE)[1:cnt-1].iconv::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <=
             >DTYPE(UINT8)PCORE(NUM_PCORE)[0:cnt-2].iconv::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM:TILE_DX_DIM+pad-1][:];
 
@@ -125,7 +136,7 @@ static void iconv(void *_p,int pid) {
 
             ztaTaskYield();
 
-            // Copy result tiles back to memory
+            // Gather lanes and cores in image row order, bounded by MEM.
             >DTYPE(UINT8)MEM(output,req->dst_h,req->dst_w)[y*dy:y*dy+TILE_DY_DIM*VECTOR_WIDTH-1][x*dx:x*dx+dx2-1] <=
             >CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:TILE_DY_DIM-1) FOR(II=0:NUM_PCORE-1) FOR(J=0:TILE_DX_DIM-1) DTYPE(UINT8) PCORE(NUM_PCORE)[II].iconv::outbuf(TILE_DY_DIM,TILE_DX_DIM,VECTOR_WIDTH)[I][J][K];
          }
@@ -133,7 +144,7 @@ static void iconv(void *_p,int pid) {
    }
 }
 
-// Process request from host to do gaussian filtering
+// GraphNodeGaussian supplies ksz = 7 for the fixed 7x7 PCORE worker.
 
 void kernel_gaussian_exe(
    unsigned int _req_id,

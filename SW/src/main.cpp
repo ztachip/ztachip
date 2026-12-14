@@ -30,6 +30,8 @@ extern void test_llm();
 
 extern "C" void test_dma();
 
+extern void test_cnn();
+
 //-----------------------------------------
 // Application main entry
 // 2 execution cases: vision example or test suites.
@@ -44,6 +46,7 @@ int main() {
    // Run unit tests against test vectors
    while(1){
       test();
+      test_cnn();
 #ifdef FPU_ENABLED
       test_llm();
 #endif 

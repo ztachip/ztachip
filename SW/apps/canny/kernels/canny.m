@@ -23,8 +23,18 @@
 // Every kernel module must be declared with line below
 >DECLARE_MODULE; 
 
-// Perform canny edge detection algorithm
-// Refer to https://en.wikipedia.org/wiki/Canny_edge_detector
+// Canny edge detection. See canny.p for the per-pixel operators.
+//
+// To fit a frame in limited PCORE storage, process it in tiles. Each
+// HART takes a band of tile rows and has its own PCORE registers. Calls
+// to ztaTaskYield() let one HART move data between DDR and registers
+// while the other computes entirely from local registers.
+//
+// Each core covers four columns. Lane K handles a separate 4x4 tile
+// starting K*4 rows down the band. Thread tid owns column tid%4 and row
+// tid/4 in that tile. CONCURRENT accesses register banks in parallel,
+// using scratch SRAM when the transfer needs reordering.
+// The MEM extents pad short reads and bound stores to the destination.
 
 extern void mycallback(int);
 
@@ -46,7 +56,8 @@ typedef struct {
    int dst_h;
 } Request;
 
-// Find gradient magnitude and phase for every pixel
+// Pass 0. A single 3x3 window supplies both Sobel derivatives.
+// Write a signed 16-bit magnitude and an 8-bit direction per pixel.
 
 static void canny_phase_0(void *_p,int pid) {
    Request *req=(Request *)_p;
@@ -63,6 +74,10 @@ static void canny_phase_0(void *_p,int pid) {
    x_off=req->x_off;
    y_off=req->y_off;
    pad=(ksz/2);
+   // The array loads dx2 columns but advances by dx2-pad. Neighboring
+   // cores exchange border columns locally. The next block recomputes
+   // the overlap with fresh right neighbors. With four cores, load 16
+   // columns and advance 15. The MEM bounds clip the final write.
    dx2=NUM_PCORE*TILE_DX_DIM;
    dx=NUM_PCORE*TILE_DX_DIM-pad;
    dy=TILE_DY_DIM*VECTOR_WIDTH;
@@ -78,7 +93,7 @@ static void canny_phase_0(void *_p,int pid) {
       from=dycnt/2;
       to=dycnt;
    }
-   // Load the convolution kernel...
+   // Set up each thread's window and the shared Sobel coefficients.
    > EXE_LOCKSTEP(canny::init,NUM_PCORE);
    ztaTaskYield();
    inputLen=req->src_w*req->src_h;
@@ -93,33 +108,34 @@ static void canny_phase_0(void *_p,int pid) {
    for(y=from;y < to;y++) {
       for(x=0;x < dxcnt;x++) {
          cnt=NUM_PCORE;
-         // Copy the left-pad from left most tiles edges from memory.
+         // Carry the next left border from the previous block's last core.
          if(x>0) {
             >DTYPE(UINT8)PCORE(NUM_PCORE)[0].canny::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= 
             >DTYPE(UINT8)PCORE(NUM_PCORE)[cnt-1].canny::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM-pad:TILE_DX_DIM+pad-pad-1][:];
          } else {
-            // There is nothing at the left. So set it to zero...
+            // Zero the left border of the first block.
             >DTYPE(INT8)PCORE(NUM_PCORE)[0].canny::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= INT8(0);
          }
          
+         // Finish saving the left border before overwriting the tile.
          >BARRIER;
          
-         // Copy input to PCORE array...
+         // Load adjacent columns and stack vertical tiles in vector lanes.
          >CONCURRENT DTYPE(UINT8) FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:TILE_DY_DIM+2*pad-1) FOR(II=0:NUM_PCORE-1) FOR(J=pad:pad+TILE_DX_DIM-1) PCORE(NUM_PCORE)[II].canny::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[I][J][K] <= 
          >DTYPE(UINT8)MEM(input,inputLen(h,TILE_DY_DIM+,req->src_w))[y*VECTOR_WIDTH:y*VECTOR_WIDTH+VECTOR_WIDTH-1][0:TILE_DY_DIM+2*pad-1][x*dx+x_off:x*dx+dx2+x_off-1];
 
-         // Copy the gap from adjacent tile.
-
-         // Copy left margin from right tiles to the immediate left tiles...
+         // LATEST waits for pending writes to the source registers.
+         // Fill right borders from the next core's first columns.
          >DTYPE(UINT8)PCORE(NUM_PCORE)[0:cnt-2].canny::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM+pad:TILE_DX_DIM+2*pad-1][:] <=
          >DTYPE(UINT8)LATEST PCORE(NUM_PCORE)[1:cnt-1].canny::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][pad:2*pad-1][:];
 
-         // Copy right margin from left tiles to the immediate right tiles...
+         // Fill left borders from the preceding core's last columns.
          >DTYPE(UINT8)PCORE(NUM_PCORE)[1:cnt-1].canny::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <=
          >DTYPE(UINT8) LATEST PCORE(NUM_PCORE)[0:cnt-2].canny::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM:TILE_DX_DIM+pad-1][:];
 
          >BARRIER;
          
+         // Only lane zero of the first band lacks rows above the image.
          if(y==0) {
             >DTYPE(INT8)PCORE(NUM_PCORE)[*].canny::inbuf(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[0:pad-1][:][0] <= INT8(0);
          }
@@ -128,7 +144,7 @@ static void canny_phase_0(void *_p,int pid) {
 
          ztaTaskYield();
 
-         // Copy result tiles back to memory
+         // Gather lanes and cores in image row order, bounded by MEM.
          >DTYPE(INT16)MEM(magnitude,req->dst_h,req->dst_w)[y*dy:y*dy+TILE_DY_DIM*VECTOR_WIDTH-1][x*dx:x*dx+dx2-1] <=
          >CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:TILE_DY_DIM-1) FOR(II=0:NUM_PCORE-1) FOR(J=0:TILE_DX_DIM-1) DTYPE(INT16)PCORE(NUM_PCORE)[II].canny::magnitude(TILE_DY_DIM,TILE_DX_DIM,VECTOR_WIDTH)[I][J][K];
 
@@ -138,7 +154,9 @@ static void canny_phase_0(void *_p,int pid) {
    }
 }
 
-// Perform local maxima suppression
+// Pass 1. Gather a 3x3 magnitude neighborhood and just the center's
+// direction. canny1::calc_maxima selects the two neighbors to compare.
+// Subsequent passes read their intermediate planes with row pitch w.
 
 static void canny_phase_1(void *_p,int pid) {
    Request *req=(Request *)_p;
@@ -171,7 +189,7 @@ static void canny_phase_1(void *_p,int pid) {
       to=dycnt;
    }
 
-   // Load the convolution kernel...
+   // Map each thread to a padded magnitude window and a single phase.
    > EXE_LOCKSTEP(canny1::init,NUM_PCORE);
    ztaTaskYield();
 
@@ -184,29 +202,27 @@ static void canny_phase_1(void *_p,int pid) {
       for(x=0;x < dxcnt;x++) {
          cnt=NUM_PCORE;
 
-         // Copy the left-pad from left most tiles edges from memory.
+         // Carry the next left border from the previous block's last core.
          if(x>0) {
             >DTYPE(INT16)PCORE(NUM_PCORE)[0].canny1::magnitude(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= 
             >DTYPE(INT16)PCORE(NUM_PCORE)[cnt-1].canny1::magnitude(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM-pad:TILE_DX_DIM+pad-pad-1][:];
          } else {
-            // There is nothing at the left. So set it to zero...
+            // Zero the left border of the first block.
             >DTYPE(INT16)PCORE(NUM_PCORE)[0].canny1::magnitude(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= INT16(0);
          }
          >BARRIER;
-         // Copy input to PCORE array...
+         // Load adjacent columns and stack vertical tiles in vector lanes.
          >CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:TILE_DY_DIM+2*pad-1) FOR(II=0:NUM_PCORE-1) FOR(J=pad:pad+TILE_DX_DIM-1) DTYPE(INT16) PCORE(NUM_PCORE)[II].canny1::magnitude(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[I][J][K] <= 
          >DTYPE(INT16)MEM(magnitude,magnitudeLen(h2,TILE_DY_DIM+,w))[y*VECTOR_WIDTH:y*VECTOR_WIDTH+VECTOR_WIDTH-1][0:TILE_DY_DIM+2*pad-1][x*dx:x*dx+dx2-1];
 
          >CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:TILE_DY_DIM-1) FOR(II=0:NUM_PCORE-1) FOR(J=0:TILE_DX_DIM-1) DTYPE(INT8)PCORE(NUM_PCORE)[II].canny1::phase(TILE_DY_DIM,TILE_DX_DIM,VECTOR_WIDTH)[I][J][K] <= 
          >DTYPE(INT8)MEM(req->phase,h2,TILE_DY_DIM,w)[y*VECTOR_WIDTH:y*VECTOR_WIDTH+VECTOR_WIDTH-1][0:TILE_DY_DIM-1][x*dx:x*dx+dx2-1];
 
-         // Copy the gap from adjacent tile.
-
-         // Copy left margin from right tiles to the immediate left tiles...
+         // Fill right borders from the next core's first columns.
          >DTYPE(INT16)PCORE(NUM_PCORE)[0:cnt-2].canny1::magnitude(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM+pad:TILE_DX_DIM+2*pad-1][:] <=
          >DTYPE(INT16)LATEST PCORE(NUM_PCORE)[1:cnt-1].canny1::magnitude(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][pad:2*pad-1][:];
 
-         // Copy right margin from left tiles to the immediate right tiles...
+         // Fill left borders from the preceding core's last columns.
          >DTYPE(INT16)PCORE(NUM_PCORE)[1:cnt-1].canny1::magnitude(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <=
          >DTYPE(INT16)LATEST PCORE(NUM_PCORE)[0:cnt-2].canny1::magnitude(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM:TILE_DX_DIM+pad-1][:];
 
@@ -220,14 +236,15 @@ static void canny_phase_1(void *_p,int pid) {
 
          ztaTaskYield();
 
-         // Copy result tiles back to memory
+         // Gather lanes and cores in image row order, bounded by MEM.
          >DTYPE(INT16)MEM(req->maxima,h,w)[y*dy:y*dy+TILE_DY_DIM*VECTOR_WIDTH-1][x*dx:x*dx+dx2-1] <=
          >CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:TILE_DY_DIM-1) FOR(II=0:NUM_PCORE-1) FOR(J=0:TILE_DX_DIM-1) DTYPE(INT16)PCORE(NUM_PCORE)[II].canny1::maxima(TILE_DY_DIM,TILE_DX_DIM,VECTOR_WIDTH)[I][J][K];
       }
    }
 }
 
-// Perform edge detection threshold hysterisis
+// Pass 2. Read suppressed magnitudes including the one-pixel border.
+// Broadcast both thresholds. Write a packed 0 or 255 edge mask.
 
 static void canny_phase_2(void *_p,int pid) {
    Request *req=(Request *)_p;
@@ -263,7 +280,7 @@ static void canny_phase_2(void *_p,int pid) {
    >DTYPE(INT16)PCORE(NUM_PCORE)[*].canny2::threshold_lo <= INT16(req->threshold_lo); 
    >DTYPE(INT16)PCORE(NUM_PCORE)[*].canny2::threshold_hi <= INT16(req->threshold_hi); 
 
-   // Load the convolution kernel...
+   // Map the padded maxima window to a single output byte per pixel.
    > EXE_LOCKSTEP(canny2::init,NUM_PCORE);
    ztaTaskYield();
 
@@ -276,26 +293,24 @@ static void canny_phase_2(void *_p,int pid) {
       for(x=0;x < dxcnt;x++) {
          cnt=NUM_PCORE;
 
-         // Copy the left-pad from left most tiles edges from memory.
+         // Carry the next left border from the previous block's last core.
          if(x>0) {
             >DTYPE(INT16)PCORE(NUM_PCORE)[0].canny2::maxima(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= 
             >DTYPE(INT16)PCORE(NUM_PCORE)[cnt-1].canny2::maxima(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM-pad:TILE_DX_DIM+pad-pad-1][:];
          } else {
-            // There is nothing at the left. So set it to zero...
+            // Zero the left border of the first block.
             >DTYPE(INT16)PCORE(NUM_PCORE)[0].canny2::maxima(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= INT16(0);
          }
          >BARRIER;
-         // Copy input to PCORE array...
+         // Load adjacent columns and stack vertical tiles in vector lanes.
          >CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:TILE_DY_DIM+2*pad-1) FOR(II=0:NUM_PCORE-1) FOR(J=pad:pad+TILE_DX_DIM-1) DTYPE(INT16) PCORE(NUM_PCORE)[II].canny2::maxima(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[I][J][K] <= 
          >DTYPE(INT16)MEM(maxima,maximaLen(h2,TILE_DY_DIM+,w))[y*VECTOR_WIDTH:y*VECTOR_WIDTH+VECTOR_WIDTH-1][0:TILE_DY_DIM+2*pad-1][x*dx:x*dx+dx2-1];
 
-         // Copy the gap from adjacent tile.
-
-         // Copy left margin from right tiles to the immediate left tiles...
+         // Fill right borders from the next core's first columns.
          >DTYPE(INT16)PCORE(NUM_PCORE)[0:cnt-2].canny2::maxima(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM+pad:TILE_DX_DIM+2*pad-1][:] <=
          >DTYPE(INT16)LATEST PCORE(NUM_PCORE)[1:cnt-1].canny2::maxima(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][pad:2*pad-1][:];
 
-         // Copy right margin from left tiles to the immediate right tiles...
+         // Fill left borders from the preceding core's last columns.
          >DTYPE(INT16)PCORE(NUM_PCORE)[1:cnt-1].canny2::maxima(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <=
          >DTYPE(INT16)LATEST PCORE(NUM_PCORE)[0:cnt-2].canny2::maxima(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM:TILE_DX_DIM+pad-1][:];
 
@@ -309,13 +324,15 @@ static void canny_phase_2(void *_p,int pid) {
 
          ztaTaskYield();
 
-         // Copy result tiles back to memory
+         // Gather lanes and cores in image row order, bounded by MEM.
          >DTYPE(UINT8)MEM(req->output,h,w)[y*dy:y*dy+TILE_DY_DIM*VECTOR_WIDTH-1][x*dx:x*dx+dx2-1] <=
          >CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:TILE_DY_DIM-1) FOR(II=0:NUM_PCORE-1) FOR(J=0:TILE_DX_DIM-1) DTYPE(UINT8)PCORE(NUM_PCORE)[II].canny2::output(TILE_DY_DIM,TILE_DX_DIM,VECTOR_WIDTH)[I][J][K];
       }
    }
 }
 
+// Run both HARTs on each pass before issuing the next one. Intermediate
+// planes in DDR let neighbors cross tile and HART boundaries.
 void kernel_canny_exe(
    unsigned int req_id,
    unsigned int _input,

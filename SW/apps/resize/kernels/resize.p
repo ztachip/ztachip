@@ -19,7 +19,8 @@
 #include "../../../base/zta.h"
 #include "resize.h"
 
-// Image resize using bicubic interpolation
+// Bicubic helpers. These are separate from the resize_box workers
+// selected by kernel_resize_exe in resize.m.
 
 _share vint16 resize::inbuf[RESIZE_MAX_INBUF];
 _share vint16 resize::outbuf[RESIZE_MAX_OUTBUF];
@@ -34,8 +35,9 @@ vint32 resize::_A;
 vint32 resize::_B;
 _share int16 resize::pixel[8];
 
-// Assigned pixel to be processed by each thread
-// _coord is encoded [AAAAAA][YYYY][XXXX]
+// Decode x from bits 0..2 and y from bits 3..5 of each coordinate.
+// _pixel addresses the padded input. _pixel2 selects the output and
+// the indices into the fractional coefficient tables.
 
 _kernel_ void resize::init(int _pixel,int _pixel2) {
    int i;
@@ -50,7 +52,7 @@ _kernel_ void resize::init(int _pixel,int _pixel2) {
    p_out=&outbuf[i]; // Pointer to output pixel
 }
 
-// Do interpolation...
+// HERMITE interpolates four samples using three fixed-point coefficients.
 
 #define HERMITE(X,OUT,IN) { _B=-IN[0]; \
                             _B=_B+3*IN[1]; \
@@ -68,11 +70,8 @@ _kernel_ void resize::init(int _pixel,int _pixel2) {
                             _A=_A >> 3; \
                             OUT=_A >> 2; \
                             OUT+=IN[1];}
-// Resize the tiles.
-// Each thread is processing a pixel. 
-// Tiles are interleaved into vector format
-// So each call to this kernel will process (NUM_PCORE*VECTOR_WIDTH) tiles of 4x4 simultaneously 
-//
+// Interpolate four rows horizontally, then interpolate their four
+// results vertically. Each lane processes the same position in its tile.
 _kernel_ void resize::exe() {
    vint16 c[4];
    HERMITE(x,c[0],p_in);
@@ -85,7 +84,8 @@ _kernel_ void resize::exe() {
    HERMITE(y,p_out[0],c);
 }
 
-// Image resize using boxing method
+// Box filter used by resize.m. A vector spans independent rows in the
+// horizontal pass and independent columns in the vertical pass.
 
 _share vint16 resize_box::inbuf[BOX_RESIZE_MAX_INBUF];
 _share vint16 resize_box::outbuf[BOX_RESIZE_MAX_OUTBUF];
@@ -95,6 +95,8 @@ vint32 resize_box::_A;
 int16 resize_box::filter[BOX_RESIZE_MAX_FILTER];
 int resize_box::scale;
 
+// Each thread starts at its own source offset filteri and writes slot
+// tid. Its private weights apply to all vector lanes and all tiles.
 _kernel_ void resize_box::init(int filteri) {
    int i;
    i=tid;
@@ -103,7 +105,9 @@ _kernel_ void resize_box::init(int filteri) {
    scale=BOX_RESIZE_SCALE;
 }
 
-// Resize by weighted averaging up to 3 pixels.
+// exe3..exe8 specialize the dot product to the selected tap count.
+// Unrolling keeps the sample offsets constant. Drop eight fractional
+// bits before the SPU normalizes the sum on the transfer to DDR.
 
 _kernel_ void resize_box::exe3() {
    int i;
@@ -116,8 +120,6 @@ _kernel_ void resize_box::exe3() {
    p_out[0]=_A;
 }
 
-// Resize by weighted averaging up to 4 pixels.
-
 _kernel_ void resize_box::exe4() {
    int i;
    _A = p_in[0]*filter[0];
@@ -128,8 +130,6 @@ _kernel_ void resize_box::exe4() {
    _A=_A>>scale;
    p_out[0]=_A;
 }
-
-// Resize by weighted averaging up to 5 pixels.
 
 _kernel_ void resize_box::exe5() {
    int i;
@@ -142,8 +142,6 @@ _kernel_ void resize_box::exe5() {
    p_out[0]=_A;
 }
 
-// Resize by weighted averaging up to 6 pixels.
-
 _kernel_ void resize_box::exe6() {
    int i;
    _A = p_in[0]*filter[0];
@@ -155,8 +153,6 @@ _kernel_ void resize_box::exe6() {
    p_out[0]=_A;
 }
 
-// Resize by weighted averaging up to 7 pixels.
-
 _kernel_ void resize_box::exe7() {
    int i;
    _A = p_in[0]*filter[0];
@@ -167,8 +163,6 @@ _kernel_ void resize_box::exe7() {
    _A=_A>>scale;
    p_out[0]=_A;
 }
-
-// Resize by weighted averaging up to 8 pixels.
 
 _kernel_ void resize_box::exe8() {
    int i;

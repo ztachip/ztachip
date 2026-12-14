@@ -21,7 +21,18 @@
 #include "color.h"
 #include "color.p.img"
 
-// Every kernel module must be declared with line below
+// Color conversion and layout changes. See color.p for pixel arithmetic.
+// Each HART has separate PCORE registers. After an EXE_LOCKSTEP sequence,
+// ztaTaskYield() lets the other HART transfer a tile while this one
+// computes locally. CONCURRENT accesses register banks in parallel and
+// can use scratch SRAM to reorder data between DDR and vector lanes.
+//
+// Full frames are flattened and split by pixel count. In each transfer,
+// lane K of core JJ gets linear block K*NUM_PCORE + JJ. For a crop the
+// HARTs split rows and use a PCORE_DY x PCORE_DX grid. Lane K of core
+// [X][JJ] gets row X*VECTOR_WIDTH + K and horizontal block JJ within
+// the tile. Each thread handles one pixel or one YUYV pair per lane.
+// MEM dimensions bound the reads and writes at the edges of a tile.
 >DECLARE_MODULE; 
 
 extern void mycallback(int parm2);
@@ -69,7 +80,9 @@ typedef struct {
    uint32_t equalize;
 } RequestCopy;
 
-// Kernel to convert from YUYV color space to RGB color space
+// YUYV 4:2:2. One lane of one thread owns Y0,U,Y1,V. A core covers
+// 32 adjacent pixels per lane. Start on an even column to keep each
+// pair intact. The final worker selects RGB/BGR and packed/planar layout.
 
 static void yuyv2rgb(void *_p,int pid) {
    RequestColor *req=(RequestColor *)_p;
@@ -94,12 +107,12 @@ static void yuyv2rgb(void *_p,int pid) {
 
    if( req->src_w==req->w &&
        req->src_h==req->h ) {
-      // No clipping...
+      // Flatten the frame so a transfer can span row boundaries.
       clip=false;
       w=req->w*req->h;
       h=1;
-      src_w=req->src_h*req->src_w*YUYV_PIXEL_SIZE; // Must be even
-      src_h=1;  // Must be even
+      src_w=req->src_h*req->src_w*YUYV_PIXEL_SIZE;
+      src_h=1;
       step_x = PIXEL_PER_THREAD*YUYV_PIXEL_SIZE*NUM_THREAD_PER_CORE*VECTOR_WIDTH*NUM_PCORE;
       step_y = 1;
       step2_x = PIXEL_PER_THREAD*NUM_THREAD_PER_CORE*pixelBytePerChannel*VECTOR_WIDTH*NUM_PCORE;
@@ -120,8 +133,9 @@ static void yuyv2rgb(void *_p,int pid) {
       clip=true;
       w=req->w;
       h=req->h;
-      src_w=req->src_w*YUYV_PIXEL_SIZE; // Must be even
-      src_h=req->src_h;  // Must be even
+      // Keep the source pitch and use a separate row per vector lane.
+      src_w=req->src_w*YUYV_PIXEL_SIZE;
+      src_h=req->src_h;
       step_x = PIXEL_PER_THREAD*YUYV_PIXEL_SIZE*NUM_THREAD_PER_CORE*PCORE_DX;
       step_y = VECTOR_WIDTH*PCORE_DY;
       step2_x = PIXEL_PER_THREAD*NUM_THREAD_PER_CORE*PCORE_DX*pixelBytePerChannel;
@@ -173,6 +187,8 @@ static void yuyv2rgb(void *_p,int pid) {
             }
          }
          ztaTaskYield();
+         // REMAP(0) maps the signed channel values during the store.
+         // Plane offsets use the size of the entire crop across both HARTs.
          if(req->dst_channel_fmt==kChannelFmtInterleave) {
             if(clip) {
                > DTYPE(UINT8)MEM(output,dy2,dx2)[y2:y2+step2_y-1][x2:x2+step2_x-1] <=  REMAP(0) DTYPE(UINT8) CONCURRENT FOR(X=0:PCORE_DY-1) FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:PCORE_DX-1) PCORE(PCORE_DY,PCORE_DX)[X][JJ].yuyv2rgb::rgb(RGB_BUF_SIZE/8,8,8)[:][:][L];
@@ -195,7 +211,9 @@ static void yuyv2rgb(void *_p,int pid) {
 }
 
 
-// Kernel to do tensor reshape/resize
+// Copy a rectangle with optional color conversion and layout change.
+// The same input and output pixel coordinates are used relative to the
+// two origins. A full core handles 16 pixels per lane without resampling.
 
 static void copy(void *_p,int pid) {
    RequestCopy *req=(RequestCopy *)_p;
@@ -222,12 +240,12 @@ static void copy(void *_p,int pid) {
 
    if(req->src_w==req->w && req->src_h==req->h &&
       req->dst_w==req->w && req->dst_h==req->h) {
-      // No clipping....
+      // Equal dimensions select the linear path and ignore the offsets.
       clip=false;
       w=req->w*req->h;
       h=1;
-      src_w=w*src_pixel_size; // Must be even
-      src_h=1;  // Must be even
+      src_w=w*src_pixel_size;
+      src_h=1;
       x_off=0;
       y_off=0;   
       step_x = src_pixel_size*NUM_THREAD_PER_CORE*NUM_PCORE*VECTOR_WIDTH;
@@ -248,12 +266,12 @@ static void copy(void *_p,int pid) {
          output+=(w/2)*dst_pixel_size;
       }
    } else {
-      // With clipping...
+      // Keep both pitches and convert horizontal offsets from pixels to bytes.
       clip=true;
       w=req->w;
       h=req->h;
-      src_w=req->src_w*src_pixel_size; // Must be even
-      src_h=req->src_h;  // Must be even
+      src_w=req->src_w*src_pixel_size;
+      src_h=req->src_h;
       x_off=req->x_off;
       x_off=x_off*src_pixel_size;
       y_off=req->y_off;   
@@ -274,7 +292,8 @@ static void copy(void *_p,int pid) {
       }
    }
 
-   // Choose kernel functions
+   // Choose the worker once. Each tile combines layout conversion with
+   // channel reordering or grayscale conversion in one register pass.
    int src_channel_fmt,dst_channel_fmt;
    int src_channel_color,dst_channel_color;
  
@@ -343,6 +362,7 @@ static void copy(void *_p,int pid) {
       }
    }
 
+   // Each thread sets its source and destination pointers once per HART.
    if(src_channel_fmt==kChannelFmtInterleave) {
       > EXE_LOCKSTEP(copy::in_interleave_init,NUM_PCORE);
    } else {
@@ -355,6 +375,7 @@ static void copy(void *_p,int pid) {
    }
    ztaTaskYield();
    
+   // Split output planes start w*h bytes apart, even for a cropped copy.
    output2=output+w*h;
    output3=output+2*w*h;
 
@@ -390,6 +411,7 @@ static void copy(void *_p,int pid) {
 
          ztaTaskYield();
 
+         // Apply SPU table 0 on store if requested. A value of -1 bypasses it.
          if(dst_channel_fmt==kChannelFmtInterleave) {
             if(clip) {
                > DTYPE(UINT8)MEM(output,dy2,dx2)[y2:y2+step2_y-1][x2:x2+step2_x-1] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(X=0:PCORE_DY-1) FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:PCORE_DX-1) PCORE(PCORE_DY,PCORE_DX)[X][JJ].copy::out(RGB2RGB_BUF_SIZE/ZZZ,ZZZ,8)[:][:][L];
@@ -417,7 +439,7 @@ static void copy(void *_p,int pid) {
 } 
 
 
-// Process request from host to do tensor reshape/resize
+// kernel_copy_exe supports independent source and destination origins.
 
 void kernel_copy_exe(
    unsigned int _req_id,
@@ -465,7 +487,8 @@ void kernel_copy_exe(
    ztaJobDone(_req_id);
 }
 
-// Process request from host to do YUYV to RGB color conversion
+// YUYV conversion writes a tightly packed w by h crop at the output
+// base. Use kernel_copy_exe for placement on a larger canvas.
 
 void kernel_yuyv2rgb_exe(
    unsigned int _req_id,

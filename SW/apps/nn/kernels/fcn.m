@@ -22,7 +22,10 @@
 #include "fcn.h"
 #include "fcn.p.img"
 
-// Every kernel module must be declared with line below
+// Fully connected and global average pooling use the workers in fcn.p.
+// Each HART has its own PCORE registers. ztaTaskYield() lets one HART
+// transfer the next block while the other computes from local registers.
+// Concatenation and logistic use the transfer engine and SPU alone.
 >DECLARE_MODULE; 
 
 extern void mycallback(int parm2);
@@ -46,7 +49,10 @@ typedef struct {
    int num_pcore;
 } RequestFcn;
 
-// Do fully connected layer...
+// Fully connected. HART 0 takes even batches of dx outputs and HART 1
+// takes odd batches. For a batch starting at i, lane L of thread J on core I
+// owns output i + (I*nthread + J)*VECTOR_WIDTH + L. The graph packs weights
+// in this order, with IP_CHUNK_SIZE input rows per output vector.
 
 static void innerProduct(void *_p,int pid) {
    RequestFcn *req=(RequestFcn *)_p;
@@ -77,7 +83,10 @@ static void innerProduct(void *_p,int pid) {
       > EXE_LOCKSTEP(inner_product::start,npcore,nthread);
       ztaTaskYield();
    
-      // Do innerproduct. This is a memory bound operation
+      // Weights dominate traffic. Stream contiguous [core][thread][input]
+      // [lane] blocks and broadcast the same eight inputs to all cores.
+      // SPU tables 2 and 1 center weights and inputs during the loads.
+      // Keep sums local through the last chunk, then apply table 0 on store.
          
       for(j=0,index=0;j < req->botcnt;j+=IP_CHUNK_SIZE,index++) {
          > FOR(I=0:req->num_pcore-1) FOR(J=0:nthread-1) FOR(K=0:IP_CHUNK_SIZE-1) FOR(L=0:VECTOR_WIDTH-1)    
@@ -106,7 +115,10 @@ typedef struct {
    uint32_t stream;
 } RequestPool;
 
-// Do pooling layer
+// Global average pooling. Split by channel and flatten each channel's
+// spatial plane. CONCURRENT gathers eight successive samples per channel
+// into parallel register banks. Each (core,thread,lane) reduces one plane.
+// The bounded input pads a short last chunk with zeros.
 
 static void pooling(void *_p,int pid) {
    RequestPool *req=(RequestPool *)_p;
@@ -145,14 +157,18 @@ static void pooling(void *_p,int pid) {
       >EXE_LOCKSTEP(max_pool::finish,np);
       ztaTaskYield();
       
-      // Output results...
+      // Table 0 accounts for the PCORE shift, divides by the filter area
+      // and clamps the channel result. Only cnt channels are writable.
         
       >DTYPE(fmt) MEM(req->top,cnt)[i:i+VECTOR_WIDTH*np*nt-1] <= REMAP(0) DTYPE(fmt) FOR(I=0:np-1) FOR(J=0:nt-1) PCORE(np)[I].THREAD[J].max_pool::top[:];
    }
 }
 
-// Do concantenation layer...
-// Pretty straightforward, concatenate tensor data together
+// Concatenation. NeuralNetLayerConcat::Evaluate supplies a destination
+// slice for each source. Stage chunks in core 0 and optionally requantize
+// via SPU table 0 on store. Barriers protect the single shared buffer.
+// The last read rounds up to a vector. MEM(dest,copySize) limits writes
+// to the exact segment length so adjacent segments remain intact.
 
 void kernel_concatenate_exe(
    unsigned int _req_id,
@@ -178,7 +194,7 @@ void kernel_concatenate_exe(
       spu=_spu[i];
       dest=_dest[i];
       if(spu) {
-         // Load stream processor code
+         // Use the current source's input scale and zero point.
          ztaInitStream(spu);
       }
       remain=copySize;
@@ -203,7 +219,9 @@ void kernel_concatenate_exe(
    ztaJobDone(_req_id);
 }
 
-// Do logistic layer
+// Logistic uses the same staging buffer. REMAP(1) expands each byte to
+// the lookup coordinate on load. REMAP(0) produces the quantized sigmoid
+// on store. Keep both steps to preserve the intermediate precision.
 
 void kernel_logistic_exe(
    unsigned int _req_id,
@@ -242,7 +260,7 @@ void kernel_logistic_exe(
    ztaJobDone(_req_id);
 }
 
-// Process fully-connected layer request from host
+// Use the core and thread counts selected when GenFcWeight packed the rows.
 
 void kernel_innerProduct_exe(
    unsigned int _req_id,
@@ -286,7 +304,7 @@ void kernel_innerProduct_exe(
    ztaJobDone(_req_id);
 }
 
-// Process pooling layer request from host
+// The graph supplies one output per channel and the shift for SpuAvgPool.
 
 void kernel_Pooling_exe(
    unsigned int _req_id,

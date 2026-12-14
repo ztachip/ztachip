@@ -7,7 +7,7 @@
 // Every kernel module must be declared with line below
 >DECLARE_MODULE; 
 
-// This structure holds all information to perform this kernel function
+// SSD class selection. Box decoding and suppression run outside this kernel.
 
 typedef struct {
     uint32_t score; // pointer to score buffer
@@ -17,11 +17,11 @@ typedef struct {
     int numClasses; // Number of classes 
 } RequestObjDet;
 
-// Finding the max score of each box by scanning through the scores of every
-// classes of each box
-// A box is assigned to a vector element of each thread
-// Number of boxes that can be processed at same time=NUM_PCORE*NUM_THREAD*VECTOR_WIDTH=1024
-// 
+// Split the boxes between HARTs at a multiple of eight. A batch has
+// NUM_PCORE * NUM_THREAD_PER_CORE * VECTOR_WIDTH boxes (512 on 4 cores).
+// Each lane keeps its best score and class in registers across chunks.
+// With separate register sets, a yield lets the other HART transfer scores
+// while objdet.p scans the current chunk without accessing DDR.
 static void objdet(void *_p,int pid) {
     RequestObjDet *req=(RequestObjDet *)_p;
     int batchBox,batchClass;
@@ -35,7 +35,7 @@ static void objdet(void *_p,int pid) {
     batchBox = NUM_PCORE*NUM_THREAD_PER_CORE*VECTOR_WIDTH;
     batchClass = CLASS_PER_THREAD;
     if(pid==0) {
-        numBoxes = ((req->numBoxes/2)/8)*8; // To make it aligned to 64bytes memory
+        numBoxes = ((req->numBoxes/2)/8)*8; // Split on an eight-box boundary.
         score = req->score;
         score_result = req->score_result;
         class_result = req->class_result;
@@ -51,11 +51,9 @@ static void objdet(void *_p,int pid) {
     for(i=0;i < numBoxes;i += batchBox) {
         >EXE_LOCKSTEP(objdet::init,NUM_PCORE);
         for(j=0;j < req->numClasses;j += batchClass) {
-            // Transfer scores to PCORE memory
-            // If there are too many classes to fit in PCORE memory, then
-            // do it several times.
-            // Note the order of transfer, every boxes are assigned to a vector element of
-            // every thread of evey PCORE. So that we can process many boxes simultaneouly
+            // Map [box][class] to [core L][thread K][class I][lane J].
+            // CONCURRENT loads register banks in parallel. The bounded
+            // read pads missing classes with zero, which cannot win a tie.
             > CONCURRENT DTYPE(UINT8) 
             > FOR(L=0:NUM_PCORE-1) 
             >    FOR(K=0:NUM_THREAD_PER_CORE-1) 
@@ -68,15 +66,13 @@ static void objdet(void *_p,int pid) {
             >    [i:i+batchBox-1]
             >       [j:j+batchClass-1];
             
-            // Find the max score 
+            // Preserve the lane-to-box assignment for every class chunk.
 
             >EXE_LOCKSTEP(objdet::find_max,NUM_PCORE);
             ztaTaskYield();
         }
-        // Copy result to external memory
-        // Result is a 2D tensor of dimension [num_boxes][2]
-        // Each box would have 2 word result,first word is the max score found
-        // and second word is the class that has the max score
+        // Gather the two byte arrays in the original box order.
+        // The MEM bounds exclude extra lanes in the last batch.
 
         // Send score_result
         > DTYPE(UINT8) MEM(score_result,numBoxes)[i:i+batchBox-1] 
@@ -98,14 +94,9 @@ static void objdet(void *_p,int pid) {
     }
 }
 
-// To find the max score for every box after scanning through all the scores of
-// every class.
-//    _score : scores for each box per class
-//             _score is 2D tensor of this definition: _score[_numBoxes][_numClasses]
-//    _result: buffer to send back result of class+score 
-//             _result is 2D tensor of this definition: _result[numBoxes][2]
-//    _numBoxes: number of boxes 
-//    _numClasses: number of object classes whose score are assigned for each box
+// Read _score[_numBoxes][_numClasses], including class zero. Return
+// one byte per box in each of _score_result and _class_result. Wait for
+// the queue so the host can consume both arrays on return.
 
 void kernel_objdet_exe(
    unsigned int _req_id,

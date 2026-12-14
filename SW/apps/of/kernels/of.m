@@ -24,8 +24,18 @@
 // Every kernel module must be declared with line below
 >DECLARE_MODULE; 
 
-// Doing dense optical flow using Lucas-Kanade method.
-// https://en.wikipedia.org/wiki/Lucas%E2%80%93Kanade_method
+// Dense Lucas-Kanade optical flow. See of.p for the fixed-point steps.
+//
+// To fit a frame in limited PCORE storage, process it in tiles. Each
+// HART takes a band of tile rows and has its own PCORE registers. Calls
+// to ztaTaskYield() let one HART move data between DDR and registers
+// while the other computes entirely from local registers.
+//
+// Each core covers four columns. Lane K handles a separate 4x4 tile
+// starting K*4 rows down the band. Thread tid owns column tid%4 and row
+// tid/4 in that tile. CONCURRENT accesses register banks in parallel,
+// using scratch SRAM when the transfer needs reordering.
+// The MEM extents pad short reads and bound stores to the destination.
 
 extern void mycallback(int);
 
@@ -48,7 +58,9 @@ typedef struct {
    int dst_h;
 } Request;
 
-// Find gradient in X and Y direction
+// Pass 0. Read matching 6x6 tiles from the current and previous frames.
+// One traversal produces three signed gradient planes in DDR. Each 4x4
+// output tile needs one border pixel on each side for the 3x3 filters.
 
 static void of_phase_0(void *_p,int pid) {
    Request *req=(Request *)_p;
@@ -81,7 +93,7 @@ static void of_phase_0(void *_p,int pid) {
       to=dycnt;
    }
 
-   // Load the convolution kernel...
+   // Initialize the two window pointers and the shared Sobel coefficients.
    > EXE_LOCKSTEP(of::init,NUM_PCORE);
    ztaTaskYield();
 
@@ -102,7 +114,7 @@ static void of_phase_0(void *_p,int pid) {
    for(y=from;y < to;y++) {
       for(x=0;x < dxcnt;x++) {
          cnt=NUM_PCORE;
-         // Copy the left-pad from left most tiles edges from memory.
+         // Carry the next left border from the previous block's last core.
          if(x>0) {
             >DTYPE(UINT8)PCORE(NUM_PCORE)[0].of::inbuf1(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= 
             >DTYPE(UINT8)PCORE(NUM_PCORE)[cnt-1].of::inbuf1(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM-pad:TILE_DX_DIM+pad-pad-1][:];
@@ -110,14 +122,14 @@ static void of_phase_0(void *_p,int pid) {
             >DTYPE(UINT8)PCORE(NUM_PCORE)[0].of::inbuf2(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= 
             >DTYPE(UINT8)LATEST PCORE(NUM_PCORE)[cnt-1].of::inbuf2(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM-pad:TILE_DX_DIM+pad-pad-1][:];
          } else {
-            // There is nothing at the left. So set it to zero...
+            // Zero the left border of the first block.
             >DTYPE(INT8)PCORE(NUM_PCORE)[0].of::inbuf1(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= INT8(0);
             >DTYPE(INT8)PCORE(NUM_PCORE)[0].of::inbuf2(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= INT8(0);
          }
          
          >BARRIER;
          
-         // Copy input to PCORE array...
+         // Load adjacent columns and stack vertical tiles in vector lanes.
 
          >CONCURRENT DTYPE(UINT8) FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:TILE_DY_DIM+2*pad-1) FOR(II=0:NUM_PCORE-1) FOR(J=pad:pad+TILE_DX_DIM-1) PCORE(NUM_PCORE)[II].of::inbuf1(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[I][J][K] <= 
          >DTYPE(UINT8)MEM(input[0],inputLen(h,TILE_DY_DIM+,req->src_w))[y*VECTOR_WIDTH:y*VECTOR_WIDTH+VECTOR_WIDTH-1][0:TILE_DY_DIM+2*pad-1][x*dx+x_off:x*dx+dx2+x_off-1];
@@ -125,22 +137,21 @@ static void of_phase_0(void *_p,int pid) {
          >CONCURRENT DTYPE(UINT8) FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:TILE_DY_DIM+2*pad-1) FOR(II=0:NUM_PCORE-1) FOR(J=pad:pad+TILE_DX_DIM-1) PCORE(NUM_PCORE)[II].of::inbuf2(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[I][J][K] <= 
          >DTYPE(UINT8)MEM(input[1],inputLen(h,TILE_DY_DIM+,req->src_w))[y*VECTOR_WIDTH:y*VECTOR_WIDTH+VECTOR_WIDTH-1][0:TILE_DY_DIM+2*pad-1][x*dx+x_off:x*dx+dx2+x_off-1];
 
-         // Copy the gap from adjacent tile.
-
-         // Copy left margin from right tiles to the immediate left tiles...
+         // LATEST waits for writes to the source registers before reuse.
+         // Fill right borders from the next core's first columns.
          >DTYPE(UINT8)PCORE(NUM_PCORE)[0:cnt-2].of::inbuf1(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM+pad:TILE_DX_DIM+2*pad-1][:] <=
          >DTYPE(UINT8)LATEST PCORE(NUM_PCORE)[1:cnt-1].of::inbuf1(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][pad:2*pad-1][:];
          
-         // Copy right margin from left tiles to the immediate right tiles...
+         // Fill left borders from the preceding core's last columns.
 
          >DTYPE(UINT8)PCORE(NUM_PCORE)[1:cnt-1].of::inbuf1(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <=
          >DTYPE(UINT8)LATEST PCORE(NUM_PCORE)[0:cnt-2].of::inbuf1(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM:TILE_DX_DIM+pad-1][:];
 
-         // Copy left margin from right tiles to the immediate left tiles...
+         // Fill right borders from the next core's first columns.
          >DTYPE(UINT8)PCORE(NUM_PCORE)[0:cnt-2].of::inbuf2(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM+pad:TILE_DX_DIM+2*pad-1][:] <=
          >DTYPE(UINT8)LATEST PCORE(NUM_PCORE)[1:cnt-1].of::inbuf2(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][pad:2*pad-1][:];
 
-         // Copy right margin from left tiles to the immediate right tiles...
+         // Fill left borders from the preceding core's last columns.
          >DTYPE(UINT8)PCORE(NUM_PCORE)[1:cnt-1].of::inbuf2(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <=
          >DTYPE(UINT8)LATEST PCORE(NUM_PCORE)[0:cnt-2].of::inbuf2(TILE_DY_DIM+2*pad,TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][TILE_DX_DIM:TILE_DX_DIM+pad-1][:];
 
@@ -155,7 +166,7 @@ static void of_phase_0(void *_p,int pid) {
 
          ztaTaskYield();
 
-         // Copy result tiles back to memory
+         // Gather lanes and cores in image row order, bounded by MEM.
          >DTYPE(INT16)MEM(x_gradient,req->dst_h,req->dst_w)[y*dy:y*dy+TILE_DY_DIM*VECTOR_WIDTH-1][x*dx:x*dx+dx2-1] <=
          >CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:TILE_DY_DIM-1) FOR(II=0:NUM_PCORE-1) FOR(J=0:TILE_DX_DIM-1) DTYPE(INT16)PCORE(NUM_PCORE)[II].of::x_gradient(TILE_DY_DIM,TILE_DX_DIM,VECTOR_WIDTH)[I][J][K];
 
@@ -168,7 +179,10 @@ static void of_phase_0(void *_p,int pid) {
    }
 }
 
-// Calculate optical flow based on Lucas-Kanade method...
+// Pass 1. A 5x5 window needs an 8x8 gradient tile for 4x4 outputs.
+// For both passes, load dx2 columns, exchange borders locally and step
+// by dx2-pad. The overlap grows from one column to two in this pass.
+// Each gradient plane is read with pitch w.
 
 static void of_phase_1(void *_p,int pid) {
    Request *req=(Request *)_p;
@@ -204,7 +218,7 @@ static void of_phase_1(void *_p,int pid) {
       from=dycnt/2;
       to=dycnt;
    }
-   // Load the convolution kernel...
+   // Set up the input windows and the result slots within the same buffers.
    > EXE_LOCKSTEP(of1::init,NUM_PCORE);
    ztaTaskYield();
 
@@ -227,7 +241,7 @@ static void of_phase_1(void *_p,int pid) {
       for(x=0;x < dxcnt;x++) {
          cnt=NUM_PCORE;
 
-         // Copy the left-pad from left most tiles edges from memory.
+         // Carry the next left border from the previous block's last core.
          if(x>0) {
             >DTYPE(INT16)PCORE(NUM_PCORE)[0].of1::x_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= 
             >DTYPE(INT16)PCORE(NUM_PCORE)[cnt-1].of1::x_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][OF1_TILE_DX_DIM-pad:OF1_TILE_DX_DIM+pad-pad-1][:];
@@ -237,13 +251,13 @@ static void of_phase_1(void *_p,int pid) {
             >DTYPE(INT16)PCORE(NUM_PCORE)[0].of1::t_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= 
             >DTYPE(INT16)LATEST PCORE(NUM_PCORE)[cnt-1].of1::t_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][OF1_TILE_DX_DIM-pad:OF1_TILE_DX_DIM+pad-pad-1][:];
          } else {
-            // There is nothing at the left. So set it to zero...
+            // Zero the left border of the first block.
             >DTYPE(INT16)PCORE(NUM_PCORE)[0].of1::x_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= INT16(0);
             >DTYPE(INT16)PCORE(NUM_PCORE)[0].of1::y_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= INT16(0);
             >DTYPE(INT16)PCORE(NUM_PCORE)[0].of1::t_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <= INT16(0);
          }
          >BARRIER;
-         // Copy input to PCORE array...
+         // Load adjacent columns and stack vertical tiles in vector lanes.
          >CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:OF1_TILE_DY_DIM+2*pad-1) FOR(II=0:NUM_PCORE-1) FOR(J=pad:pad+OF1_TILE_DX_DIM-1) DTYPE(INT16) PCORE(NUM_PCORE)[II].of1::x_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[I][J][K] <= 
          >DTYPE(INT16)MEM(x_gradient,x_gradientLen(h2,OF1_TILE_DY_DIM+,w))[y*VECTOR_WIDTH:y*VECTOR_WIDTH+VECTOR_WIDTH-1][0:OF1_TILE_DY_DIM+2*pad-1][x*dx:x*dx+dx2-1];
 
@@ -253,29 +267,27 @@ static void of_phase_1(void *_p,int pid) {
          >CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:OF1_TILE_DY_DIM+2*pad-1) FOR(II=0:NUM_PCORE-1) FOR(J=pad:pad+OF1_TILE_DX_DIM-1) DTYPE(INT16) PCORE(NUM_PCORE)[II].of1::t_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[I][J][K] <= 
          >DTYPE(INT16)MEM(t_gradient,t_gradientLen(h2,OF1_TILE_DY_DIM+,w))[y*VECTOR_WIDTH:y*VECTOR_WIDTH+VECTOR_WIDTH-1][0:OF1_TILE_DY_DIM+2*pad-1][x*dx:x*dx+dx2-1];
 
-         // Copy the gap from adjacent tile.
-
-         // Copy left margin from right tiles to the immediate left tiles...
+         // Fill right borders from the next core's first columns.
 	     >DTYPE(INT16)PCORE(NUM_PCORE)[0:cnt-2].of1::x_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][OF1_TILE_DX_DIM+pad:OF1_TILE_DX_DIM+2*pad-1][:] <=
          >DTYPE(INT16)LATEST PCORE(NUM_PCORE)[1:cnt-1].of1::x_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][pad:2*pad-1][:];
 
-         // Copy right margin from left tiles to the immediate right tiles...
+         // Fill left borders from the preceding core's last columns.
 	     >DTYPE(INT16)PCORE(NUM_PCORE)[1:cnt-1].of1::x_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <=
          >DTYPE(INT16)LATEST PCORE(NUM_PCORE)[0:cnt-2].of1::x_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][OF1_TILE_DX_DIM:OF1_TILE_DX_DIM+pad-1][:];
 
-         // Copy left margin from right tiles to the immediate left tiles...
+         // Fill right borders from the next core's first columns.
 	     >DTYPE(INT16)PCORE(NUM_PCORE)[0:cnt-2].of1::y_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][OF1_TILE_DX_DIM+pad:OF1_TILE_DX_DIM+2*pad-1][:] <=
          >DTYPE(INT16)LATEST PCORE(NUM_PCORE)[1:cnt-1].of1::y_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][pad:2*pad-1][:];
 
-         // Copy right margin from left tiles to the immediate right tiles...
+         // Fill left borders from the preceding core's last columns.
 	     >DTYPE(INT16)PCORE(NUM_PCORE)[1:cnt-1].of1::y_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <=
          >DTYPE(INT16)LATEST PCORE(NUM_PCORE)[0:cnt-2].of1::y_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][OF1_TILE_DX_DIM:OF1_TILE_DX_DIM+pad-1][:];
 
-         // Copy left margin from right tiles to the immediate left tiles...
+         // Fill right borders from the next core's first columns.
 	     >DTYPE(INT16)PCORE(NUM_PCORE)[0:cnt-2].of1::t_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][OF1_TILE_DX_DIM+pad:OF1_TILE_DX_DIM+2*pad-1][:] <=
          >DTYPE(INT16)LATEST PCORE(NUM_PCORE)[1:cnt-1].of1::t_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][pad:2*pad-1][:];
 
-         // Copy right margin from left tiles to the immediate right tiles...
+         // Fill left borders from the preceding core's last columns.
 	     >DTYPE(INT16)PCORE(NUM_PCORE)[1:cnt-1].of1::t_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][0:pad-1][:] <=
          >DTYPE(INT16)LATEST PCORE(NUM_PCORE)[0:cnt-2].of1::t_gradient(OF1_TILE_DY_DIM+2*pad,OF1_TILE_DX_DIM+2*pad,VECTOR_WIDTH)[:][OF1_TILE_DX_DIM:OF1_TILE_DX_DIM+pad-1][:];
          
@@ -290,6 +302,9 @@ static void of_phase_1(void *_p,int pid) {
 
          ztaTaskYield();
 
+         // The determinant occupies columns 4..7 of t_gradient. Replace it
+         // in place with the SPU reciprocal. This avoids both a division on
+         // PCORE and a round trip through DDR between the two of1 workers.
          >DTYPE(INT16)PCORE(NUM_PCORE)[:].of1::t_gradient(OF1_TILE_DY_DIM,OF1_TILE_DX_IN_DIM,VECTOR_WIDTH)[:][OF1_TILE_DX_DIM:OF1_TILE_DX_DIM+OF1_TILE_DX_DIM-1][:]  <= 
          >REMAP(0) DTYPE(INT16)PCORE(NUM_PCORE)[:].of1::t_gradient(OF1_TILE_DY_DIM,OF1_TILE_DX_IN_DIM,VECTOR_WIDTH)[:][OF1_TILE_DX_DIM:OF1_TILE_DX_DIM+OF1_TILE_DX_DIM-1][:];
 
@@ -299,7 +314,7 @@ static void of_phase_1(void *_p,int pid) {
 
          >BARRIER;
 
-         // Copy result tiles back to memory
+         // Gather lanes and cores in image row order, bounded by MEM.
          >DTYPE(INT16)MEM(req->x_vect,h,w)[y*dy:y*dy+OF1_TILE_DY_DIM*VECTOR_WIDTH-1][x*dx:x*dx+dx2-1] <= 
          >CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:OF1_TILE_DY_DIM-1) FOR(II=0:NUM_PCORE-1) FOR(J=OF1_TILE_DX_DIM:OF1_TILE_DX_DIM+OF1_TILE_DX_DIM-1) DTYPE(INT16)PCORE(NUM_PCORE)[II].of1::x_gradient(OF1_TILE_DY_DIM,OF1_TILE_DX_IN_DIM,VECTOR_WIDTH)[I][J][K];
 
@@ -307,15 +322,15 @@ static void of_phase_1(void *_p,int pid) {
          >CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:OF1_TILE_DY_DIM-1) FOR(II=0:NUM_PCORE-1) FOR(J=OF1_TILE_DX_DIM:OF1_TILE_DX_DIM+OF1_TILE_DX_DIM-1) DTYPE(INT16)PCORE(NUM_PCORE)[II].of1::y_gradient(OF1_TILE_DY_DIM,OF1_TILE_DX_IN_DIM,VECTOR_WIDTH)[I][J][K];
     
          if(req->display) {
-            // Show red color for horizontal movementto the right 
+            // With the graph's SPU bundle, red shows the positive part of X.
             >DTYPE(UINT8)MEM(req->display,3,h,w)[0][y*dy:y*dy+OF1_TILE_DY_DIM*VECTOR_WIDTH-1][x*dx:x*dx+dx2-1] <= 
             >REMAP(1) DTYPE(UINT8)CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:OF1_TILE_DY_DIM-1) FOR(II=0:NUM_PCORE-1) FOR(J=OF1_TILE_DX_DIM:OF1_TILE_DX_DIM+OF1_TILE_DX_DIM-1) PCORE(NUM_PCORE)[II].of1::x_gradient(OF1_TILE_DY_DIM,OF1_TILE_DX_IN_DIM,VECTOR_WIDTH)[I][J][K]; 
 
-            // Show green color for horizontal movement to the left          
+            // Green shows the magnitude of the negative part of X.
             >DTYPE(UINT8)MEM(req->display,3,h,w)[1][y*dy:y*dy+OF1_TILE_DY_DIM*VECTOR_WIDTH-1][x*dx:x*dx+dx2-1] <=
             >REMAP(2) DTYPE(UINT8)CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:OF1_TILE_DY_DIM-1) FOR(II=0:NUM_PCORE-1) FOR(J=OF1_TILE_DX_DIM:OF1_TILE_DX_DIM+OF1_TILE_DX_DIM-1) PCORE(NUM_PCORE)[II].of1::x_gradient(OF1_TILE_DY_DIM,OF1_TILE_DX_IN_DIM,VECTOR_WIDTH)[I][J][K]; 
 
-            // Show blue color for vertical movement 
+            // Blue shows the absolute value of Y.
             >DTYPE(UINT8)MEM(req->display,3,h,w)[2][y*dy:y*dy+OF1_TILE_DY_DIM*VECTOR_WIDTH-1][x*dx:x*dx+dx2-1] <=
             >REMAP(3) DTYPE(UINT8)CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(I=0:OF1_TILE_DY_DIM-1) FOR(II=0:NUM_PCORE-1) FOR(J=OF1_TILE_DX_DIM:OF1_TILE_DX_DIM+OF1_TILE_DX_DIM-1) PCORE(NUM_PCORE)[II].of1::y_gradient(OF1_TILE_DY_DIM,OF1_TILE_DX_IN_DIM,VECTOR_WIDTH)[I][J][K]; 
          }
@@ -324,7 +339,8 @@ static void of_phase_1(void *_p,int pid) {
 }
 
 
-// Process optical flow request from host
+// Run the gradient and flow passes in order. The optional display
+// uses the same local flow vectors as the two signed output planes.
 
 void kernel_of_exe(
    unsigned int req_id,

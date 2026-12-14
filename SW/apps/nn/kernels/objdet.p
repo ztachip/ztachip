@@ -25,19 +25,21 @@ vint16 objdet::result[2];
 
 int16 objdet::curr_class;
 
+// Each lane represents a different box (see objdet.m). Start at
+// class zero so an all-zero score vector also selects class zero.
 _kernel_ void objdet::init() {
    curr_class=0;
    result[RESULT_MAX_SCORE]=0;
    result[RESULT_CLASS]=0;
 }
 
+// Scan CLASS_PER_THREAD classes per call. curr_class advances across
+// calls while result holds a different winner in each vector lane.
 _kernel_ void objdet::find_max() {
    int i;
 
-   // Go over every class of every box to find 
-   // the max score.
-   // A box is assigned to a vector element per thread per core
-   // So each clock, we find the max of NUM_PCORE*NUM_THREAD*VECTOR_WIDTH=1024
+   // Update the score and index under the same lane mask.
+   // Strict comparison keeps the earliest class on a tie.
 
 #pragma unroll
    for(i=0;i < CLASS_PER_THREAD;i++) {

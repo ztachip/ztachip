@@ -22,20 +22,27 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <math.h>
 #include "soc.h"
 #include "../base/zta.h"
 #include "../base/util.h"
 #include "../apps/color/color.h"
 #include "../apps/color/kernels/color.h"
+#include "../apps/color/reference/color_ref.h"
 #include "../apps/of/of.h"
 #include "../apps/of/kernels/of.h"
+#include "../apps/of/reference/of_ref.h"
 #include "../apps/canny/canny.h"
 #include "../apps/canny/kernels/canny.h"
+#include "../apps/canny/reference/canny_ref.h"
 #include "../apps/harris/harris.h"
 #include "../apps/harris/kernels/harris.h"
+#include "../apps/harris/reference/harris_ref.h"
 #include "../apps/resize/resize.h"
 #include "../apps/resize/kernels/resize.h"
+#include "../apps/resize/reference/resize_ref.h"
 #include "../apps/gaussian/gaussian.h"
+#include "../apps/gaussian/reference/gaussian_ref.h"
 #include "../apps/equalize/equalize.h"
 #include "../apps/nn/tf.h"
 
@@ -365,6 +372,16 @@ int test_color()
                }
             }
          }
+
+         // Reuse the original shared output buffer for the reference copy.
+         uint8_t *ref=(uint8_t *)ZTA_SHARED_MEM_VIRTUAL(output_share);
+         memset(ref,0xa5,outputTensor.GetBufLen());
+         kernel_ref_copy_exe(0,(uintptr_t)inputTensor.GetBuf(),(uintptr_t)ref,
+                             clip_w,clip_h,srcfmt,srcorder,dstfmt,dstorder,
+                             src_w,src_h,x_off,y_off,dst_x,dst_y,dst_w,dst_h,0);
+         if(memcmp(ref,output,outputTensor.GetBufLen()) != 0) {
+            exit(EXIT_FAILURE);
+         }
       }
    }
    }
@@ -551,6 +568,21 @@ int test_of() {
         }
      }
    }
+
+   // The second run uses frame 0 as current and frame 1 as previous.
+   // Reuse buf for the three display planes after the binary checks.
+   unsigned int frames[2]={(unsigned int)(uintptr_t)input_p[0],(unsigned int)(uintptr_t)input_p[1]};
+   std::vector<int16_t> gx(w*h),gy(w*h),gt(w*h),vx(w*h),vy(w*h);
+   size_t bytes=w*h*sizeof(int16_t);
+   memset(buf,0xa5,3*w*h);
+   kernel_ref_of_exe(0,frames,(uintptr_t)gx.data(),(uintptr_t)gy.data(),(uintptr_t)gt.data(),
+                     (uintptr_t)vx.data(),(uintptr_t)vy.data(),(uintptr_t)buf,0,
+                     w,h,src_w,src_h,0,0,w,h);
+   if(memcmp(gx.data(),x_gradient_p,bytes) || memcmp(gy.data(),y_gradient_p,bytes) ||
+      memcmp(gt.data(),t_gradient_p,bytes) || memcmp(vx.data(),x_vect_p,bytes) ||
+      memcmp(vy.data(),y_vect_p,bytes) || memcmp(buf,display_p,3*w*h)) {
+      exit(EXIT_FAILURE);
+   }
    free(buf);
    return 0;
 }
@@ -676,6 +708,15 @@ int test_yuyv_to_bgr() {
                   }
                }
             }
+
+            // Reuse buf after the binary check. A zero SPU selects UINT8 clipping.
+            memset(buf,0xa5,outputTensor.GetBufLen());
+            kernel_ref_yuyv2rgb_exe(0,(uintptr_t)inputTensor.GetBuf(),(uintptr_t)buf,0,
+                                   dst_w,dst_h,fmt,order,src_w,src_h,x_off,y_off,
+                                   0,0,dst_w,dst_h);
+            if(memcmp(buf,output,outputTensor.GetBufLen()) != 0) {
+               exit(EXIT_FAILURE);
+            }
          }
       }
    }
@@ -748,6 +789,19 @@ int test_canny()
       if(memcmp(buf,output,w*h) != 0) {
          exit(0);
       }
+
+      // Reuse buf for the reference output after checking the binary.
+      int lo,hi;
+      graphNode.GetThreshold(&lo,&hi);
+      std::vector<int16_t> magnitude(w*h),maxima(w*h);
+      std::vector<uint8_t> phase(w*h);
+      memset(buf,0xa5,w*h);
+      kernel_ref_canny_exe(0,(uintptr_t)input,(uintptr_t)magnitude.data(),
+                           (uintptr_t)phase.data(),(uintptr_t)maxima.data(),
+                           (uintptr_t)buf,lo,hi,w,h,src_w,src_h,x_off,y_off,w,h);
+      if(memcmp(buf,output,w*h) != 0) {
+         exit(EXIT_FAILURE);
+      }
       free(buf);
    }
    return 0;
@@ -819,6 +873,15 @@ int test_harris() {
       if(memcmp(buf,output,w*h*sizeof(int16_t))!=0) {
          exit(0);
       }
+
+      // Reuse buf for the reference corner scores after suppression.
+      std::vector<int16_t> gx(w*h),gy(w*h),score(w*h);
+      memset(buf,0xa5,w*h*sizeof(int16_t));
+      kernel_ref_harris_exe(0,(uintptr_t)input,(uintptr_t)gx.data(),(uintptr_t)gy.data(),
+                            (uintptr_t)score.data(),(uintptr_t)buf,w,h,src_w,src_h,x_off,y_off,w,h);
+      if(memcmp(buf,output,w*h*sizeof(int16_t)) != 0) {
+         exit(EXIT_FAILURE);
+      }
       free(buf);
    }
    return 0;
@@ -856,6 +919,16 @@ static void resize(const char *fname_in,int w,int h,const char *fname_out,int ds
    if(memcmp(outputRef.GetBuf(),output.GetBuf(),dst_w*dst_h*3) != 0)
    {
       exit(0);
+   }
+
+   // Zero filter and SPU arguments rebuild the graph's private box tables.
+   std::vector<uint8_t> temp(3*dst_w*h);
+   memset(vector,0xa5,dst_w*dst_h*3);
+   kernel_ref_resize_exe(0,(uintptr_t)input.GetBuf(),(uintptr_t)vector,(uintptr_t)temp.data(),
+                         0,0,0,0,0,0,0,3,w,h,dst_w,dst_h,
+                         BOX_RESIZE_MAX_OUTBUF*w/dst_w,BOX_RESIZE_MAX_OUTBUF*h/dst_h);
+   if(memcmp(vector,output.GetBuf(),dst_w*dst_h*3) != 0) {
+      exit(EXIT_FAILURE);
    }
    free(vector);
    }
@@ -948,6 +1021,24 @@ int test_gaussian() {
             }
          }
          fclose(fp);
+
+         // Reproduce GraphNodeGaussian::BuildKernel using the node's current sigma.
+         const int ksz=7;
+         float sigma=graphNode.GetSigma();
+         std::vector<int16_t> kernel(ksz*ksz);
+         for(int y=0;y < ksz;y++) {
+            for(int x=0;x < ksz;x++) {
+               int dx=x-ksz/2,dy=y-ksz/2;
+               float weight=exp(-(dx*dx+dy*dy)/(2*sigma*sigma))/(2*3.14159265*sigma*sigma);
+               kernel[y*ksz+x]=(int16_t)(weight*1024);
+            }
+         }
+         memset(buf,0xa5,dst_w*dst_h*3);
+         kernel_ref_gaussian_exe(0,(uintptr_t)input,(uintptr_t)buf,(uintptr_t)kernel.data(),
+                                 3,ksz,w,h,src_w,src_h,x_off,y_off,dst_w,dst_h);
+         if(memcmp(buf,output,dst_w*dst_h*3) != 0) {
+            exit(EXIT_FAILURE);
+         }
       }
    }
    free(buf);

@@ -53,7 +53,8 @@ static void taskEntry(int thisFunc, void(*func)(int, int), int p1, int p2) {
 void ztaInit() {
    taskStatus = false;
    for(int i=0;i < MAX_JOB_QUEUE;i++) {
-      g_LastResponse[i] = 0xFFFFFF;
+      // An unused queue is already complete. The first job gets ID 1.
+      g_LastResponse[i] = 0;
       g_LastJobId[i] = 0;
    }
    _taskSpawn((uint32_t)taskEntry,0,0,0);
