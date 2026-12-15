@@ -22,11 +22,13 @@
  *
  * Synchronous reference for PC and RISC-V. See kernel_gaussian_exe in
  * ../kernels/gaussian.m and its workers in ../kernels/gaussian.p.
- * Use separate caller-owned buffers whose addresses fit in 32 bits.
+ * Use separate caller-owned buffers with native-width addresses.
  * Images are row-major. Dimensions and offsets count pixels.
  */
 #ifndef ZTACHIP_GAUSSIAN_REF_H
 #define ZTACHIP_GAUSSIAN_REF_H
+
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,9 +59,9 @@ extern "C" {
  */
 extern void kernel_ref_gaussian_exe(
    unsigned int _req_id,
-   unsigned int _input,
-   unsigned int _output,
-   unsigned int _kernel,
+   uintptr_t _input,
+   uintptr_t _output,
+   uintptr_t _kernel,
    int _nchannel,
    int _ksz,
    int _w,

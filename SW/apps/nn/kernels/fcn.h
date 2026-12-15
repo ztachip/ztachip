@@ -22,6 +22,13 @@
 extern "C" {
 #endif
 
+#ifdef ZTA_SIM
+#include "../reference/nn_ref.h"
+#define kernel_innerProduct_exe kernel_ref_innerProduct_exe
+#define kernel_concatenate_exe kernel_ref_concatenate_exe
+#define kernel_logistic_exe kernel_ref_logistic_exe
+#define kernel_Pooling_exe kernel_ref_Pooling_exe
+#else
 extern void kernel_innerProduct_exe(
    unsigned int _req_id,
    unsigned int _coef,
@@ -69,6 +76,7 @@ extern void kernel_Pooling_exe(
    unsigned int _stream,
    int _output_shift
 );
+#endif
 
 #define IP_CHUNK_SIZE  8
 

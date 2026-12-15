@@ -60,7 +60,7 @@
 
 Use Sections 1–3 to build and run the vision and AI demos on a Digilent Arty A7 board and review the benchmark results.
 
-**Running on a PC?** Go directly to [Section 4](#4-running-ztachip-in-pc-simulation-mode) to build the chatbot on Windows or Linux, generate its ZUF models and ask questions about a local image.
+**Running on a PC?** Go directly to [Section 4](#4-running-ztachip-in-pc-simulation-mode) to run the vision demos on Windows or Linux, generate the optional chatbot models and ask questions about a local image.
 
 [Section 5](#5-porting-ztachip-to-other-fpgas-asics-and-socs) covers porting ztachip to another FPGA, ASIC or SoC. [Section 6](#6-running-ztachip-in-rtl-simulation) describes how to simulate the hardware design.
 
@@ -453,11 +453,11 @@ This efficiency is particularly important for low-cost and resource-constrained 
 
 ## 4. Running ztachip in PC Simulation Mode
 
-Run the ztachip vision-language chatbot on a Windows or Linux PC. **You can start here and skip Sections 1–3.** The chatbot runs on the CPU and reads a local photo. You do not need an FPGA, GPU, camera, RISC-V toolchain, Vivado, OpenOCD or TFTP server.
+Run the [board demo](../SW/src/vision_ai.cpp) on a Windows or Linux desktop. **You can skip Sections 1–3.** The simulated camera starts with [camera.bmp](../SW/sim_pc/camera.bmp). Press **F2** to switch to [camera2.bmp](../SW/sim_pc/camera2.bmp) and press it again to switch back. A resizable window shows the board's display buffer, including the image, text and detection boxes. No FPGA, GPU, camera, RISC-V toolchain, Vivado, OpenOCD or TFTP server is required.
 
-The project in `SW/sim_pc/vlm` runs the same vision encoder and language model graph nodes as the board. CMake sets `ZTA_SIM=1` and selects the CPU reference kernels. Use this mode to test the application and step through the C++ code. Its timing reflects the host CPU. For hardware simulation, see [Section 6](#6-running-ztachip-in-rtl-simulation).
+The [PC project](../SW/sim_pc/README.md) calls `ztachip_demo()`. CMake sets `ZTA_SIM=1` to select the CPU reference kernels. Execution time depends on the PC. For RTL simulation, see [Section 6](#6-running-ztachip-in-rtl-simulation).
 
-For the first run, [install the tools and get the source](#41-pc-requirements-and-setup), [generate the PC models](#42-generate-the-pc-zuf-files), then follow the [Windows](#43-create-and-build-the-windows-project) or [Linux](#44-create-and-build-the-linux-project) instructions. Both builds use the same [chatbot commands](#46-test-the-chatbot).
+For a first run, [install the tools](#41-pc-requirements-and-setup), then build on [Windows](#43-create-and-build-the-windows-project) or [Linux](#44-create-and-build-the-linux-project). Object detection, edge detection, Harris corners, optical flow and the four-panel view use the files included in the repository. [Generate the PC ZUF files](#42-generate-the-pc-zuf-files) to enable the chatbot.
 
 ### 4.1 PC Requirements and Setup
 
@@ -465,10 +465,13 @@ Use a 64-bit PC. For the supplied SmolVLM2-256M example, a practical starting po
 
 | Component | Windows x64 | Linux x86-64 |
 | --- | --- | --- |
-| C++17 compiler and build tools | Visual Studio 2022, MSVC v143 x64/x86 tools and Windows SDK | GCC with G++ and GNU Make |
+| C11 and C++17 build tools | Visual Studio 2022, MSVC v143 x64/x86 tools and Windows SDK | GCC with G++ and GNU Make |
 | Project generator | CMake 3.21 or later on PATH | CMake 3.21 or later on PATH |
+| Graphics and keyboard | CMake fetches SDL2 if needed | Graphical desktop and SDL2 development package |
 | Model generation only | 64-bit Python 3.12 with the `py` launcher, pip and venv | 64-bit Python 3.11 or later with pip and venv, preferably 3.12 |
 | Optional tools | Git for cloning, VS Code for editing and debugging | Git for cloning, VS Code and GDB for debugging |
+
+CMake looks for SDL2 2.0.18 or newer. If unavailable, the first configure downloads a pinned SDL2 source archive and builds it with the simulator. For an offline build, install SDL2 or pass `-DFETCHCONTENT_SOURCE_DIR_SDL2=PATH_TO_SDL2_SOURCE` when configuring.
 
 #### 4.1.1 Windows Setup
 
@@ -488,7 +491,7 @@ On Ubuntu 24.04, install the following packages. On another distribution, instal
 
 ```bash
 sudo apt update
-sudo apt install git build-essential cmake python3 python3-venv python3-pip
+sudo apt install git build-essential cmake libsdl2-dev python3 python3-venv python3-pip
 g++ --version
 cmake --version
 python3 --version
@@ -505,11 +508,11 @@ git clone https://github.com/ztachip/ztachip.git
 cd ztachip
 ```
 
-Check that your checkout contains `SW/sim_pc/vlm/CMakePresets.json` and that `SW/apps/llm/models/generate_zuf.py` supports `--target sim_pc`. If you received the PC simulator as a separate update, apply it at the repository root before continuing.
+Check that your checkout contains `SW/sim_pc/CMakePresets.json` and that `SW/apps/llm/models/generate_zuf.py` supports `--target sim_pc`. If you received the PC simulator as a separate update, apply it at the repository root before continuing.
 
 ### 4.2 Generate the PC ZUF Files
 
-The chatbot loads **both** the text and vision models at startup, even for a text-only question. If you already have the two PC files listed below, reuse them and skip the export. Rebuilding the C++ program does not require regenerating the models.
+Skip this section if you only want the other demos. The chatbot loads **both** the text and vision models at startup, even for a text-only question. If you already have the two PC files listed below, reuse them and skip the export. Rebuilding the C++ program does not require regenerating the models.
 
 Use **`--target sim_pc`** on Windows and Linux. The [generator](../SW/apps/llm/models/generate_zuf.py) keeps the matrix weights and scales in row-major order for the reference kernels. Section 3.5 generates packed weights for the FPGA. Renaming those files will not convert them.
 
@@ -554,22 +557,22 @@ The report should show `"target": "sim_pc"` and `"requested_comparisons_passed":
 In **Developer PowerShell for VS 2022**, start at the repository root. Run these commands on the Windows host, including when the source folder is shared with a Linux VM.
 
 ```powershell
-Set-Location SW\sim_pc\vlm
+Set-Location SW\sim_pc
 cmake --list-presets
 cmake --preset windows
 cmake --build --preset windows
-.\build\windows\RelWithDebInfo\vlm.exe
+.\build\windows\RelWithDebInfo\sim_pc.exe
 ```
 
-The `windows` preset generates an x64 Visual Studio 2022 solution under `build\windows`. The build uses **RelWithDebInfo** for optimized CPU inference with debug symbols. When `You>` appears, continue with [Section 4.6](#46-test-the-chatbot).
+The `windows` preset generates an x64 Visual Studio 2022 solution under `build\windows`. The build uses **RelWithDebInfo** for optimized CPU inference with debug symbols. When the display window opens, continue with [Section 4.6](#46-test-the-chatbot).
 
-**To work in Visual Studio**, open `build\windows\ztachip_vlm.sln` after the configure step. Select **RelWithDebInfo** and **x64**. If needed, right-click **vlm** and choose **Set as Startup Project**. Press **Ctrl+Shift+B** to build and **F5** to run. CMake sets the debugger working directory to `SW\sim_pc\vlm`.
+**To work in Visual Studio**, open `build\windows\ztachip_sim_pc.sln` after the configure step. Select **RelWithDebInfo** and **x64**. If needed, right-click **sim_pc** and choose **Set as Startup Project**. Press **Ctrl+Shift+B** to build and **F5** to run. CMake sets the debugger working directory to `SW\sim_pc`.
 
-For unoptimized single-stepping, select **Debug** in Visual Studio or run the following commands from `SW\sim_pc\vlm`. Image processing will be slower in this configuration.
+For unoptimized single-stepping, select **Debug** in Visual Studio or run the following commands from `SW\sim_pc`. Image processing will be slower in this configuration.
 
 ```powershell
 cmake --build build\windows --config Debug
-.\build\windows\Debug\vlm.exe
+.\build\windows\Debug\sim_pc.exe
 ```
 
 ### 4.4 Create and Build the Linux Project
@@ -577,80 +580,77 @@ cmake --build build\windows --config Debug
 In a Linux terminal, start at the repository root. Use this procedure inside an Ubuntu VM, even if Windows hosts the VM.
 
 ```bash
-cd SW/sim_pc/vlm
+cd SW/sim_pc
 cmake --list-presets
 cmake --preset linux
 cmake --build --preset linux
-./build/linux/vlm
+./build/linux/sim_pc
 ```
 
-The `linux` preset creates Makefiles in `build/linux` and builds the optimized **RelWithDebInfo** executable. Windows and Linux use different build directories, so the source tree and PC models can be shared. When `You>` appears, continue with [Section 4.6](#46-test-the-chatbot).
+The `linux` preset creates Makefiles in `build/linux` and builds the optimized **RelWithDebInfo** executable. Windows and Linux use different build directories, so the source tree and PC models can be shared. When the display window opens, continue with [Section 4.6](#46-test-the-chatbot).
 
-For unoptimized single-stepping, create a separate Debug build from `SW/sim_pc/vlm`.
+For unoptimized single-stepping, create a separate Debug build from `SW/sim_pc`.
 
 ```bash
 cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug
 cmake --build build/debug -j 4
-./build/debug/vlm
+./build/debug/sim_pc
 ```
 
 ### 4.5 Build and Debug with VS Code
 
-[Visual Studio Code](https://code.visualstudio.com/download) is optional. Install the compiler and CMake for your operating system as described in [Section 4.1](#41-pc-requirements-and-setup). Generate the PC models before starting the debugger.
+[Visual Studio Code](https://code.visualstudio.com/download) is optional. Install the compiler and CMake for your operating system as described in [Section 4.1](#41-pc-requirements-and-setup). Generate the PC models before debugging the chatbot.
 
-- Choose **File > Open Folder** and open `SW/sim_pc/vlm`. This folder contains the CMake presets, build tasks and launch profiles.
+- Choose **File > Open Folder** and open `SW/sim_pc`. This folder contains the CMake presets, build tasks and launch profiles.
 - Install the Microsoft **C/C++** and **CMake Tools** extensions recommended by the workspace. Linux debugging also requires GDB.
 - Press **Ctrl+Shift+B** to configure and build with the host preset.
-- Open **Run and Debug**. Select **VLM (Windows MSVC)** on Windows or **VLM (Linux GDB)** on Linux.
-- Press **F5** and enter commands in the integrated terminal. To step through image loading, set a breakpoint in `ReadImage` in `photo.cpp` and enter `$IMAGE`.
+- Open **Run and Debug**. Select **Vision AI (Windows MSVC)** on Windows or **Vision AI (Linux GDB)** on Linux.
+- Press **F5** and click the display window. Set a breakpoint in `CameraGetCapture` in `base/sim_pc.c` to inspect the input or in `ztachip_demo` in `SW/src/vision_ai.cpp` to follow the demo loop.
 
 ### 4.6 Test the Chatbot
 
-Run the executable from `SW/sim_pc/vlm` so the default paths resolve. Wait for the program to display `You>` before entering each line. PowerShell treats words beginning with `$` as variables if you enter them directly in the shell.
+**Type in the display window.** The simulator forwards keystrokes to the board UART. The terminal shows model-loading messages and a copy of the chatbot response. The original application tries the chatbot first. If the ZUF files are missing it reports a model-loading error and continues to the four-panel demo automatically.
 
-```text
-$IMAGE
-What do you see?
-How many cats are there?
-$CLEAR
-What is 2+2?
-$QUIT
-```
+| Input | Effect |
+| --- | --- |
+| F1 | Press the board button once to switch demos. |
+| F2 | Switch the camera picture once per press. The selection stays active across demos. |
+| Enter / Backspace | Submit a question or edit the input line. |
+| Ctrl+C in the window | Interrupt the current chatbot operation. |
+| Esc or close window | Exit the simulator. |
 
-After `$IMAGE`, wait for `Ask something about the image`. The sample [photo.bmp](../SW/fs/photo.bmp) shows two cats on a pink blanket. The first question processes the image embeddings. Later questions reuse the image, and each answer starts without the previous conversation. The exact wording can vary.
+Press **F1** to cycle through Chatbot, MultiTasking, ObjectDetect, EdgeDetect, PointOfInterest and MotionDectect. In the last view, press **F2** to see a brief optical flow signal across the kitten on the left. The kitten moves six pixels horizontally between pictures. The motion view returns to black while the picture is still.
 
-- **`$IMAGE`** rereads the BMP and runs the vision encoder once. You can replace the photo and repeat this command.
-- **`$CLEAR`** drops the image and returns to text-only chat. You can also start with a text question.
-- **Ctrl+C** during inference requests cancellation after the current graph poll.
-- **`$QUIT`** exits the program at the next prompt.
+When the chatbot displays the input cursor, enter `$IMAGE` and press Enter. Wait for `Ask something about the image`. Then enter `What do you see?` and wait for the response before asking `How many cats are there?`. The example has two cats. Typing during inference can interrupt the response. Switch away and back with F1 for a fresh chatbot session.
 
 #### 4.6.1 Use Another Image or Model Directory
 
-The command format is `vlm [model-directory [photo.bmp]]`. To select a different BMP, supply the model directory as the first argument. The application reads an uncompressed 640 × 480, 24-bit BMP directly into the vision input tensor. It crops the center 512 columns and adds 16 black rows above and below. The default input is `SW/fs/photo.bmp`.
+Run `sim_pc` without arguments to enable **F2**. The simulator loads both camera files from `SW/sim_pc` once at startup and repeats the selected picture until you press **F2** again. In the chatbot, enter `$IMAGE` after switching to analyze the new picture. To test another pair, replace `camera.bmp` and `camera2.bmp` and restart the simulator. Use 640 × 480, 24-bit BMPs to avoid scaling.
 
-For example, place `test.bmp` beside `photo.bmp` and run the command for your operating system from `SW/sim_pc/vlm`.
+Run `sim_pc image.bmp [model-directory]` to repeat a single frame with **F2** disabled. The board color node handles the 512 × 512 crop, padding and signed conversion for `$IMAGE`. These examples run from `SW/sim_pc` and hold the first frame still. The optional second argument selects the folder containing both SIM_PC ZUF files.
 
 **Windows PowerShell**
 
 ```powershell
-.\build\windows\RelWithDebInfo\vlm.exe ..\..\apps\llm\models\generated_pc ..\..\fs\test.bmp
+.\build\windows\RelWithDebInfo\sim_pc.exe camera.bmp ..\apps\llm\models\generated_pc
 ```
 
 **Linux shell**
 
 ```bash
-./build/linux/vlm ../../apps/llm/models/generated_pc ../../fs/test.bmp
+./build/linux/sim_pc camera.bmp ../apps/llm/models/generated_pc
 ```
 
 ### 4.7 Troubleshooting PC Simulation
 
 | Symptom | What to check |
 | --- | --- |
-| CMake treats `windows` as a source directory or cannot find a preset | Run `cmake --version` and check for 3.21 or later. Change to `SW/sim_pc/vlm`, then run `cmake --list-presets`. Use `cmake --preset windows` in Windows PowerShell and `cmake --preset linux` in a Linux shell. |
+| CMake treats `windows` as a source directory or cannot find a preset | Run `cmake --version` and check for 3.21 or later. Change to `SW/sim_pc`, then run `cmake --list-presets`. Use `cmake --preset windows` in Windows PowerShell and `cmake --preset linux` in a Linux shell. |
 | CMake cannot find a compiler | On Windows, check the Visual Studio 2022 C++ workload and reopen Developer PowerShell. On Ubuntu, install `build-essential` and check `g++ --version`. |
 | The generator reports `Output already exists` | Reuse the verified files or choose a fresh `--out-dir` and pass that directory to the executable. The generator protects existing output files, including the report. |
-| The program reports `Cannot load` | Check the working directory, both filenames and the report's `sim_pc` target. Both models must be present, even for text-only use. |
-| `$IMAGE` reports an invalid BMP | Check the path, dimensions, bit depth and compression. Try the supplied `SW/fs/photo.bmp` first. |
+| The chatbot is skipped | Check both `*_SIM_PC.ZUF` files under `SW/apps/llm/models/generated_pc`. The initial messages show the board's requested filenames. The simulator maps them to the PC files. |
+| Cannot load camera bitmap | Check that `SW/sim_pc` contains both `camera.bmp` and `camera2.bmp`. A custom BMP path is relative to the directory where you launch the executable. |
+| No display window | Run in a graphical desktop session. On Linux, install `libsdl2-dev` before configuring and use a fresh build directory if necessary. |
 | Processing the image takes a long time | Use **RelWithDebInfo**. CPU reference kernels can take time to complete. Wait for the next prompt before typing. |
 
 ## 5. Porting ztachip to Other FPGAs, ASICs, and SoCs

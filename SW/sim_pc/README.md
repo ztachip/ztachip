@@ -1,0 +1,89 @@
+# Vision AI on a PC
+
+This project runs [vision_ai.cpp](../src/vision_ai.cpp) directly on Windows
+and Linux. The board application creates the graphs and draws the image,
+labels and chatbot text. The desktop window shows its RGB framebuffer.
+
+## Build and run
+
+Use CMake 3.21 or later. Open this directory in VS Code or run the commands
+below from SW/sim_pc. The first configure downloads and builds SDL2 if a
+suitable installation is unavailable. For a fully offline build, point
+CMake at an extracted SDL2 source tree using FETCHCONTENT_SOURCE_DIR_SDL2.
+
+### Windows
+
+Install Visual Studio 2022 with Desktop development with C++ and a Windows
+SDK. In Developer PowerShell run
+
+    cmake --preset windows
+    cmake --build --preset windows
+    .\build\windows\RelWithDebInfo\sim_pc.exe
+
+### Linux
+
+On Ubuntu, use a graphical session and run
+
+    sudo apt install build-essential cmake libsdl2-dev
+    cmake --preset linux
+    cmake --build --preset linux
+    ./build/linux/sim_pc
+
+With no arguments, the simulator loads [camera.bmp](camera.bmp) and
+[camera2.bmp](camera2.bmp) at startup. It shows the first picture until
+you press **F2**. To try a different pair, replace the two BMPs and restart.
+
+For a fixed camera, pass a single BMP. The optional second argument
+selects the directory containing the two PC models.
+
+    ./build/linux/sim_pc camera.bmp ../apps/llm/models/generated_pc
+
+The executable resolves the camera files under `SW/sim_pc` and board assets
+under [SW/fs](../fs) in the configured checkout. Reconfigure and rebuild
+if you move the source tree.
+
+## Controls
+
+Click the display window to give it keyboard focus.
+
+- **F1** simulates a board pushbutton press. Each press advances one demo.
+- **F2** switches the camera picture once per press. The selection stays
+  active across demos. If you supplied a single BMP, F2 has no effect.
+- **Esc** or closing the window exits. The application polls between graph
+  steps, so a large CPU kernel can delay input briefly.
+- Type into the chatbot and use **Enter**, **Backspace** and **Ctrl+C**.
+  The terminal echoes input and answers. Pressing a key during generation
+  can cancel the current operation.
+
+Without ZUF files the board reports a model-loading error and continues to
+the four-panel view. The bundled SSD model and labels work immediately.
+The detector should find the cats. In the motion view, press **F2** to see
+a brief change across the kitten on the left. It moves six pixels between
+the two images. The motion view returns to black while the picture is still.
+
+For the chatbot, follow [the PC ZUF instructions](../apps/llm/models/README.md#pc-simulation).
+Use the existing row-major VISION_SIM_PC.ZUF and TEXT_SIM_PC.ZUF if available.
+Restart the demo, type **$IMAGE**, wait for the prompt, then ask **What do you see?**
+After switching pictures with **F2**, enter **$IMAGE** again to analyze the new picture.
+Switch away and back to start a new session. The old console-only commands
+$CLEAR and $QUIT are not commands in the board application.
+
+## Platform boundary
+
+- [main.cpp](main.cpp) resolves paths, initializes the simulator and GDI,
+  then calls the board entry point. It does not select or schedule demos.
+- [sim_pc.c](base/sim_pc.c) implements the host devices and job, timing and
+  memory services. The simulated TFTP service translates the board's ZUF
+  filenames to the two PC filenames. The board still opens the original
+  font, SSD model and labels using standard file I/O.
+- The camera stores each BMP as 640 × 480 interleaved RGB. It keeps
+  delivering the selected picture at about 30 Hz. After **F2**, the next
+  `CameraCaptureReady()` publishes the new picture for `CameraGetCapture()`.
+  The display has its own canvas. The board color node handles cropping,
+  padding and signed conversion for the encoder.
+- ZTA_SIM selects synchronous CPU reference kernels. Buffer addresses use
+  uintptr_t on the host, while job IDs stay 32 bits. The SPU lookup tables
+  come from the same builder as the board. Timings reflect the host CPU.
+
+See [Getting Started, section 4](../../Documentation/GettingStarted.md#4-running-ztachip-in-pc-simulation-mode)
+for model export, VS Code and troubleshooting instructions.

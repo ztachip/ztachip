@@ -22,6 +22,10 @@
 extern "C" {
 #endif
 
+#ifdef ZTA_SIM
+#include "../reference/gaussian_ref.h"
+#define kernel_gaussian_exe kernel_ref_gaussian_exe
+#else
 extern void kernel_gaussian_exe(
    unsigned int _req_id,
    unsigned int _input,
@@ -38,6 +42,7 @@ extern void kernel_gaussian_exe(
    int _dst_w,
    int _dst_h
 );
+#endif
 
 #define TILE_DX_DIM   8  // Tile dimension 
 #define TILE_DY_DIM   4  // Tile dimension 

@@ -27,7 +27,53 @@
 
 #ifdef ZTA_SIM
 #define LLM_WEIGHT_LAYOUT LLM_LAYOUT_ROW_MAJOR
-#include "../../../sim_pc/kernels/llm_sim.h"
+#include "../reference/llm_ref.h"
+
+// Select the CPU implementations here so graph nodes use the same kernel
+// names on both platforms. The reference functions live in llm_ref.c.
+// Learned weights and scales are already row-major in SIM_PC files.
+#define kernel_llm_token_embedding_exe        kernel_ref_llm_token_embedding_exe
+#define kernel_llm_matmul_q4_exe              kernel_ref_llm_matmul_q4_exe
+#define kernel_llm_matmul_q8_exe              kernel_ref_llm_matmul_q8_exe
+#define kernel_llm_linear_exe                 kernel_ref_llm_linear_exe
+#define kernel_llm_projection_exe             kernel_ref_llm_projection_exe
+
+// Attention uses INT16 operands with BF16 scales. Each strided call sees
+// a single head in the wider token matrix.
+#define kernel_llm_linear_i16_exe             kernel_ref_llm_linear_i16_exe
+#define kernel_llm_linear_i16_strided_exe     kernel_ref_llm_linear_i16_strided_exe
+#define kernel_llm_dot_product_exe            kernel_ref_llm_dot_product_exe
+#define kernel_llm_dot_product2_exe           kernel_ref_llm_dot_product2_exe
+#define kernel_llm_quantize_exe               kernel_ref_llm_quantize_exe
+#define kernel_llm_quantize_reorder_strided   kernel_ref_llm_quantize_reorder_strided
+
+// A contiguous D-by-N matrix already has the CPU layout. Quantize all
+// rows as a single FP32 vector, keeping the same groups of 32 elements.
+#define kernel_llm_quantize_reorder(reqId,N,D,x,s,q) \
+   kernel_ref_llm_quantize_exe((reqId),(N)*(D),(x),TensorDataTypeFloat32,(s),(q))
+
+// Normalization, position encoding, activations and residuals.
+#define kernel_llm_rms_exe                    kernel_ref_llm_rms_exe
+#define kernel_llm_layer_norm_exe             kernel_ref_llm_layer_norm_exe
+#define kernel_llm_rope_exe                   kernel_ref_llm_rope_exe
+#define kernel_llm_cosine_exe                 kernel_ref_llm_cosine_exe
+#define kernel_llm_sine_exe                   kernel_ref_llm_sine_exe
+#define kernel_llm_SwiGLU_exe                 kernel_ref_llm_SwiGLU_exe
+#define kernel_llm_f32_SwiGLU_exe             kernel_ref_llm_f32_SwiGLU_exe
+#define kernel_llm_f32_gelu_exe               kernel_ref_llm_f32_gelu_exe
+#define kernel_llm_softmax_exe                kernel_ref_llm_softmax_exe
+#define kernel_llm_f32_softmax_exe            kernel_ref_llm_f32_softmax_exe
+#define kernel_llm_residual_exe               kernel_ref_llm_residual_exe
+#define kernel_llm_f32_residual_exe           kernel_ref_llm_f32_residual_exe
+#define kernel_llm_f32_pixel_shuffle_exe      kernel_ref_llm_f32_pixel_shuffle_exe
+
+// Sampling expects BF16 scores. The legacy FP32 top-K entry is a stub.
+#define kernel_llm_find_max                   kernel_ref_llm_find_max
+#define kernel_llm_find_k_max                 kernel_ref_llm_find_k_max_bf16
+
+// All CPU writes are visible when the reference function returns.
+#define kernel_llm_done                       kernel_ref_llm_done
+
 #else
 #define LLM_WEIGHT_LAYOUT LLM_LAYOUT_PCORE
 

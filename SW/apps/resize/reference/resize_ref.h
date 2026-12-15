@@ -22,11 +22,13 @@
  *
  * Synchronous reference for PC and RISC-V. See kernel_resize_exe in
  * ../kernels/resize.m and its workers in ../kernels/resize.p.
- * Use separate caller-owned buffers whose addresses fit in 32 bits.
+ * Use separate caller-owned buffers with native-width addresses.
  * Images are row-major. Dimensions and offsets count pixels.
  */
 #ifndef ZTACHIP_RESIZE_REF_H
 #define ZTACHIP_RESIZE_REF_H
+
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -65,16 +67,16 @@ extern "C" {
  */
 extern void kernel_ref_resize_exe(
    unsigned int _req_id,
-   unsigned int _input,
-   unsigned int _output,
-   unsigned int _temp,
-   unsigned int _filter_0,
-   unsigned int _filter_1,
-   unsigned int _filteri_0,
-   unsigned int _filteri_1,
+   uintptr_t _input,
+   uintptr_t _output,
+   uintptr_t _temp,
+   uintptr_t _filter_0,
+   uintptr_t _filter_1,
+   uintptr_t _filteri_0,
+   uintptr_t _filteri_1,
    int _filterLen_0,
    int _filterLen_1,
-   unsigned int _spu,
+   uintptr_t _spu,
    int _nchannel,
    int _src_w,
    int _src_h,

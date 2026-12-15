@@ -79,6 +79,7 @@ SRCS = 	base/newlib.c \
 	apps/gaussian/reference/gaussian_ref.c \
 	apps/harris/reference/harris_ref.c \
 	apps/of/reference/of_ref.c \
+	apps/equalize/reference/equalize_ref.c \
 	apps/resize/reference/resize_ref.c \
 	apps/nn/reference/nn_ref.c \
 	apps/llm/llm.cpp \

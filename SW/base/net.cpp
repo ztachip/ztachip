@@ -2,6 +2,7 @@
 #include <string.h>
 #include <strings.h>
 #include "util.h"
+#include "net.h"
 #include "../src/soc.h"
 
 #define ETH_TYPE_ARP 0x0806

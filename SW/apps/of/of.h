@@ -47,10 +47,10 @@ public:
    virtual ZtaStatus Execute(int queue,int stepMode);
 private:
    void Cleanup();
-   static int16_t SpuCallback(int16_t _in,void *pparm,uint32_t parm);
-   static int16_t SpuDisplayLeftHorizontalCallback(int16_t _in,void *pparm,uint32_t parm);
-   static int16_t SpuDisplayRightHorizontalCallback(int16_t _in,void *pparm,uint32_t parm);
-   static int16_t SpuDisplayVerticalCallback(int16_t _in,void *pparm,uint32_t parm);
+   static int16_t SpuCallback(int16_t _in,void *pparm,uint32_t parm,uint32_t parm2);
+   static int16_t SpuDisplayLeftHorizontalCallback(int16_t _in,void *pparm,uint32_t parm,uint32_t parm2);
+   static int16_t SpuDisplayRightHorizontalCallback(int16_t _in,void *pparm,uint32_t parm,uint32_t parm2);
+   static int16_t SpuDisplayVerticalCallback(int16_t _in,void *pparm,uint32_t parm,uint32_t parm2);
 private:
    TENSOR *m_input1;
    TENSOR *m_x_gradient;

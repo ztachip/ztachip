@@ -106,32 +106,32 @@ ZtaStatus GraphNodeOpticalFlow::Verify() {
    m_display->Create(TensorDataTypeUint8,TensorFormatSplit,TensorObjTypeRGB,dim2);
 
    m_spu=ztaBuildSpuBundle(4,
-                               SpuCallback,0,0,0,
-                               SpuDisplayLeftHorizontalCallback,0,0,0,
-                               SpuDisplayRightHorizontalCallback,0,0,0,
-                               SpuDisplayVerticalCallback,0,0,0
+                               SpuCallback,(void *)0,0,0,
+                               SpuDisplayLeftHorizontalCallback,(void *)0,0,0,
+                               SpuDisplayRightHorizontalCallback,(void *)0,0,0,
+                               SpuDisplayVerticalCallback,(void *)0,0,0
                                );
 
    return ZtaStatusOk;
 }
 
 ZtaStatus GraphNodeOpticalFlow::Execute(int queue,int stepMode) {
-   unsigned int input[2];
+   uintptr_t input[2];
    int curr=m_bufferHead;
    m_bufferHead=(m_bufferHead+1)%2;
    m_input1->Alias(&m_buffer[m_bufferHead]);
-   input[0]=(unsigned int)m_buffer[curr].GetBuf();
-   input[1]=(unsigned int)m_buffer[m_bufferHead].GetBuf();
+   input[0]=(uintptr_t)m_buffer[curr].GetBuf();
+   input[1]=(uintptr_t)m_buffer[m_bufferHead].GetBuf();
    kernel_of_exe(
       (unsigned int)GetJobId(queue),
       input,
-      (unsigned int)m_x_gradient->GetBuf(),
-      (unsigned int)m_y_gradient->GetBuf(),
-      (unsigned int)m_t_gradient->GetBuf(),
-      (unsigned int)m_x_vect->GetBuf(),
-      (unsigned int)m_y_vect->GetBuf(),
-      (unsigned int)m_display->GetBuf(),
-      (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_spu),
+      (uintptr_t)m_x_gradient->GetBuf(),
+      (uintptr_t)m_y_gradient->GetBuf(),
+      (uintptr_t)m_t_gradient->GetBuf(),
+      (uintptr_t)m_x_vect->GetBuf(),
+      (uintptr_t)m_y_vect->GetBuf(),
+      (uintptr_t)m_display->GetBuf(),
+      (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_spu),
       m_w,
       m_h,
       m_w,
@@ -151,7 +151,7 @@ void GraphNodeOpticalFlow::Cleanup() {
    } 
 }
 
-int16_t GraphNodeOpticalFlow::SpuCallback(int16_t _in,void *pparm,uint32_t parm) {
+int16_t GraphNodeOpticalFlow::SpuCallback(int16_t _in,void *pparm,uint32_t parm,uint32_t) {
    int32_t v;
    if(_in==0)
       _in=1;
@@ -164,7 +164,7 @@ int16_t GraphNodeOpticalFlow::SpuCallback(int16_t _in,void *pparm,uint32_t parm)
       return (int16_t)v;
 }
 
-int16_t GraphNodeOpticalFlow::SpuDisplayLeftHorizontalCallback(int16_t _in,void *pparm,uint32_t parm) {
+int16_t GraphNodeOpticalFlow::SpuDisplayLeftHorizontalCallback(int16_t _in,void *pparm,uint32_t parm,uint32_t) {
    if(_in<=0)
       _in=0;
    if(_in>=255)
@@ -173,7 +173,7 @@ int16_t GraphNodeOpticalFlow::SpuDisplayLeftHorizontalCallback(int16_t _in,void 
 }
 
 
-int16_t GraphNodeOpticalFlow::SpuDisplayRightHorizontalCallback(int16_t _in,void *pparm,uint32_t parm) {
+int16_t GraphNodeOpticalFlow::SpuDisplayRightHorizontalCallback(int16_t _in,void *pparm,uint32_t parm,uint32_t) {
    if(_in>=0)
       _in=0;
    else
@@ -184,7 +184,7 @@ int16_t GraphNodeOpticalFlow::SpuDisplayRightHorizontalCallback(int16_t _in,void
 }
 
 
-int16_t GraphNodeOpticalFlow::SpuDisplayVerticalCallback(int16_t _in,void *pparm,uint32_t parm) {
+int16_t GraphNodeOpticalFlow::SpuDisplayVerticalCallback(int16_t _in,void *pparm,uint32_t parm,uint32_t) {
    if(_in < 0)
       _in=-_in;
    if(_in >= 255)

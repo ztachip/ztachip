@@ -15,6 +15,6 @@
 /Release/
 /RelWithDebInfo/
 /MinSizeRel/
-/vlm
-/vlm.exe
-/sim_pc_base/
+/sim_pc
+/sim_pc.exe
+/_deps/

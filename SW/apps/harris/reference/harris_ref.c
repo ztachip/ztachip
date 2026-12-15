@@ -110,11 +110,11 @@ static void suppress(const int16_t *score,int w,int h,int16_t *output) {
 
 void kernel_ref_harris_exe(
    unsigned int _req_id,
-   unsigned int _input,
-   unsigned int _x_gradient,
-   unsigned int _y_gradient,
-   unsigned int _score,
-   unsigned int _output,
+   uintptr_t _input,
+   uintptr_t _x_gradient,
+   uintptr_t _y_gradient,
+   uintptr_t _score,
+   uintptr_t _output,
    int _w,
    int _h,
    int _src_w,

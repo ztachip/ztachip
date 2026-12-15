@@ -29,8 +29,8 @@
 //   kernel_llm_f32_pixel_shuffle_exe appears in both vlm.m and llm.m in
 //     the supplied sources; it rearranges FP32 values without arithmetic.
 //   SW/apps/llm/reference/llm_ref.c
-//     kernels/llm_m.h selects the CPU bindings in sim_pc/kernels/llm_sim.h
-//     under ZTA_SIM. Each backend produces the layout its linear kernel reads.
+//     Under ZTA_SIM, kernels/llm_m.h maps kernel calls to the CPU functions.
+//     Each backend produces the layout its linear kernel reads.
 //
 // Notation used below: T = patch tokens (256 or 1024), C = 768 channels,
 // H = 12 heads, D = C/H = 64, F = 3072 FFN channels, B = 32 quantization group.

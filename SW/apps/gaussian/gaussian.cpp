@@ -70,9 +70,9 @@ ZtaStatus GraphNodeGaussian::Verify() {
 ZtaStatus GraphNodeGaussian::Execute(int queue,int stepMode) {
    kernel_gaussian_exe(
       (unsigned int)GetJobId(queue),
-	  (unsigned int)m_input->GetBuf(),
-	  (unsigned int)m_output->GetBuf(),
-	  (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_kernel),
+	  (uintptr_t)m_input->GetBuf(),
+	  (uintptr_t)m_output->GetBuf(),
+	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_kernel),
       m_nChannel,
       m_ksz,
       m_w,

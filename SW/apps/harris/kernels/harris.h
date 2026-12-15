@@ -22,6 +22,10 @@
 extern "C" {
 #endif
 
+#ifdef ZTA_SIM
+#include "../reference/harris_ref.h"
+#define kernel_harris_exe kernel_ref_harris_exe
+#else
 extern void kernel_harris_exe(
    unsigned int _req_id,
    unsigned int _input,
@@ -37,6 +41,7 @@ extern void kernel_harris_exe(
    int _y_off,
    int _dst_w,
    int _dst_h);
+#endif
 
 #define TILE_DX_DIM   4  // Tile dimension 
 #define TILE_DY_DIM   4  // Tile dimension 

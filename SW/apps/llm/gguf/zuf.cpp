@@ -77,7 +77,7 @@ ZtaStatus ZUF::CreateComplete() {
 }
 
 // Open an existing ZUF file. NetTftpDownload reads from the board's TFTP
-// server or from a local file when linked with sim_pc.cpp. Both return the
+// server or from a local file when linked with sim_pc.c. Both return the
 // same ZUF container, already in the layout required by the linked kernels.
 
 ZtaStatus ZUF::Open(const char* fname) {

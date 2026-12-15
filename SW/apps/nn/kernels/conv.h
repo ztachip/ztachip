@@ -22,6 +22,12 @@
 extern "C" {
 #endif
 
+#ifdef ZTA_SIM
+#include "../reference/nn_ref.h"
+#define kernel_convolution_depthwise_exe kernel_ref_convolution_depthwise_exe
+#define kernel_convolution_exe kernel_ref_convolution_exe
+#define kernel_add_exe kernel_ref_add_exe
+#else
 extern void kernel_convolution_depthwise_exe(
    unsigned int _req_id,
    unsigned int _coef,
@@ -82,6 +88,7 @@ extern void kernel_add_exe(
    unsigned int _output,
    unsigned int _stream
 );
+#endif
 
 #define MAX_KERNEL_SIZE  128 // Maximum kernel dimention allowed
 

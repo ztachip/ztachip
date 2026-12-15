@@ -22,11 +22,13 @@
  *
  * Synchronous reference for PC and RISC-V. See kernel_of_exe in
  * ../kernels/of.m and its workers in ../kernels/of.p.
- * Use separate caller-owned buffers whose addresses fit in 32 bits.
+ * Use separate caller-owned buffers with native-width addresses.
  * Images are row-major. Dimensions and offsets count pixels.
  */
 #ifndef ZTACHIP_OF_REF_H
 #define ZTACHIP_OF_REF_H
+
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -64,14 +66,14 @@ extern "C" {
  */
 extern void kernel_ref_of_exe(
    unsigned int req_id,
-   unsigned int _input[2],
-   unsigned int _x_gradient,
-   unsigned int _y_gradient,
-   unsigned int _t_gradient,
-   unsigned int _x_vect,
-   unsigned int _y_vect,
-   unsigned int _display,
-   unsigned int _spu,
+   uintptr_t _input[2],
+   uintptr_t _x_gradient,
+   uintptr_t _y_gradient,
+   uintptr_t _t_gradient,
+   uintptr_t _x_vect,
+   uintptr_t _y_vect,
+   uintptr_t _display,
+   uintptr_t _spu,
    int _w,
    int _h,
    int _src_w,

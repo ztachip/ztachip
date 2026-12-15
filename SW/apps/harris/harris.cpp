@@ -70,11 +70,11 @@ ZtaStatus GraphNodeHarris::Verify() {
 ZtaStatus GraphNodeHarris::Execute(int queue,int stepMode) {
    kernel_harris_exe(
       (unsigned int)GetJobId(queue),
-	  (unsigned int)m_input->GetBuf(),
-	  (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_x_gradient),
-	  (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_y_gradient),
-	  (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_score),
-	  (unsigned int)m_output->GetBuf(),
+	  (uintptr_t)m_input->GetBuf(),
+	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_x_gradient),
+	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_y_gradient),
+	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_score),
+	  (uintptr_t)m_output->GetBuf(),
       m_w,
       m_h,
       m_w,

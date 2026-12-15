@@ -28,7 +28,7 @@ extern "C" {
 /**
  * CPU counterpart of kernel_canny_exe in ../kernels/canny.m.
  * See ../kernels/canny.p for the three per-pixel operations.
- * On PC and RISC-V, pass five separate, aligned 32-bit buffer addresses.
+ * On PC and RISC-V, pass five separate, aligned native buffer addresses.
  * All results, including intermediate images, are ready on return.
  *
  * All images are row-major. Dimensions and offsets count pixels.
@@ -60,11 +60,11 @@ extern "C" {
  */
 extern void kernel_ref_canny_exe(
    unsigned int req_id,
-   unsigned int _input,
-   unsigned int _magnitude,
-   unsigned int _phase,
-   unsigned int _maxima,
-   unsigned int _output,
+   uintptr_t _input,
+   uintptr_t _magnitude,
+   uintptr_t _phase,
+   uintptr_t _maxima,
+   uintptr_t _output,
    int _threshold_lo,
    int _threshold_hi,
    int _w,

@@ -45,15 +45,15 @@ ZtaStatus NeuralNetLayerPoolAvg::Evaluate(int queue) {
    bool interleave=(m_nn->BufferGetInterleave(op->output[0])!=0);
    kernel_Pooling_exe(
       (unsigned int)GetJobId(queue),
-      (unsigned int)(interleave?m_nn->BufferGetInterleave(op->input[0]):m_nn->BufferGetFlat(op->input[0])),
-	  (unsigned int)(interleave?m_nn->BufferGetInterleave(op->output[0]):m_nn->BufferGetFlat(op->output[0])),
+      (uintptr_t)(interleave?m_nn->BufferGetInterleave(op->input[0]):m_nn->BufferGetFlat(op->input[0])),
+	  (uintptr_t)(interleave?m_nn->BufferGetInterleave(op->output[0]):m_nn->BufferGetFlat(op->output[0])),
       op->u.pool_avg.filter_w,
       op->u.pool_avg.stride_w,
       (*op->output_shape[0])[3],
       (*op->output_shape[0])[2],
       (*op->input_shape[0])[3],
       (*op->input_shape[0])[2],
-	  (unsigned int)m_shmSpu,
+	  (uintptr_t)m_shmSpu,
       m_outputShift);
    return ZtaStatusOk;
 }

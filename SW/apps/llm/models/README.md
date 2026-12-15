@@ -83,7 +83,7 @@ After activating the same Python environment, run this command from `SW/apps/llm
 python generate_zuf.py --target sim_pc --out-dir generated_pc --verify-known
 ```
 
-The [PC chatbot](../../../sim_pc/vlm/README.md) loads `generated_pc/VISION_SIM_PC.ZUF` and `generated_pc/TEXT_SIM_PC.ZUF`. Use a separate directory for each target so the two build reports stay independent. The default `--target zta` keeps the FPGA filenames and packed binary format.
+The [PC simulator](../../../sim_pc/README.md) loads `generated_pc/VISION_SIM_PC.ZUF` and `generated_pc/TEXT_SIM_PC.ZUF`. Use a separate directory for each target so the two build reports stay independent. The default `--target zta` keeps the FPGA filenames and packed binary format.
 
 | Target | Matrix values | FP16 scales | `vision.linear.layout` | `zta.weight_layout` |
 |---|---|---|---|---|

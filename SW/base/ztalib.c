@@ -23,12 +23,15 @@
 #include <sys/stat.h>
 #include <malloc.h>
 #include <string.h>
+#ifndef ZTA_SIM
 #include <unistd.h>
+#endif
 #include <assert.h>
 #include <signal.h>
 #include <stdbool.h>
 #include "ztalib.h"
 
+#ifndef ZTA_SIM
 static bool taskStatus=false;
 
 static uint32_t g_LastResponse[MAX_JOB_QUEUE];
@@ -109,6 +112,9 @@ void ztaFreeSharedMem(ZTA_SHARED_MEM p) {
 	free((void *)(((uint32_t *)p2)[0]));
 }
 
+#endif // Board-only scheduler and allocator
+
+// The reference kernels consume the exact same lookup tables as the board.
 // Build ztachip lookup table
 
 static ZTA_SHARED_MEM buildSpu(SPU_FUNC func,void *pparm,uint32_t parm,uint32_t parm2) {
@@ -163,6 +169,7 @@ ZTA_SHARED_MEM ztaBuildSpuBundle(int numSpuImg,...) {
    return bundle;
 }
 
+#ifndef ZTA_SIM
 // Reading response message from ztachip core
 
 inline static bool checkJobComplete() {
@@ -197,3 +204,4 @@ void ztaAbort(int _errorCode) {
 	extern void _exit(int);
    _exit(_errorCode);
 }
+#endif // Board-only response queue

@@ -175,16 +175,16 @@ ZtaStatus GraphNodeResize::Execute(int queue,int stepMode) {
 
    kernel_resize_exe(
       (unsigned int)GetJobId(queue),
-	  (unsigned int)m_input->GetBuf(),
-	  (unsigned int)m_output->GetBuf(),
-	  (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_temp),
-	  (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_filter[0]),
-	  (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_filter[1]),
-	  (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_filteri[0]),
-	  (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_filteri[1]),
+	  (uintptr_t)m_input->GetBuf(),
+	  (uintptr_t)m_output->GetBuf(),
+	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_temp),
+	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_filter[0]),
+	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_filter[1]),
+	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_filteri[0]),
+	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_filteri[1]),
       m_filterLen[0],
       m_filterLen[1],
-	  (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_spu),
+	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_spu),
       m_nChannel,
       m_src_w,
       m_src_h,
@@ -222,7 +222,7 @@ void GraphNodeResize::Cleanup() {
 // Callback to build SPU lookup table
 // The table lookup is for output pixel value scaling 
 
-int16_t GraphNodeResize::spuCallback(int16_t input,void *pparm,uint32_t parm) {
+int16_t GraphNodeResize::spuCallback(int16_t input,void *pparm,uint32_t parm,uint32_t) {
    static float scale=0;
    int v;
    if(pparm)

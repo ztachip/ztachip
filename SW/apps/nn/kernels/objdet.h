@@ -16,8 +16,8 @@
 // limitations under the License.
 //------------------------------------------------------------------------------
 
-#ifndef _APPS_NN_KERNELS_FCN_H_
-#define _APPS_NN_KERNELS_FCN_H_
+#ifndef _APPS_NN_KERNELS_OBJDET_H_
+#define _APPS_NN_KERNELS_OBJDET_H_
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -33,6 +33,10 @@ extern "C" {
 #define RESULT_MAX_SCORE  0
 #define RESULT_CLASS      1
 
+#ifdef ZTA_SIM
+#include "../reference/nn_ref.h"
+#define kernel_objdet_exe kernel_ref_objdet_exe
+#else
 extern void kernel_objdet_exe(
     unsigned int _req_id,
     unsigned int _score,
@@ -41,6 +45,7 @@ extern void kernel_objdet_exe(
     int _numBoxes,
     int _numClasses
 );
+#endif
 
 #ifdef __cplusplus
 }

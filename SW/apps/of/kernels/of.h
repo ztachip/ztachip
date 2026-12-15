@@ -22,6 +22,10 @@
 extern "C" {
 #endif
 
+#ifdef ZTA_SIM
+#include "../reference/of_ref.h"
+#define kernel_of_exe kernel_ref_of_exe
+#else
 extern void kernel_of_exe(
    unsigned int req_id,
    unsigned int _input[2],
@@ -40,6 +44,7 @@ extern void kernel_of_exe(
    int _y_off,
    int _dst_w,
    int _dst_h);
+#endif
 
 // Parameter for doing convolution
 

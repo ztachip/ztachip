@@ -2,21 +2,21 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "VLM (Windows MSVC)",
+      "name": "Vision AI (Windows MSVC)",
       "type": "cppvsdbg",
       "request": "launch",
-      "preLaunchTask": "Build VLM",
-      "program": "${workspaceFolder}/build/windows/RelWithDebInfo/vlm.exe",
+      "preLaunchTask": "Build Vision AI",
+      "program": "${workspaceFolder}/build/windows/RelWithDebInfo/sim_pc.exe",
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
       "args": []
     },
     {
-      "name": "VLM (Linux GDB)",
+      "name": "Vision AI (Linux GDB)",
       "type": "cppdbg",
       "request": "launch",
-      "preLaunchTask": "Build VLM",
-      "program": "${workspaceFolder}/build/linux/vlm",
+      "preLaunchTask": "Build Vision AI",
+      "program": "${workspaceFolder}/build/linux/sim_pc",
       "cwd": "${workspaceFolder}",
       "externalConsole": false,
       "MIMode": "gdb",

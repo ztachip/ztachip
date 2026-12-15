@@ -72,20 +72,20 @@ ZtaStatus NeuralNetLayerConcat::Evaluate(int queue) {
    int destIndex=0;
    int idx=0;
    int cnt;
-   unsigned int src[MAX_CONCATENATE];
+   uintptr_t src[MAX_CONCATENATE];
    int copySize[MAX_CONCATENATE];
-   unsigned int spu[MAX_CONCATENATE];
-   unsigned int dest[MAX_CONCATENATE];
+   uintptr_t spu[MAX_CONCATENATE];
+   uintptr_t dest[MAX_CONCATENATE];
 
    cnt=op->input.size()*m_outerSize;
    assert(cnt <= MAX_CONCATENATE);
    for (int k=0;k < (int)m_outerSize;k++) {
       for (int i = 0; i < (int)op->input.size(); ++i) {
          const int copy_size = m_copySize[i];
-         src[idx]=(unsigned int)m_nn->BufferGetInterleave(op->input[i])+k*copy_size;
+         src[idx]=(uintptr_t)m_nn->BufferGetInterleave(op->input[i])+k*copy_size;
          copySize[idx]=copy_size;
-         spu[idx]=(unsigned int)m_shmSpu[i];
-         dest[idx]=(unsigned int)m_nn->BufferGetInterleave(op->output[0])+destIndex;
+         spu[idx]=(uintptr_t)m_shmSpu[i];
+         dest[idx]=(uintptr_t)m_nn->BufferGetInterleave(op->output[0])+destIndex;
          destIndex += copy_size;
          idx++;
       }

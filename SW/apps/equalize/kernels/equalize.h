@@ -22,6 +22,10 @@
 extern "C" {
 #endif
 
+#ifdef ZTA_SIM
+#include "../reference/equalize_ref.h"
+#define kernel_equalize_exe kernel_ref_equalize_exe
+#else
 extern void kernel_equalize_exe(
    unsigned int _req_id,
    unsigned int _input,
@@ -32,6 +36,7 @@ extern void kernel_equalize_exe(
    int _w,
    int _h
    );
+#endif
 
 #define kHistogramInSize   8  // Number of pixels to be processed per thread
 #define kHistogramBinSize  4  // Size of histogram bin in vector unit

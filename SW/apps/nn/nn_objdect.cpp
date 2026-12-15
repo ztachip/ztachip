@@ -137,9 +137,9 @@ ZtaStatus NeuralNetLayerObjDetect::Evaluate(int queue) {
 
    kernel_objdet_exe(
       (unsigned int)GetJobId(queue),
-      (uint32_t)classes,
-      (uint32_t)scoreResult,
-      (uint32_t)classResult,
+      (uintptr_t)classes,
+      (uintptr_t)scoreResult,
+      (uintptr_t)classResult,
       numBoxes,
       numClasses
    );

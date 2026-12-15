@@ -22,6 +22,10 @@
 extern "C" {
 #endif
 
+#ifdef ZTA_SIM
+#include "../reference/resize_ref.h"
+#define kernel_resize_exe kernel_ref_resize_exe
+#else
 extern void kernel_resize_exe(
    unsigned int _req_id,
    unsigned int _input,
@@ -42,6 +46,7 @@ extern void kernel_resize_exe(
    int _scale_x,
    int _scale_y
 );
+#endif
 
 
 // Image resize

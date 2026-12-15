@@ -21,7 +21,7 @@
  * @brief Synchronous CPU counterparts of the eight NN accelerator kernels.
  *
  * See the named functions in ../kernels and their PCORE workers in
- * conv.p, fcn.p and objdet.p. All addresses must fit in 32 bits.
+ * conv.p, fcn.p and objdet.p. Buffer addresses use the native pointer width.
  * The caller owns the buffers. The CPU accepts the original request
  * ID and returns synchronously on both PC and RISC-V.
  *
@@ -33,6 +33,8 @@
  */
 #ifndef ZTACHIP_NN_REF_H
 #define ZTACHIP_NN_REF_H
+
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,12 +50,12 @@ extern "C" {
  */
 extern void kernel_ref_convolution_exe(
    unsigned int _req_id,
-   unsigned int _coef,
-   unsigned int _biasHi,
-   unsigned int _biasLo,
-   unsigned int _bot,
-   unsigned int _top,
-   unsigned int _top_interleave,
+   uintptr_t _coef,
+   uintptr_t _biasHi,
+   uintptr_t _biasLo,
+   uintptr_t _bot,
+   uintptr_t _top,
+   uintptr_t _top_interleave,
    int _ksz,
    int _topcnt,
    int _topdim,
@@ -61,7 +63,7 @@ extern void kernel_ref_convolution_exe(
    int _botdim,
    int _input_offset,
    int _activation_scale,
-   unsigned int _stream,
+   uintptr_t _stream,
    int _group,
    int _stride,
    int _pad,
@@ -80,12 +82,12 @@ extern void kernel_ref_convolution_exe(
  */
 extern void kernel_ref_convolution_depthwise_exe(
    unsigned int _req_id,
-   unsigned int _coef,
-   unsigned int _biasHi,
-   unsigned int _biasLo,
-   unsigned int _bot,
-   unsigned int _top,
-   unsigned int _top_interleave,
+   uintptr_t _coef,
+   uintptr_t _biasHi,
+   uintptr_t _biasLo,
+   uintptr_t _bot,
+   uintptr_t _top,
+   uintptr_t _top_interleave,
    int _ksz,
    int _topcnt,
    int _topdim,
@@ -93,7 +95,7 @@ extern void kernel_ref_convolution_depthwise_exe(
    int _botdim,
    int _input_offset,
    int _activation_scale,
-   unsigned int _stream,
+   uintptr_t _stream,
    int _group,
    int _stride,
    int _pad,
@@ -112,16 +114,16 @@ extern void kernel_ref_convolution_depthwise_exe(
  */
 extern void kernel_ref_innerProduct_exe(
    unsigned int _req_id,
-   unsigned int _coef,
-   unsigned int _biasHi,
-   unsigned int _biasLo,
-   unsigned int _bot,
-   unsigned int _top,
+   uintptr_t _coef,
+   uintptr_t _biasHi,
+   uintptr_t _biasLo,
+   uintptr_t _bot,
+   uintptr_t _top,
    int _topcnt,
    int _botcnt,
    int _coeftopcnt,
    int _coefbotcnt,
-   unsigned int _stream,
+   uintptr_t _stream,
    int _top_scale,
    int _num_pcore,
    int _num_thread
@@ -134,10 +136,10 @@ extern void kernel_ref_innerProduct_exe(
 extern void kernel_ref_add_exe(
    unsigned int _req_id,
    int _size,
-   unsigned int _input_0,
-   unsigned int _input_1,
-   unsigned int _output,
-   unsigned int _stream
+   uintptr_t _input_0,
+   uintptr_t _input_1,
+   uintptr_t _output,
+   uintptr_t _stream
 );
 
 /**
@@ -148,15 +150,15 @@ extern void kernel_ref_add_exe(
  */
 extern void kernel_ref_Pooling_exe(
    unsigned int _req_id,
-   unsigned int _bot,
-   unsigned int _top,
+   uintptr_t _bot,
+   uintptr_t _top,
    int _ksz,
    int _stride,
    int _topcnt,
    int _topdim,
    int _botcnt,
    int _botdim,
-   unsigned int _stream,
+   uintptr_t _stream,
    int _output_shift
 );
 
@@ -168,10 +170,10 @@ extern void kernel_ref_Pooling_exe(
 extern void kernel_ref_concatenate_exe(
    unsigned int _req_id,
    int _cnt,
-   unsigned int *_src,
+   uintptr_t *_src,
    int *_copySize,
-   unsigned int *_spu,
-   unsigned int *_dest
+   uintptr_t *_spu,
+   uintptr_t *_dest
 );
 
 /**
@@ -181,9 +183,9 @@ extern void kernel_ref_concatenate_exe(
 extern void kernel_ref_logistic_exe(
    unsigned int _req_id,
    int _copySize,
-   unsigned int _src,
-   unsigned int _dest,
-   unsigned int _spu
+   uintptr_t _src,
+   uintptr_t _dest,
+   uintptr_t _spu
 );
 
 /**
@@ -193,9 +195,9 @@ extern void kernel_ref_logistic_exe(
  */
 extern void kernel_ref_objdet_exe(
     unsigned int _req_id,
-    unsigned int _score,
-    unsigned int _score_result,
-    unsigned int _class_result,
+    uintptr_t _score,
+    uintptr_t _score_result,
+    uintptr_t _class_result,
     int _numBoxes,
     int _numClasses
 );

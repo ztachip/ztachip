@@ -19,12 +19,7 @@
 #ifndef _SOC_H_
 #define _SOC_H_
 
-// Only the board has memory-mapped registers and peripheral APIs.
-// PC applications get portable clock and cache operations from sim_pc.
-#ifdef ZTA_SIM
-#include "../sim_pc/base/sim_pc.h"
-#else
-
+#include <stdbool.h>
 #include <stdint.h>
 #include "../base/types.h"
 #include "../base/zta.h"
@@ -37,6 +32,9 @@
 
 #define WEBCAM_HEIGHT       480
 
+#ifdef ZTA_SIM
+#include "../sim_pc/base/sim_pc.h"
+#else
 // Memory mapped of APB bus
 
 #define APB ((volatile unsigned int *)0xC0000000)
@@ -132,13 +130,16 @@
 #define FLUSH_DATA_CACHE()  {asm(".word 0x500F");}
 
 extern uint8_t *DisplayCanvas;
+#endif // ZTA_SIM
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 ZtaStatus DisplayInit(int w,int h);
 
+#ifndef ZTA_SIM
 inline uint8_t *DisplayGetBuffer(void) {return DisplayCanvas;}
+#endif
 
 ZtaStatus DisplayUpdateBuffer(void);
 
@@ -170,6 +171,7 @@ int EthernetLiteReceive(uint8_t *pkt,int pktLen);
 }
 #endif
 
+#ifndef ZTA_SIM
 #define TimeGet() (APB[APB_TIME_GET])
 
 #define Time2Get() (APB[APB_TIME2_GET])

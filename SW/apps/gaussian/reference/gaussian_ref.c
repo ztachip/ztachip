@@ -31,9 +31,9 @@
 
 void kernel_ref_gaussian_exe(
    unsigned int _req_id,
-   unsigned int _input,
-   unsigned int _output,
-   unsigned int _kernel,
+   uintptr_t _input,
+   uintptr_t _output,
+   uintptr_t _kernel,
    int _nchannel,
    int _ksz,
    int _w,

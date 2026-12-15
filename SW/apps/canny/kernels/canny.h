@@ -22,6 +22,10 @@
 extern "C" {
 #endif
 
+#ifdef ZTA_SIM
+#include "../reference/canny_ref.h"
+#define kernel_canny_exe kernel_ref_canny_exe
+#else
 extern void kernel_canny_exe(
    unsigned int req_id,
    unsigned int _input,
@@ -39,6 +43,7 @@ extern void kernel_canny_exe(
    int _y_off,
    int _dst_w,
    int _dst_h);
+#endif
 
 #define TILE_DX_DIM     4  // Tile dimension 
 #define TILE_DY_DIM     4  // Tile dimension 

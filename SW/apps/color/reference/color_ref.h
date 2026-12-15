@@ -21,7 +21,7 @@
  * @brief CPU reference functions for the two entry points in kernels/color.m.
  *
  * Both functions are synchronous on the PC and RISC-V. They use the same
- * argument order and 32-bit buffer addresses as ../kernels/color.h. The
+ * argument order as ../kernels/color.h with native-width addresses. The
  * caller owns the buffers and any stream processor (SPU) table. No hardware
  * job, cache operation or temporary image allocation is required.
  *
@@ -33,6 +33,8 @@
  */
 #ifndef ZTACHIP_COLOR_REF_H
 #define ZTACHIP_COLOR_REF_H
+
+#include <stdint.h>
 
 #include "../kernels/color.h"
 
@@ -69,8 +71,8 @@ extern "C" {
  */
 extern void kernel_ref_copy_exe(
    unsigned int _req_id,
-   unsigned int _input,
-   unsigned int _output,
+   uintptr_t _input,
+   uintptr_t _output,
    int _w,
    int _h,
    int _src_channel_fmt,
@@ -85,7 +87,7 @@ extern void kernel_ref_copy_exe(
    int _dst_y,
    int _dst_w,
    int _dst_h,
-   unsigned int _equalize);
+   uintptr_t _equalize);
 
 /**
  * See kernel_yuyv2rgb_exe in ../kernels/color.m and the yuyv2rgb workers
@@ -114,9 +116,9 @@ extern void kernel_ref_copy_exe(
  */
 extern void kernel_ref_yuyv2rgb_exe(
    unsigned int _req_id,
-   unsigned int _input,
-   unsigned int _output,
-   unsigned int _spu,
+   uintptr_t _input,
+   uintptr_t _output,
+   uintptr_t _spu,
    int _w,
    int _h,
    int _dst_channel_fmt,

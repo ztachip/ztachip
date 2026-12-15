@@ -74,8 +74,8 @@ static inline void store_pixel(uint8_t *output,size_t i,size_t plane,int fmt,
 // See kernel_copy_exe in ../kernels/color.m and copy workers in color.p.
 void kernel_ref_copy_exe(
    unsigned int _req_id,
-   unsigned int _input,
-   unsigned int _output,
+   uintptr_t _input,
+   uintptr_t _output,
    int _w,
    int _h,
    int _src_channel_fmt,
@@ -90,7 +90,7 @@ void kernel_ref_copy_exe(
    int _dst_y,
    int _dst_w,
    int _dst_h,
-   unsigned int _equalize) {
+   uintptr_t _equalize) {
    const uint8_t *input=(const uint8_t *)(uintptr_t)_input;
    uint8_t *output=(uint8_t *)(uintptr_t)_output;
    const int16_t *spu=(const int16_t *)(uintptr_t)_equalize;
@@ -146,9 +146,9 @@ void kernel_ref_copy_exe(
 // See kernel_yuyv2rgb_exe in ../kernels/color.m and yuyv2rgb in color.p.
 void kernel_ref_yuyv2rgb_exe(
    unsigned int _req_id,
-   unsigned int _input,
-   unsigned int _output,
-   unsigned int _spu,
+   uintptr_t _input,
+   uintptr_t _output,
+   uintptr_t _spu,
    int _w,
    int _h,
    int _dst_channel_fmt,

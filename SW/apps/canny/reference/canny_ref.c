@@ -131,11 +131,11 @@ extern "C"
 #endif
 void kernel_ref_canny_exe(
    unsigned int req_id,
-   unsigned int _input,
-   unsigned int _magnitude,
-   unsigned int _phase,
-   unsigned int _maxima,
-   unsigned int _output,
+   uintptr_t _input,
+   uintptr_t _magnitude,
+   uintptr_t _phase,
+   uintptr_t _maxima,
+   uintptr_t _output,
    int _threshold_lo,
    int _threshold_hi,
    int _w,
@@ -146,7 +146,7 @@ void kernel_ref_canny_exe(
    int _y_off,
    int _dst_w,
    int _dst_h) {
-   // Convert the original kernel's 32-bit addresses to typed pointers once.
+   // Convert the native buffer addresses to typed pointers once.
    const uint8_t *input=(const uint8_t *)(uintptr_t)_input;
    int16_t *magnitude=(int16_t *)(uintptr_t)_magnitude;
    uint8_t *phase=(uint8_t *)(uintptr_t)_phase;

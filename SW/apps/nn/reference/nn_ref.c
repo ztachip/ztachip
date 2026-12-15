@@ -65,7 +65,7 @@ static inline int remap(const int16_t *table,int v) {
 
 
 // The first word in ztaBuildSpuBundle is a count, not part of table 0.
-static const int16_t *tables(unsigned int address,int count) {
+static const int16_t *tables(uintptr_t address,int count) {
    const int16_t *bundle=(const int16_t *)(uintptr_t)address;
    assert(bundle && bundle[0] >= count);
    (void)count;
@@ -87,7 +87,7 @@ typedef struct {
    int16_t weight[256];
 } ConvTables;
 
-static void prepare_tables(ConvTables *t,unsigned int stream) {
+static void prepare_tables(ConvTables *t,uintptr_t stream) {
    t->activation=tables(stream,3);
    for(int i=0;i < 256;i++) {
       t->input[i]=(int16_t)remap(t->activation+SPU_LOOKUP_SIZE,i);
@@ -106,7 +106,7 @@ static uint8_t activate(const ConvTables *t,int32_t sum,int scale) {
 static void convolution(const uint8_t *coef,const int16_t *hi,const int16_t *lo,
                         const uint8_t *input,uint8_t *flat,uint8_t *interleaved,
                         int ksz,int outputs,int outDim,int inputs,int inDim,
-                        int padByte,int scale,unsigned int stream,int groups,
+                        int padByte,int scale,uintptr_t stream,int groups,
                         int stride,int pad,int inFmt,int outFmt,int depthwise) {
    ConvTables t;
    const int taps=ksz*ksz;
@@ -166,12 +166,12 @@ static void convolution(const uint8_t *coef,const int16_t *hi,const int16_t *lo,
 // See kernel_convolution_exe in ../kernels/conv.m.
 void kernel_ref_convolution_exe(
    unsigned int _req_id,
-   unsigned int _coef,
-   unsigned int _biasHi,
-   unsigned int _biasLo,
-   unsigned int _bot,
-   unsigned int _top,
-   unsigned int _top_interleave,
+   uintptr_t _coef,
+   uintptr_t _biasHi,
+   uintptr_t _biasLo,
+   uintptr_t _bot,
+   uintptr_t _top,
+   uintptr_t _top_interleave,
    int _ksz,
    int _topcnt,
    int _topdim,
@@ -179,7 +179,7 @@ void kernel_ref_convolution_exe(
    int _botdim,
    int _input_offset,
    int _activation_scale,
-   unsigned int _stream,
+   uintptr_t _stream,
    int _group,
    int _stride,
    int _pad,
@@ -206,12 +206,12 @@ void kernel_ref_convolution_exe(
 // See kernel_convolution_depthwise_exe in ../kernels/conv.m.
 void kernel_ref_convolution_depthwise_exe(
    unsigned int _req_id,
-   unsigned int _coef,
-   unsigned int _biasHi,
-   unsigned int _biasLo,
-   unsigned int _bot,
-   unsigned int _top,
-   unsigned int _top_interleave,
+   uintptr_t _coef,
+   uintptr_t _biasHi,
+   uintptr_t _biasLo,
+   uintptr_t _bot,
+   uintptr_t _top,
+   uintptr_t _top_interleave,
    int _ksz,
    int _topcnt,
    int _topdim,
@@ -219,7 +219,7 @@ void kernel_ref_convolution_depthwise_exe(
    int _botdim,
    int _input_offset,
    int _activation_scale,
-   unsigned int _stream,
+   uintptr_t _stream,
    int _group,
    int _stride,
    int _pad,
@@ -247,16 +247,16 @@ void kernel_ref_convolution_depthwise_exe(
 // See kernel_innerProduct_exe in ../kernels/fcn.m.
 void kernel_ref_innerProduct_exe(
    unsigned int _req_id,
-   unsigned int _coef,
-   unsigned int _biasHi,
-   unsigned int _biasLo,
-   unsigned int _bot,
-   unsigned int _top,
+   uintptr_t _coef,
+   uintptr_t _biasHi,
+   uintptr_t _biasLo,
+   uintptr_t _bot,
+   uintptr_t _top,
    int _topcnt,
    int _botcnt,
    int _coeftopcnt,
    int _coefbotcnt,
-   unsigned int _stream,
+   uintptr_t _stream,
    int _top_scale,
    int _num_pcore,
    int _num_thread
@@ -289,10 +289,10 @@ void kernel_ref_innerProduct_exe(
 void kernel_ref_add_exe(
    unsigned int _req_id,
    int _size,
-   unsigned int _input_0,
-   unsigned int _input_1,
-   unsigned int _output,
-   unsigned int _stream
+   uintptr_t _input_0,
+   uintptr_t _input_1,
+   uintptr_t _output,
+   uintptr_t _stream
 ) {
    const uint8_t *a=(const uint8_t *)(uintptr_t)_input_0;
    const uint8_t *b=(const uint8_t *)(uintptr_t)_input_1;
@@ -309,15 +309,15 @@ void kernel_ref_add_exe(
 // See kernel_Pooling_exe in ../kernels/fcn.m.
 void kernel_ref_Pooling_exe(
    unsigned int _req_id,
-   unsigned int _bot,
-   unsigned int _top,
+   uintptr_t _bot,
+   uintptr_t _top,
    int _ksz,
    int _stride,
    int _topcnt,
    int _topdim,
    int _botcnt,
    int _botdim,
-   unsigned int _stream,
+   uintptr_t _stream,
    int _output_shift
 ) {
    const uint8_t *input=(const uint8_t *)(uintptr_t)_bot;
@@ -342,10 +342,10 @@ void kernel_ref_Pooling_exe(
 void kernel_ref_concatenate_exe(
    unsigned int _req_id,
    int _cnt,
-   unsigned int *_src,
+   uintptr_t *_src,
    int *_copySize,
-   unsigned int *_spu,
-   unsigned int *_dest
+   uintptr_t *_spu,
+   uintptr_t *_dest
 ) {
    (void)_req_id;
    for(int i=0;i < _cnt;i++) {
@@ -361,9 +361,9 @@ void kernel_ref_concatenate_exe(
 void kernel_ref_logistic_exe(
    unsigned int _req_id,
    int _copySize,
-   unsigned int _src,
-   unsigned int _dest,
-   unsigned int _spu
+   uintptr_t _src,
+   uintptr_t _dest,
+   uintptr_t _spu
 ) {
    const uint8_t *src=(const uint8_t *)(uintptr_t)_src;
    uint8_t *dst=(uint8_t *)(uintptr_t)_dest;
@@ -376,9 +376,9 @@ void kernel_ref_logistic_exe(
 // See kernel_objdet_exe in ../kernels/objdet.m.
 void kernel_ref_objdet_exe(
     unsigned int _req_id,
-    unsigned int _score,
-    unsigned int _score_result,
-    unsigned int _class_result,
+    uintptr_t _score,
+    uintptr_t _score_result,
+    uintptr_t _class_result,
     int _numBoxes,
     int _numClasses
 ) {

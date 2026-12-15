@@ -177,11 +177,11 @@ ZtaStatus GraphNodeColorAndReshape::Verify() {
    if(m_dstDataType==TensorDataTypeInt8) {
       if(m_spu) 
          ztaFreeSharedMem(m_spu);
-      m_spu=ztaBuildSpuBundle(1,SpuInt8Callback,0,0,0);
+      m_spu=ztaBuildSpuBundle(1,SpuInt8Callback,(void *)0,0,0);
    } else if(m_srcColorSpace==TensorObjTypeYUYV) {
       if(m_spu) 
          ztaFreeSharedMem(m_spu);
-      m_spu=ztaBuildSpuBundle(1,SpuUInt8Callback,0,0,0);
+      m_spu=ztaBuildSpuBundle(1,SpuUInt8Callback,(void *)0,0,0);
    }
    return ZtaStatusOk;
 }
@@ -192,9 +192,9 @@ ZtaStatus GraphNodeColorAndReshape::Execute(int queue,int stepMode) {
    if(m_srcColorSpace==TensorObjTypeYUYV) {
       kernel_yuyv2rgb_exe(
          GetJobId(queue),
-         (unsigned int)m_input->GetBuf(),
-         (unsigned int)m_output->GetBuf(),
-         (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_spu),
+         (uintptr_t)m_input->GetBuf(),
+         (uintptr_t)m_output->GetBuf(),
+         (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_spu),
          m_clip_w,
          m_clip_h,
          m_dstfmt,
@@ -210,8 +210,8 @@ ZtaStatus GraphNodeColorAndReshape::Execute(int queue,int stepMode) {
    } else {
       kernel_copy_exe(
          GetJobId(queue),
-         (unsigned int)m_input->GetBuf(),
-         (unsigned int)m_output->GetBuf(),
+         (uintptr_t)m_input->GetBuf(),
+         (uintptr_t)m_output->GetBuf(),
          m_clip_w,
          m_clip_h,
          m_srcfmt,
@@ -226,7 +226,7 @@ ZtaStatus GraphNodeColorAndReshape::Execute(int queue,int stepMode) {
          m_dst_y,
          m_dst_w,
          m_dst_h,
-         (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_spu));
+         (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_spu));
    }
    return ZtaStatusOk;
 }

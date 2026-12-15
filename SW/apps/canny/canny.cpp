@@ -80,11 +80,11 @@ ZtaStatus GraphNodeCanny::Verify() {
 ZtaStatus GraphNodeCanny::Execute(int queue,int stepMode) {
    kernel_canny_exe(
       (unsigned int)GetJobId(queue),
-      (unsigned int)m_input->GetBuf(),
-      (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_magnitude),
-	  (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_phase),
-	  (unsigned int)ZTA_SHARED_MEM_VIRTUAL(m_maxima),
-	  (unsigned int)m_output->GetBuf(),
+      (uintptr_t)m_input->GetBuf(),
+      (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_magnitude),
+	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_phase),
+	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_maxima),
+	  (uintptr_t)m_output->GetBuf(),
       m_thresholdLo,
       m_thresholdHi,
       m_w,

@@ -69,11 +69,11 @@ ZtaStatus GraphNodeEqualize::Execute(int queue,int stepMode) {
    }
    kernel_equalize_exe(
       (unsigned int)GetJobId(queue),
-	  (unsigned int)m_input->GetBuf(),
-	  (unsigned int)m_result.GetBuf(),
-	  (unsigned int)m_output->GetBuf(),
+	  (uintptr_t)m_input->GetBuf(),
+	  (uintptr_t)m_result.GetBuf(),
+	  (uintptr_t)m_output->GetBuf(),
       m_nChannel,
-	  (unsigned int)((m_histogramAvail && m_contrast>0)?m_spu:0),
+	  (uintptr_t)((m_histogramAvail && m_contrast>0)?m_spu:0),
       m_w,
       m_h
    );

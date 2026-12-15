@@ -2,7 +2,7 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "Configure VLM",
+      "label": "Configure Vision AI",
       "type": "process",
       "command": "cmake",
       "args": ["--preset", "linux"],
@@ -11,8 +11,8 @@
       "problemMatcher": []
     },
     {
-      "label": "Build VLM",
-      "dependsOn": "Configure VLM",
+      "label": "Build Vision AI",
+      "dependsOn": "Configure Vision AI",
       "type": "process",
       "command": "cmake",
       "args": ["--build", "--preset", "linux"],

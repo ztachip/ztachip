@@ -52,9 +52,9 @@ ZtaStatus NeuralNetLayerLogistic::Evaluate(int queue) {
    kernel_logistic_exe(
       (unsigned int)GetJobId(queue),
       TENSOR::GetTensorSize(*op->input_shape[0]),
-      (unsigned int)(isInterleave?m_nn->BufferGetInterleave(op->input[0]):m_nn->BufferGetFlat(op->input[0])),
-	  (unsigned int)(isInterleave?m_nn->BufferGetInterleave(op->output[0]):m_nn->BufferGetFlat(op->output[0])),
-	  (unsigned int)m_shmSpu);
+      (uintptr_t)(isInterleave?m_nn->BufferGetInterleave(op->input[0]):m_nn->BufferGetFlat(op->input[0])),
+	  (uintptr_t)(isInterleave?m_nn->BufferGetInterleave(op->output[0]):m_nn->BufferGetFlat(op->output[0])),
+	  (uintptr_t)m_shmSpu);
    return ZtaStatusOk;
 }
 

@@ -31,7 +31,7 @@ inline void GdiDrawText(const char *str,int r,int c) {
     len2=((WEBCAM_WIDTH-c) >> 4);
     len=(len<len2)?len:len2;
     for(j=0;j < len;j++) {
-        ch=(int)(*str++);
+        ch=(unsigned char)(*str++);
         // Locate bitmap for the letter in alphabet2.bmp image 
         if(ch==0)
             idx=0;
@@ -98,20 +98,18 @@ inline void GdiDrawRectangle(int r1,int c1,int r2,int c2) {
 // Draw a point
 
 inline void GdiDrawPoint(int r,int c) {
-    uint8_t *display_p=DisplayGetBuffer();
-    display_p+=3*(r*DISPLAY_WIDTH+c);
-    display_p[0]=0xff;
-    display_p[1]=0;
-    display_p[2]=0;
-    display_p[0+3*DISPLAY_WIDTH]=0xff;
-    display_p[1+3*DISPLAY_WIDTH]=0;
-    display_p[2+3*DISPLAY_WIDTH]=0;
-    display_p[3]=0xff;
-    display_p[4]=0;
-    display_p[5]=0;
-    display_p[3+3*DISPLAY_WIDTH]=0xff;
-    display_p[4+3*DISPLAY_WIDTH]=0;
-    display_p[5+3*DISPLAY_WIDTH]=0;
+    // Harris can return points on the last row or column. Clip the
+    // 2x2 marker so it cannot wrap to the next row or leave the canvas.
+    uint8_t *screen=DisplayGetBuffer();
+    for(int y=r;y<=r+1 && y<DISPLAY_HEIGHT;y++) {
+        for(int x=c;x<=c+1 && x<DISPLAY_WIDTH;x++) {
+            if(x<0 || y<0)
+                continue;
+            uint8_t *pixel=screen+3*(y*DISPLAY_WIDTH+x);
+            pixel[0]=0xff;
+            pixel[1]=pixel[2]=0;
+        }
+    }
 }
 
 #endif

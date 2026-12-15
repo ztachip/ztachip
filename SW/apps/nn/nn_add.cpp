@@ -90,10 +90,10 @@ ZtaStatus NeuralNetLayerAdd::Evaluate(int queue) {
    kernel_add_exe(
       (unsigned int)GetJobId(queue),
       op->u.add.size,
-	  (unsigned int)((interleave)?m_nn->BufferGetInterleave(op->input[0]):m_nn->BufferGetFlat(op->input[0])),
-	  (unsigned int)((interleave)?m_nn->BufferGetInterleave(op->input[1]):m_nn->BufferGetFlat(op->input[1])),
-	  (unsigned int)((interleave)?m_nn->BufferGetInterleave(op->output[0]):m_nn->BufferGetFlat(op->output[0])),
-	  (unsigned int)m_shmSpu);
+	  (uintptr_t)((interleave)?m_nn->BufferGetInterleave(op->input[0]):m_nn->BufferGetFlat(op->input[0])),
+	  (uintptr_t)((interleave)?m_nn->BufferGetInterleave(op->input[1]):m_nn->BufferGetFlat(op->input[1])),
+	  (uintptr_t)((interleave)?m_nn->BufferGetInterleave(op->output[0]):m_nn->BufferGetFlat(op->output[0])),
+	  (uintptr_t)m_shmSpu);
    return ZtaStatusOk;
 }
 

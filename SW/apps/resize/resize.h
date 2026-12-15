@@ -35,7 +35,7 @@ public:
    virtual ZtaStatus Execute(int queue,int stepMode);
 private:
    void Cleanup();
-   static int16_t spuCallback(int16_t input,void *pparm,uint32_t parm);
+   static int16_t spuCallback(int16_t input,void *pparm,uint32_t parm,uint32_t parm2);
 private:
    uint32_t m_func;
    int m_src_w;

@@ -22,6 +22,11 @@
 extern "C" {
 #endif
 
+#ifdef ZTA_SIM
+#include "../reference/color_ref.h"
+#define kernel_copy_exe kernel_ref_copy_exe
+#define kernel_yuyv2rgb_exe kernel_ref_yuyv2rgb_exe
+#else
 extern void kernel_copy_exe(
    unsigned int _req_id,
    unsigned int _input,
@@ -60,6 +65,7 @@ extern void kernel_yuyv2rgb_exe(
    int _dst_w,
    int _dst_h
 );
+#endif
 
 // Image data format
 #define kChannelFmtInterleave 0 // Color but color are interleaved
