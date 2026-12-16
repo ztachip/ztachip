@@ -19,6 +19,7 @@
 #include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include "../../../base/zta.h"
 #include "../kernels/equalize.h"
 #include "../../color/kernels/color.h"

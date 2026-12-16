@@ -2,20 +2,20 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Vision AI (Windows MSVC)",
+      "name": "ztachip PC Simulator (Windows MSVC)",
       "type": "cppvsdbg",
       "request": "launch",
-      "preLaunchTask": "Build Vision AI",
+      "preLaunchTask": "Build ztachip PC Simulator",
       "program": "${workspaceFolder}/build/windows/RelWithDebInfo/sim_pc.exe",
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
       "args": []
     },
     {
-      "name": "Vision AI (Linux GDB)",
+      "name": "ztachip PC Simulator (Linux GDB)",
       "type": "cppdbg",
       "request": "launch",
-      "preLaunchTask": "Build Vision AI",
+      "preLaunchTask": "Build ztachip PC Simulator",
       "program": "${workspaceFolder}/build/linux/sim_pc",
       "cwd": "${workspaceFolder}",
       "externalConsole": false,

@@ -2,7 +2,7 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "Configure Vision AI",
+      "label": "Configure ztachip PC Simulator",
       "type": "process",
       "command": "cmake",
       "args": ["--preset", "linux"],
@@ -11,8 +11,8 @@
       "problemMatcher": []
     },
     {
-      "label": "Build Vision AI",
-      "dependsOn": "Configure Vision AI",
+      "label": "Build ztachip PC Simulator",
+      "dependsOn": "Configure ztachip PC Simulator",
       "type": "process",
       "command": "cmake",
       "args": ["--build", "--preset", "linux"],

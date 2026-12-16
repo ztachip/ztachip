@@ -1,8 +1,12 @@
-# Vision AI on a PC
+# ztachip PC Simulator
 
-This project runs [vision_ai.cpp](../src/vision_ai.cpp) directly on Windows
-and Linux. The board application creates the graphs and draws the image,
-labels and chatbot text. The desktop window shows its RGB framebuffer.
+Open `SW/sim_pc` in VS Code to build and run the simulator on Windows or
+Linux. It provides a simulated camera, display and UART, and runs the
+reference kernels on the host CPU.
+
+The included [board application](../src/vision_ai.cpp) demonstrates object
+detection, edge detection, Harris corners, optical flow and a four-panel
+view. Only the chatbot needs the optional PC ZUF model files.
 
 ## Build and run
 

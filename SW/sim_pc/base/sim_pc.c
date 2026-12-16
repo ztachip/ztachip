@@ -54,8 +54,8 @@ static void shutdownPc(void) {
 // Reject row padding because the graph indexes pixels as (y*w + x)*3.
 ZtaStatus DisplayInit(int w, int h) {
     const char *title = camera.count > 1
-        ? "ZTACHIP   |   F1  Next demo     F2  Switch image     Esc  Quit"
-        : "ZTACHIP   |   F1  Next demo     Esc  Quit";
+        ? "ztachip PC Simulator  |  F1  Next demo   F2  Switch image   Esc  Quit"
+        : "ztachip PC Simulator  |  F1  Next demo   Esc  Quit";
     window = SDL_CreateWindow(title,
                               SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                               w, h, SDL_WINDOW_RESIZABLE);
