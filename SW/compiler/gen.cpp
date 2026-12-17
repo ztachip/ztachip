@@ -2443,8 +2443,8 @@ cInstruction *cGEN::genStatement(cInstructions *instructions,cAstNode *_root,cAs
                assert(lastInstruction->m_imu.y==term);
                assert(lastInstruction->m_imu.oc > 0);
                assert(lastInstruction->m_control.oc <= 0);
-               instruction->m_imu.y=new cTerm_IMU_Null();
-               instruction->updateConditionalJump(reverseLogic?cConfig::OPCODE_JUMP_EQ:cConfig::OPCODE_JUMP_NE,
+               lastInstruction->m_imu.y=new cTerm_IMU_Null();
+               lastInstruction->updateConditionalJump(reverseLogic?cConfig::OPCODE_JUMP_EQ:cConfig::OPCODE_JUMP_NE,
                                                    brInstruction,brAfter);
             }
             else
