@@ -144,6 +144,8 @@ int main(int argc,char *argv[])
    {
       fname=argv[i];
       len=strlen(fname);
+      if(len + 8 >= (int)sizeof(mfileInput))
+         error(-1,"File path too long");
       if(len < 3)
          error(-1,"Invalid filename");
       if(fname[len-1]=='m' && fname[len-2]=='.')
@@ -180,7 +182,10 @@ int main(int argc,char *argv[])
          error(-1,"Invalid file specified. Must .m and .p ");
    }
    if(pfileInput[0]==0 || mfileInput[0]==0)
+   {
       printf("\nError2: Usage compiler2 file1.m file2.p config.xml");
+      return -1;
+   }
 
 #endif
    yyin=fopen(pfileInput,"r");
