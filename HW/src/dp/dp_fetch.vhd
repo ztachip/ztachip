@@ -161,7 +161,9 @@ SIGNAL wreq_all:STD_LOGIC;
 SIGNAL full:STD_LOGIC;
 SIGNAL ready:STD_LOGIC;
 SIGNAL ready_which:std_logic;
-SIGNAL ready2:STD_LOGIC_VECTOR(dp_max_gen_c-1 downto 0);
+SIGNAL slot_ready, slot_second, slot_transfer : std_logic_vector(1 downto 0);
+SIGNAL use_slot1 : std_logic;
+SIGNAL task_issue : std_logic;
 SIGNAL valid:STD_LOGIC;
 SIGNAL valids:STD_LOGIC_VECTOR(1 downto 0);
 SIGNAL wregno: unsigned(register_t'length-1 downto 0);
@@ -1114,7 +1116,9 @@ fifo_i : dp_fifo
 -- MEM block to store template variables
 -----------
 
-GEN1: IF (2**dp_template_id_depth_c) <= (min_mem_depth_c/2) GENERATE
+-- Route the shallow table through the platform wrapper so GHDL
+-- attribute handling cannot silently map it to twelve BRAMs.
+GEN1: IF dp_template_id_depth_c > 4 and (2**dp_template_id_depth_c) <= (min_mem_depth_c/2) GENERATE
 ram_i:ramw2
    GENERIC MAP (
         numwords_a=>2**dp_template_id_depth_c,
@@ -1135,7 +1139,7 @@ ram_i:ramw2
     );
 END GENERATE GEN1;
 
-GEN2: IF (2**dp_template_id_depth_c) > (min_mem_depth_c/2) GENERATE
+GEN2: IF dp_template_id_depth_c <= 4 or (2**dp_template_id_depth_c) > (min_mem_depth_c/2) GENERATE
 ram_i:DPRAM
    GENERIC MAP (
         numwords_a=>2**dp_template_id_depth_c,
@@ -1256,32 +1260,26 @@ wreq <= (wreq_all and match);
 -- This allows for 2 simultaneous DP running providing they are not conflicting on the bus usage
 --------------------------------------
 
--- Check which DP engine is ready to accept new instructions
-
-ready2(0) <= '1' when valid='1' and avail(0)='1' and (orec.opcode = dp_opcode_transfer_c) else '0';
-
-ready2(1) <= '1' when valid='1' and avail(1)='1' and (orec.opcode = dp_opcode_transfer_c) else '0';
-
-process(valid,avail,ready2,orec,source_bus_id_r,source_vm_r,dest_bus_id_r,instruction_valid_r)
+-- Evaluate both FIFO entries in parallel with the pause checks.
+-- The original arbitration always chooses engine 0 when both are free.
+-- A busy engine reserves its source and destination independently.
+gen_grant: for i in 0 to 1 generate
+   signal transfer, grant0, grant1 : std_logic;
 begin
-   if valid='1' and (orec.opcode /= dp_opcode_transfer_c) then
-      ready <= '1';
-      ready_which <= '0';
-   elsif ready2(0)='1' and 
-      ((orec.source_bus_id /= source_bus_id_r(1) and orec.dest_bus_id/=dest_bus_id_r(1)) or (avail(1)='1')) then
-      -- Use first DP if it is ready and the second DP also not using the same source/dest bus
-      ready <= ready2(0);
-      ready_which <= '0';    
-   elsif ready2(1)='1' and 
-         ((orec.source_bus_id /= source_bus_id_r(0) and orec.dest_bus_id/=dest_bus_id_r(0)) or (avail(0)='1')) then
-      -- Use second DP if it is ready and the first DP also not using the same source/dest bus
-      ready <= ready2(1);
-      ready_which <= '1';  
-   else
-      ready <= '0';
-      ready_which <= '0';
-   end if;
-end process;
+   transfer <= '1' when orecs(i).opcode=dp_opcode_transfer_c else '0';
+   grant0 <= '1' when avail(0)='1' and (avail(1)='1' or
+      (orecs(i).source_bus_id/=source_bus_id_r(1) and
+       orecs(i).dest_bus_id/=dest_bus_id_r(1))) else '0';
+   grant1 <= '1' when avail(0)='0' and avail(1)='1' and
+      orecs(i).source_bus_id/=source_bus_id_r(0) and
+      orecs(i).dest_bus_id/=dest_bus_id_r(0) else '0';
+   slot_ready(i) <= valids(i) and ((not transfer) or grant0 or grant1);
+   slot_second(i) <= valids(i) and transfer and grant1;
+   slot_transfer(i) <= valids(i) and transfer and (grant0 or grant1);
+end generate;
+
+ready <= slot_ready(1) when use_slot1='1' else slot_ready(0);
+ready_which <= slot_second(1) when use_slot1='1' else slot_second(0);
 
 indication_rdreq <= '1' when bus_read_r='1' and rregno=(register_dp_read_indication_c) and match='1' else '0';
 
@@ -1643,114 +1641,48 @@ outOfOrderOk <= '1' when
       )
       else '0';
 
-process(valids,pauses,orecs,rdreq)
-variable pause_v:std_logic;
+-- Bypass only a paused first entry. A busy target by itself does
+-- not authorize bypass. Only pairs of transfers can execute out of order.
+use_slot1 <= pauses(0) and (not pauses(1)) and outOfOrderOk_r;
+orec <= orecs(1) when use_slot1='1' else orecs(0);
+valid <= valids(1) when use_slot1='1' else valids(0);
+rdreqs(0) <= rdreq and (not use_slot1);
+rdreqs(1) <= rdreq and use_slot1;
+pause <= pauses(0) and (not use_slot1);
+wreq2 <= (slot_transfer(0) and (not pauses(0))) or
+         (slot_transfer(1) and use_slot1);
+
+-- An EXEC command cannot bypass another instruction. Its operands
+-- come directly from q1, independent of the large transfer data mux.
+task_issue <= '1' when valids(0)='1' and indication_full_r='0' and
+   orecs(0).opcode=dp_opcode_exec_vm_c and task_r='0' and
+   (orecs(0).condition and (condition_vm0_busy_r or condition_vm1_busy_r)) =
+      std_logic_vector(to_unsigned(0,dp_condition_t'length)) else '0';
+
+-- Resolve VM-dependent hazards without a serial chain of priority muxes.
+gen_pause: for i in 0 to 1 generate
+   signal busy_vm : dp_condition_t;
+   signal fpu_active, touches_reg, touches_sram : std_logic;
+   signal wait_vm, wait_both, block_transfer, block_other : std_logic;
 begin
-   if pauses(0)='0' then
-      -- Always prefer current instruction
-      orec <= orecs(0);
-      valid <= valids(0);
-      rdreqs(0) <= rdreq;
-      rdreqs(1) <= '0';
-      pause <= pauses(0);
-   elsif pauses(1)='0' and outOfOrderOk_r='1' then
-      -- Can execute out of order
-      orec <= orecs(1);
-      valid <= valids(1);
-      rdreqs(0) <= '0';
-      rdreqs(1) <= rdreq;
-      pause <= pauses(1);
-   else
-      orec <= orecs(0);
-      valid <= valids(0);
-      rdreqs(0) <= rdreq;
-      rdreqs(1) <= '0';
-      pause <= pauses(0);
-   end if;
-end process;
-
-
--------------
--- Check for condition that data plane operation is being paused.
--------------
-
-process(valids,orecs,task_busy_in,indication_full_r,pcore_read_pending,sram_read_pending,ddr_read_pending,
-       sink_pcore_busy_r,sink_sram_busy_r,sink_ddr_busy_r,task_ready_in,task_r,task_early_transfer_r,task_vm_r,
-       pcore_source_busy_r,sram_source_busy_r,ddr_source_busy_r,
-       new_cmd_is_safe_r,fpu_busy_vm)
-variable pause_v:std_logic;
-begin
-FOR I in 0 to 1 loop
-if valids(I)='1' then
-    if indication_full_r='1' then
-       pauses(I) <= '1';
-   elsif (orecs(I).opcode = dp_opcode_fpu_exe_c) then
-      -- Before FPU can begin, all transaction to SRAM must be completed already and FPU is idle
-      if((orecs(I).vm='0' and (condition_vm0_busy_r(dp_condition_sram_flush_c)='1' or fpu_busy_vm(0)='1')) or
-         (orecs(I).vm='1' and (condition_vm1_busy_r(dp_condition_sram_flush_c)='1' or fpu_busy_vm(1)='1'))) then
-         pauses(I) <= '1';
-      else
-         pauses(I) <= '0';
-      end if;
-   elsif (orecs(I).opcode /= dp_opcode_transfer_c) and (orecs(I).condition and (condition_vm0_busy_r or condition_vm1_busy_r)) /= std_logic_vector(to_unsigned(0,dp_condition_t'length)) then
-      -- Wait for all transfers to register space to be flushed
-      pauses(I) <= '1';
-   elsif (orecs(I).opcode = dp_opcode_transfer_c) and (orecs(I).vm='0') and (orecs(I).condition and condition_vm0_busy_r) /= std_logic_vector(to_unsigned(0,dp_condition_t'length)) then
-      pauses(I) <= '1';
-   elsif (orecs(I).opcode = dp_opcode_transfer_c) and (orecs(I).vm='1') and (orecs(I).condition and condition_vm1_busy_r) /= std_logic_vector(to_unsigned(0,dp_condition_t'length)) then
-      pauses(I) <= '1';
-	elsif orecs(I).opcode=dp_opcode_exec_vm_c and orecs(I).vm='0' then
-        -- To proceed with kernel execution, make sure all read access to PCORE are completed.
-        -- Task lauch is further delayed when there is outstanding write request to PCORE (indicated by sink_pcore_busy_r) 
-        if task_r='1' then
-           pauses(I) <= '1';
-        else
-           pauses(I) <= '0';
-        end if;
-    elsif orecs(I).opcode=dp_opcode_exec_vm_c and orecs(I).vm='1' then
-        -- To proceed with kernel execution, make sure all read access to PCORE are completed.
-        -- Task lauch is further delayed when there is outstanding write request to PCORE (indicated by sink_pcore_busy_r) 
-        if task_r='1' then
-           pauses(I) <= '1';
-        else
-           pauses(I) <= '0';
-        end if;
-    elsif orecs(I).opcode = dp_opcode_transfer_c then
-         if task_r='1' and 
-               (
-               (orecs(I).source_bus_id=to_unsigned(dp_bus_id_register_c,dp_bus_id_t'length) and orecs(I).vm=task_vm_r) or
-               (orecs(I).dest_bus_id=to_unsigned(dp_bus_id_register_c,dp_bus_id_t'length) and orecs(I).vm=task_vm_r)  
-               ) then
-               -- An task execution is pending on a process. Block any transfer to/from to PCORE memory space of this process
-               -- If task execution is already spanwed, then all transfer to/from the PCORE memory space for this process running the execution
-               -- will be blocked so it is safe to start the transfer.
-            pauses(I) <= '1';
-         elsif(
-            -- Block transfer if it involves SRAM while FPU is currently busy processing
-              (
-               (fpu_busy_vm(0)='1') and  
-               (orecs(I).vm='0') and 
-               (orecs(I).source_bus_id=to_unsigned(dp_bus_id_sram_c,dp_bus_id_t'length) or orecs(I).dest_bus_id=to_unsigned(dp_bus_id_sram_c,dp_bus_id_t'length))
-              )
-              or
-              (
-               (fpu_busy_vm(1)='1') and  
-               (orecs(I).vm='1') and 
-               (orecs(I).source_bus_id=to_unsigned(dp_bus_id_sram_c,dp_bus_id_t'length) or orecs(I).dest_bus_id=to_unsigned(dp_bus_id_sram_c,dp_bus_id_t'length))
-              )
-              ) then
-            pauses(I) <= '1'; 
-         else
-            pauses(I) <= not new_cmd_is_safe_r(I);
-         end if;
-    else
-        pauses(I) <= '0';
-    end if;
-else
-    pauses(I) <= '1';
-end if;
-end loop;
-end process;
+   busy_vm <= condition_vm1_busy_r when orecs(i).vm='1' else condition_vm0_busy_r;
+   fpu_active <= fpu_busy_vm(1) when orecs(i).vm='1' else fpu_busy_vm(0);
+   touches_reg <= '1' when orecs(i).source_bus_id=dp_bus_id_register_c or
+      orecs(i).dest_bus_id=dp_bus_id_register_c else '0';
+   touches_sram <= '1' when orecs(i).source_bus_id=dp_bus_id_sram_c or
+      orecs(i).dest_bus_id=dp_bus_id_sram_c else '0';
+   wait_vm <= '1' when (orecs(i).condition and busy_vm) /=
+      std_logic_vector(to_unsigned(0,dp_condition_t'length)) else '0';
+   wait_both <= '1' when (orecs(i).condition and (condition_vm0_busy_r or condition_vm1_busy_r)) /=
+      std_logic_vector(to_unsigned(0,dp_condition_t'length)) else '0';
+   block_transfer <= wait_vm or (not new_cmd_is_safe_r(i)) or
+      (touches_reg and task_r and (orecs(i).vm xnor task_vm_r)) or
+      (touches_sram and fpu_active);
+   block_other <= wait_both or task_r when orecs(i).opcode=dp_opcode_exec_vm_c else wait_both;
+   pauses(i) <= '1' when valids(i)='0' or indication_full_r='1' else
+      (busy_vm(dp_condition_sram_flush_c) or fpu_active) when orecs(i).opcode=dp_opcode_fpu_exe_c else
+      block_transfer when orecs(i).opcode=dp_opcode_transfer_c else block_other;
+end generate;
 
 ------------
 -- Latch in new indication message to be sent to mcore....
@@ -1796,14 +1728,12 @@ end process;
 -- Generate task launch request
 -----------
 
-process(valid,orec,orec_generic,pause,ready)
+process(task_issue,orecs,orec_generic)
 variable offset_v:integer;
 begin
-if ready='1' and 
-    (orec.opcode=to_unsigned(dp_opcode_exec_vm_c,orec.opcode'length)) and (orec.vm='0') and 
-    pause='0' then
-    task <=  '1';
-    task_vm <= '0';
+if task_issue='1' then
+    task <= '1';
+    task_vm <= orecs(0).vm;
     offset_v := 0;
     task_start_addr <= orec_generic.param(offset_v+task_start_addr'length-1 downto offset_v);
     offset_v := offset_v+task_start_addr'length;
@@ -1819,27 +1749,6 @@ if ready='1' and
     offset_v := offset_v+task_data_model'length;
     FOR I in 0 to max_iregister_auto_c-1 loop
         task_iregister_auto((I+1)*iregister_width_c-1 downto I*iregister_width_c) <= unsigned(orec_generic.parameters(iregister_width_c+I*host_width_c-1 downto I*host_width_c));
-    end loop;
-elsif ready='1' and 
-    (orec.opcode=to_unsigned(dp_opcode_exec_vm_c,orec.opcode'length)) and (orec.vm='1') and 
-    pause='0' then
-    task <=  '1';
-    task_vm <= '1';
-    offset_v := 0;
-    task_start_addr <= orec_generic.param(offset_v+task_start_addr'length-1 downto offset_v);
-    offset_v := offset_v+task_start_addr'length;
-    task_pcore <= unsigned(orec_generic.param(offset_v+task_pcore'length-1 downto offset_v));
-    offset_v := offset_v+task_pcore'length;
-    task_lockstep <= orec_generic.param(offset_v);
-    offset_v := offset_v+1;
-    task_iregister_auto(task_iregister_auto'length-1 downto task_iregister_auto'length-max_iregister_auto_c) <= unsigned(orec_generic.param(offset_v+max_iregister_auto_c-1 downto offset_v));
-    offset_v := offset_v+max_iregister_auto_c;
-    task_tid_mask <= orec_generic.param(offset_v+task_tid_mask'length-1 downto offset_v);
-    offset_v := offset_v+task_tid_mask'length;
-    task_data_model <= orec_generic.param(offset_v+task_data_model'length-1 downto offset_v);
-    offset_v := offset_v+task_data_model'length;
-    FOR I in 0 to max_iregister_auto_c-1 loop
-       task_iregister_auto((I+1)*iregister_width_c-1 downto I*iregister_width_c) <= unsigned(orec_generic.parameters(iregister_width_c+I*host_width_c-1 downto I*host_width_c));
     end loop;
 else
     task <= '0';
@@ -1858,19 +1767,6 @@ end process;
 -- Latch dp_opcode_transfer_c command from primary fifo to appropriate secondary fifo
 -- There is a secondary fifo for every bus
 ----------
-
-process(valid,orec,pause,ready)
-begin
-if ready='1' then
-   if orec.opcode = dp_opcode_transfer_c then
-      wreq2 <= not pause;
-   else
-      wreq2 <= '0';
-   end if;
-else
-   wreq2 <= '0';
-end if;
-end process;
 
 process(reset_in,clock_in)
 variable fpu_exe_v:std_logic;

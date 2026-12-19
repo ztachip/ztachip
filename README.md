@@ -1,62 +1,50 @@
-# ztachip
+# ztachip GHRD timing candidate
 
-**An open-source AI accelerator for edge devices — computer vision and AI inference, including state-of-the-art LLM/VLM models, on a low-cost FPGA or a custom ASIC**
+For the routed Vivado 2020.2 report of 17 December 2026, XC7A100T-CSG324-1, main clock 125 MHz, double clock 250 MHz. Source baseline is ztachip/ztachip master at ed2f2d2e80dbbcdf0b836eece77241a3a34da4af. This is a proposed RTL and constraint change. It has not been placed, routed or tested on the board.
 
-ztachip is an AI accelerator for **RISC-V** running on edge devices. It is built
-primarily for **FPGAs** — programmable chips you configure yourself, so no chip
-fabrication is involved and a low-cost development board is all you need to get
-started. Attach a camera and a VGA display to an Artix-7 board, load the image,
-and it runs real workloads: edge detection, optical flow, motion detection and
-colour conversion, TensorFlow models, and large vision/language models, with
-nothing sent to a server. The same design can also be taken into a **custom
-ASIC**, for advanced users with the resources for it.
+## Apply and measure
 
-What makes it interesting is efficiency rather than peak speed. Modern AI
-inference with LLM/VLM at the edge is limited by memory bandwidth, not compute —
-the cores spend most of their time waiting for model weights to arrive from
-memory. ztachip is built around moving that data well, which is what *data-aware*
-means in practice. It is **3.5× more efficient than a Raspberry Pi 5** in how well
-it uses the memory bandwidth available to it.
+1. Start with the working GHDL-compatible tree that produced your current design. Keep your existing package, DDR and FPU fixes. The GitHub baseline alone gave a locally static choice error in alu.vhd with GHDL 5.0.1. Those earlier compatibility changes are outside this timing patch.
+2. From the ztachip root apply the patch, or copy the six files under HW into their corresponding folders. Use one method. If you have other local edits, use the patch so a conflict is visible. The three files in HW/src/pcore must be applied together because the internal PACK32 page bits changed. The RAM phase change in HW/src/util/ram2r1w.vhd is independent. You can leave it out for a comparison run.
+3. Regenerate soc.v with your usual GHDL flow. The GHRD Verilog project reads tools/ghdl/soc.v. Check that Vivado uses the updated file and main.xdc. The repository conversion script deletes existing .v files in its working folder. Preserve any unrelated files first.
+4. Run synthesis and implementation through routing with the same settings as the baseline. Open the new implemented design. In the Vivado Tcl console, source the included report script using its actual path. It creates a time-stamped directory under the Vivado working directory.
+5. Check the clock report, setup and hold for each direction, unconstrained endpoints, and resource use. Compare setup_to_fpu.rpt even if the worst path has moved. On hardware, exercise scalar and vector arithmetic, both VM pages, PACK32 transfers, template save/restore, TCM and FPU regressions.
 
-It is also general-purpose within its domain. Most accelerators handle one narrow
-class of workload; ztachip runs classical computer vision, neural-network
-inference and transformer models on the same hardware, through the same
-programming model.
+Example commands for a folder named zta-timing next to the repository
 
-It is easy to program and use. A few lines of MicroPython are enough to run
-vision or state-of-the-art AI on it — no hardware knowledge required, just
-Python.
+```sh
+git apply --check ../zta-timing/ztachip-timing.patch
+git apply ../zta-timing/ztachip-timing.patch
+```
 
-Everything is open source under the Apache 2.0 license — RTL, compiler, software
-stack and demos.
+Example Tcl command after opening the routed design
 
-[▶ Watch the demo video](https://www.youtube.com/watch?v=032UpIU4tdA)
+```tcl
+source {C:/work/zta-timing/report_ztachip.tcl}
+```
 
-![ztachip Architecture](./Documentation/images/ztachip_ai_agent.png)
+The script expects the Clocking Wizard pin names in the supplied GHRD run. It writes the global reports before checking for one 100 MHz root and one aligned 125 MHz and 250 MHz output each. If that check fails, inspect clocks.rpt and the XDC processing order. For a changed hierarchy, update the two BUFG pin names in the script. Keep the 125 and 250 MHz clocks timed together.
 
----
+## What the reports show
 
-# Documentation
+| Check | Reported result | Change or follow-up |
+| --- | --- | --- |
+| Setup | WNS −1.853 ns, TNS −2698.287 ns, 8,185 endpoints | Worst same-clock PCORE path took 9.620 ns with 7.832 ns of routing. The scalar lane selection now uses registered one-hot control at the same pipeline stage. |
+| 125 to 250 MHz setup | −1.288 ns | PCORE now qualifies the low-pair PACK32 read by VM before the address register. ALU reads still have priority. This encoding uses the present eight-lane, three-bit vector index. |
+| 125 to 250 MHz hold | WHS −0.242 ns, THS −0.978 ns, 9 endpoints | The reported worst address path uses the raw main clock as data. Two toggle registers now select the RAM slot for address and write enable. The existing read latch remains. Recheck both setup and hold on the new 1x-to-2x paths, including the toggle registers. The shared RAM also serves TCM. |
+| 250 to 125 MHz setup | −0.927 ns | The 16 by 834-bit DP template RAM now uses a registered address and asynchronous distributed read at 125 MHz. The original split-word instance used 1,259 LUTs and six RAMB36 blocks. Check actual mapping and fanout after synthesis. |
+| FPU read hazard | −1.507 ns | The instruction to conflict_r path through the address selection and hazard comparators still needs to be checked. FPU control, SRAM scheduling and stall latency are unchanged. |
+| Clocks | 71,501 pins with multiple clocks | Use the same primary name sys_clock on E3 without -add. The duplicate names explain repeated paths. Same-clock setup violations were also present. |
 
-See the **[ztachip Documentation](https://ztachip.github.io/)** for the technical overview, hardware architecture, programmer's guides and the MicroPython interface.
+The design used 58,335 out of 63,400 LUTs and 129 out of 135 block RAM tiles by capacity. The 50-path report has only ten distinct start and end pairs. The new script requests a single worst path per endpoint for each pair of clocks. Group counts overlap and should not be added.
 
----
+The input report also has 239 unclocked pins under CAMERA_PCLK and 43 under the BSCAN TCK, 1,091 unconstrained internal endpoints, 24 inputs without input delay and 31 outputs without output delay. Review the actual camera, debug and board timing requirements and clock crossings before sign-off. No false paths, multicycle paths or asynchronous clock groups were added.
 
-# Getting Started
+## Verification and limitations
 
-- **[Run the demo on an Artix-7 FPGA](https://ztachip.github.io/GettingStarted.html)** — build the software and FPGA image, connect the camera and VGA modules to a Digilent Arty A7 and run the demos. The guide includes benchmark results.
-- **[Run the chatbot on a Windows or Linux PC](https://ztachip.github.io/GettingStarted.html#4-running-ztachip-in-pc-simulation-mode)** — generate the PC ZUF models, build with CMake and ask questions about a local photo. The CPU runs the inference graphs without an FPGA.
-- **[Port ztachip to another FPGA, ASIC or SoC](https://ztachip.github.io/GettingStarted.html#5-porting-ztachip-to-other-fpgas-asics-and-socs)** — adapt the hardware configuration, wrapper library, software and peripheral drivers.
-- **[Run the RTL simulation](https://ztachip.github.io/GettingStarted.html#6-running-ztachip-in-rtl-simulation)** — build the simulation image and run the hardware test programs in an RTL simulator.
-
----
-
-# Contact
-
-ztachip is free to use as an open-source project.
-
-For technical questions, bug reports, feature requests, or general discussion, please open an **Issue** or start a **Discussion** on GitHub.
-
-For business consulting and support, please [contact us](mailto:vuongdnguyen@hotmail.com?subject=Ztachip%20Support).
-
-Follow ztachip on [Twitter](https://twitter.com/ztachip).
+- GHDL 5.0.1 elaborated soc_base with the earlier compatibility changes and external components left for Vivado. Only individual blocks were translated for the checks. The archive does not replace soc.v.
+- Original and revised VHDL register-bank outputs matched for 10,001 randomized cycles after both pages were initialized. This included 5,007 ALU reads and 2,570 PACK32 requests. Icarus Verilog replay of the GHDL register-bank translation matched the original VHDL outputs on those cycles with a behavioral byte-enable RAM.
+- All 64 combinations of read enable, VM, data type and flow passed at the translated PCORE descriptor logic with those inputs driven directly.
+- The VHDL shallow template store matched the old double-rate store at main-clock sampling points for 10,501 reads, including 2,370 same-address writes, using the repository simulation RAM. A forced-port test in the translated DP block matched a reference array for 10,000 cycles, including 2,754 collisions. GHDL warned about the RAM attribute but preserved ram_style="distributed" in the emitted block. Confirm inference with your installed version.
+- The new template store returns the newly written word on a same-address read. This matches the VHDL model. The prior Xilinx XPM wrapper requested no_change. Do not assume identical FPGA collision behavior. Check immediate save/restore of the same template on the board.
+- The RAM slot logic relies on aligned rising edges at the specified 2:1 ratio. Zero-delay simulations cannot verify physical skew. Vivado timing, Xilinx primitive simulations, a full application run and board checks are outstanding. Tcl control flow was checked with mock commands only.

@@ -56,6 +56,9 @@ use IEEE.numeric_std.all;
 use work.ztachip_pkg.all;
 
 ENTITY register_bank IS
+   -- The PCORE can register VM priority with its PACK32 descriptor.
+   -- Other users retain the original local arbitration by default.
+   GENERIC (PACK32_ARBITRATED : boolean := false);
    PORT( 
         SIGNAL clock_in                   : IN STD_LOGIC;
         SIGNAL clock_x2_in                : IN STD_LOGIC;
@@ -86,8 +89,8 @@ ENTITY register_bank IS
         SIGNAL dp_rd_gen_valid_in         : IN STD_LOGIC;
         SIGNAL dp_rd_data_flow_in         : IN data_flow_t;
         SIGNAL dp_rd_data_type_in         : IN dp_data_type_t;
-        -- Registered PACK32 read descriptor from PCORE, forwarded unchanged:
-        -- high address bits = low-pair address; bit 1 = half; bit 0 = mode.
+        -- PACK32 low-pair address with half in bit 1. Bits 0 and 2
+        -- enable VM1 and VM2 respectively. Each register_file uses bit 0.
         SIGNAL dp_rd_pair_stride_in       : IN STD_LOGIC_VECTOR(register_file_depth_c-1 DOWNTO 0);
         SIGNAL dp_rd_stream_in            : IN std_logic;
         SIGNAL dp_rd_stream_id_in         : stream_id_t;
@@ -186,14 +189,42 @@ SIGNAL dp_rd_scatter_vector_rr:unsigned(core_vector_depth_c-1 downto 0);
 SIGNAL dp_rd_vaddr_rr:STD_LOGIC_VECTOR(vector_depth_c-1 downto 0);
 SIGNAL dp_rd_vector_rr:unsigned(vector_depth_c-1 downto 0);
 
+-- Decode each scalar lane in the existing address pipeline. Each
+-- registered select now gates one lane instead of driving a binary mux tree.
+subtype lane_select_t is std_logic_vector(vector_width_c-1 downto 0);
+function decode_lane(addr : std_logic_vector(vector_depth_c-1 downto 0))
+   return lane_select_t is
+   variable sel : lane_select_t := (others=>'0');
+begin
+   sel(vector_width_c-1) := '1';  -- fallback for the last lane or unknowns
+   for i in 0 to vector_width_c-2 loop
+      if addr=std_logic_vector(to_unsigned(i,addr'length)) then
+         sel(i) := '1';
+         sel(vector_width_c-1) := '0';
+      end if;
+   end loop;
+   return sel;
+end function;
+
+function scalar_lane(data : std_logic_vector(vregister_width_c-1 downto 0);
+                     sel : lane_select_t) return std_logic_vector is
+   variable word : std_logic_vector(register_width_c-1 downto 0) := (others=>'0');
+begin
+   for i in 0 to vector_width_c-1 loop
+      word := word or (data((i+1)*register_width_c-1 downto i*register_width_c)
+                       and (word'range => sel(i)));
+   end loop;
+   return word;
+end function;
+
 SIGNAL rd_x1_vector_r:STD_LOGIC;
 SIGNAL rd_x1_vector_rr:STD_LOGIC;
 SIGNAL rd_x1_vaddr_r:STD_LOGIC_VECTOR(vector_depth_c-1 downto 0);
-SIGNAL rd_x1_vaddr_rr:STD_LOGIC_VECTOR(vector_depth_c-1 downto 0);
+SIGNAL rd_x1_lane_rr:lane_select_t;
 SIGNAL rd_x2_vector_r:STD_LOGIC;
 SIGNAL rd_x2_vector_rr:STD_LOGIC;
 SIGNAL rd_x2_vaddr_r:STD_LOGIC_VECTOR(vector_depth_c-1 downto 0);
-SIGNAL rd_x2_vaddr_rr:STD_LOGIC_VECTOR(vector_depth_c-1 downto 0);
+SIGNAL rd_x2_lane_rr:lane_select_t;
 
 BEGIN
 
@@ -287,11 +318,11 @@ begin
         rd_x1_vector_r <= '0';
         rd_x1_vector_rr <= '0';
         rd_x1_vaddr_r <= (others=>'0');
-        rd_x1_vaddr_rr <= (others=>'0');
+        rd_x1_lane_rr <= (0=>'1', others=>'0');
         rd_x2_vector_r <= '0';
         rd_x2_vector_rr <= '0';
         rd_x2_vaddr_r <= (others=>'0');
-        rd_x2_vaddr_rr <= (others=>'0');
+        rd_x2_lane_rr <= (0=>'1', others=>'0');
         dp_rd_vector_r <= (others=>'0');
         dp_rd_vaddr_r <= (others=>'0');
     else
@@ -321,11 +352,11 @@ begin
           rd_x1_vector_r <= rd_x1_vector_in;
           rd_x1_vector_rr <= rd_x1_vector_r;
           rd_x1_vaddr_r <= rd_x1_addr_in(vector_depth_c-1 downto 0);
-          rd_x1_vaddr_rr <= rd_x1_vaddr_r;
+          rd_x1_lane_rr <= decode_lane(rd_x1_vaddr_r);
           rd_x2_vector_r <= rd_x2_vector_in;
           rd_x2_vector_rr <= rd_x2_vector_r;
           rd_x2_vaddr_r <= rd_x2_addr_in(vector_depth_c-1 downto 0);
-          rd_x2_vaddr_rr <= rd_x2_vaddr_r;
+          rd_x2_lane_rr <= decode_lane(rd_x2_vaddr_r);
           dp_rd_vector_r <= dp_rd_vector_in;
           dp_rd_vaddr_r <= dp_rd_addr_in(vector_depth_c-1 downto 0);
        end if;
@@ -368,28 +399,7 @@ rd_x1_data_vm <= rd_x1_data1_vm1 when rd_enable1_vm1='1' else rd_x1_data1_vm2;
 -- Single (non-vector read) selection for ALU X1 read access
 ---
 
-process(rd_x1_vector_r,rd_x1_data_vm,rd_x1_vaddr_rr)
-variable t:STD_LOGIC_VECTOR(register_width_c-1 downto 0);
-begin
-case rd_x1_vaddr_rr is
-   when "000"=>
-      q1_encode <= rd_x1_data_vm(1*register_width_c-1 downto 0*register_width_c);
-   when "001"=>
-      q1_encode <= rd_x1_data_vm(2*register_width_c-1 downto 1*register_width_c);
-   when "010"=>
-      q1_encode <= rd_x1_data_vm(3*register_width_c-1 downto 2*register_width_c);
-   when "011"=>
-      q1_encode <= rd_x1_data_vm(4*register_width_c-1 downto 3*register_width_c);
-   when "100"=>
-      q1_encode <= rd_x1_data_vm(5*register_width_c-1 downto 4*register_width_c);
-   when "101"=>
-      q1_encode <= rd_x1_data_vm(6*register_width_c-1 downto 5*register_width_c);
-   when "110"=>
-      q1_encode <= rd_x1_data_vm(7*register_width_c-1 downto 6*register_width_c);
-   when others=>
-      q1_encode <= rd_x1_data_vm(8*register_width_c-1 downto 7*register_width_c);
-end case;
-end process;
+q1_encode <= scalar_lane(rd_x1_data_vm,rd_x1_lane_rr);
 
 
 rd_x2_data_vm <= rd_x2_data1_vm1 when rd_enable1_vm1='1' else rd_x2_data1_vm2; 
@@ -398,34 +408,15 @@ rd_x2_data_vm <= rd_x2_data1_vm1 when rd_enable1_vm1='1' else rd_x2_data1_vm2;
 -- Single (non-vector read) selection for ALU X2 read access
 ---
 
-process(rd_x2_vector_r,rd_x2_data_vm,rd_x2_vaddr_rr)
-variable t:STD_LOGIC_VECTOR(register_width_c-1 downto 0);
-begin
-case rd_x2_vaddr_rr is
-   when "000"=>
-      q2_encode <= rd_x2_data_vm(1*register_width_c-1 downto 0*register_width_c);
-   when "001"=>
-      q2_encode <= rd_x2_data_vm(2*register_width_c-1 downto 1*register_width_c);
-   when "010"=>
-      q2_encode <= rd_x2_data_vm(3*register_width_c-1 downto 2*register_width_c);
-   when "011"=>
-      q2_encode <= rd_x2_data_vm(4*register_width_c-1 downto 3*register_width_c);
-   when "100"=>
-      q2_encode <= rd_x2_data_vm(5*register_width_c-1 downto 4*register_width_c);
-   when "101"=>
-      q2_encode <= rd_x2_data_vm(6*register_width_c-1 downto 5*register_width_c);
-   when "110"=>
-      q2_encode <= rd_x2_data_vm(7*register_width_c-1 downto 6*register_width_c);
-   when others=>
-      q2_encode <= rd_x2_data_vm(8*register_width_c-1 downto 7*register_width_c);
-end case;
-end process;
+q2_encode <= scalar_lane(rd_x2_data_vm,rd_x2_lane_rr);
 
 -------
 -- Instantiate register file for process#0
 -------
 
-register_file_i: register_file port map(
+register_file_i: register_file
+                            generic map(PACK32_ARBITRATED=>PACK32_ARBITRATED)
+                            port map(
                                 clock_in =>clock_in,
                                 clock_x2_in =>clock_x2_in,
                                 reset_in =>reset_in,
@@ -470,7 +461,9 @@ register_file_i: register_file port map(
 -- Instantiate register file for process#1
 -------
 
-register_file_i2: register_file port map(
+register_file_i2: register_file
+                            generic map(PACK32_ARBITRATED=>PACK32_ARBITRATED)
+                            port map(
                                 clock_in =>clock_in,
                                 clock_x2_in =>clock_x2_in,
                                 reset_in =>reset_in,
@@ -497,7 +490,8 @@ register_file_i2: register_file port map(
                                 dp_rd_gen_valid_in => dp_rd_gen_valid_in,
                                 dp_rd_data_flow_in => dp_rd_data_flow_in,
                                 dp_rd_data_type_in => dp_rd_data_type_in,
-                                dp_rd_pair_stride_in => dp_rd_pair_stride_in,
+                                dp_rd_pair_stride_in => dp_rd_pair_stride_in(register_file_depth_c-1 downto 1)
+                                                     & dp_rd_pair_stride_in(2),
                                 dp_rd_stream_in => dp_rd_stream_in,
                                 dp_rd_stream_id_in => dp_rd_stream_id_in,
                                 dp_rd_addr_in => dp_rd_addr_in,

@@ -14,7 +14,7 @@
 -- WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
----------------------------------------------------------------------------
+--------------------------------------------------------------------------- 
 
 --------------- 
 -- This file defines constants that are used by ztachip implementation
@@ -550,13 +550,13 @@ constant register_attr_const_xreg_c     :integer:=8;    -- Hold MU integer retur
 
 subtype register_sf_t is std_logic_vector(mu_instruction_x1_sf_width_c-1 downto 0);
 
-constant register_sf_full      :std_logic_vector:="000"; -- Take whole word
-constant register_sf_nibble0   :std_logic_vector:="001"; -- Take nibble [3:0]
-constant register_sf_nibble1   :std_logic_vector:="010"; -- Take nibble [7:4]
-constant register_sf_nibble2   :std_logic_vector:="011"; -- Take nibble [11:8]
-constant register_sf_nibble3   :std_logic_vector:="100"; -- Take nibble [15:12]
-constant register_sf_byte0     :std_logic_vector:="101"; -- Take byte [7:0]
-constant register_sf_byte1     :std_logic_vector:="110"; -- Take byte [15:8]
+constant register_sf_full      :register_sf_t:="000"; -- Take whole word
+constant register_sf_nibble0   :register_sf_t:="001"; -- Take nibble [3:0]
+constant register_sf_nibble1   :register_sf_t:="010"; -- Take nibble [7:4]
+constant register_sf_nibble2   :register_sf_t:="011"; -- Take nibble [11:8]
+constant register_sf_nibble3   :register_sf_t:="100"; -- Take nibble [15:12]
+constant register_sf_byte0     :register_sf_t:="101"; -- Take byte [7:0]
+constant register_sf_byte1     :register_sf_t:="110"; -- Take byte [15:8]
 
 ---------
 -- PCORE memory page
@@ -1687,7 +1687,8 @@ END COMPONENT;
 
 COMPONENT fpu_hazard IS
     GENERIC (
-        JOB         : integer
+        JOB         : integer;
+        READ_PORTS  : positive := 1
     );
     port(
         SIGNAL clock_in             : IN STD_LOGIC;
@@ -1706,9 +1707,10 @@ COMPONENT fpu_hazard IS
         SIGNAL fpu_job_in           : IN fpu_job_t;
         -- Is the current JOB still active
         SIGNAL busy_out             : OUT STD_LOGIC;
-        -- Check for hazard read access
-        SIGNAL hazard_raddr_in      : IN std_logic_vector(sram_depth_c-1 downto 0);
-        SIGNAL hazard_out           : OUT STD_LOGIC
+        -- One shared pending-write range, READ_PORTS independent probes.
+        -- Probe 0 occupies the least significant sram_depth_c bits.
+        SIGNAL hazard_raddr_in      : IN std_logic_vector(READ_PORTS*sram_depth_c-1 downto 0);
+        SIGNAL hazard_out           : OUT std_logic_vector(READ_PORTS-1 downto 0)
     );
 END COMPONENT;
 
@@ -4209,6 +4211,7 @@ COMPONENT dp_core IS
 END COMPONENT;
 
 COMPONENT register_bank IS
+   GENERIC (PACK32_ARBITRATED : boolean := false);
    PORT( 
         SIGNAL clock_in               : IN STD_LOGIC;
         SIGNAL clock_x2_in            : IN STD_LOGIC;
@@ -4267,6 +4270,7 @@ COMPONENT register_bank IS
 END COMPONENT;
 
 COMPONENT register_file IS
+   GENERIC (PACK32_ARBITRATED : boolean := false);
    PORT( 
         SIGNAL clock_in             : IN STD_LOGIC;
         SIGNAL clock_x2_in          : IN STD_LOGIC;

@@ -521,7 +521,7 @@ begin
    i_v := to_integer(unsigned(read_record_read(ddr_vector_depth_c-1 downto 0)));
    FOR I in 0 to ddr_vector_width_c-1 LOOP
       if (i_v=I) then
-         read_data(ddr_data_width_c-1 downto 0) <= read_data_read_r((ddr_vector_width_c+i_v)*ddr_data_width_c/ddr_vector_width_c-1 downto i_v*ddr_data_width_c/ddr_vector_width_c);
+         read_data(ddr_data_width_c-1 downto 0) <= read_data_read_r((ddr_vector_width_c+I)*ddr_data_width_c/ddr_vector_width_c-1 downto I*ddr_data_width_c/ddr_vector_width_c);
          exit;
       end if;
    END LOOP;

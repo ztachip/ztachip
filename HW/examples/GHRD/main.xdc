@@ -1,7 +1,8 @@
 ## Clock signal
 
 set_property -dict {PACKAGE_PIN E3 IOSTANDARD LVCMOS33} [get_ports sys_clock]
-create_clock -period 10.000 -name sys_clk_pin -waveform {0.000 5.000} -add [get_ports sys_clock]
+# Use the same 100 MHz primary clock as the IP constraints on E3.
+create_clock -period 10.000 -name sys_clock -waveform {0.000 5.000} [get_ports sys_clock]
 
 set_property -dict {PACKAGE_PIN C2 IOSTANDARD LVCMOS33} [get_ports sys_resetn]
 

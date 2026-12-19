@@ -20,7 +20,7 @@
 -- This is implemented by doubling the clock of a dual-port RAM
 --
 --
---                 clock          clock_x2
+--                phase2          clock_x2
 --                   |             |                clock
 --                   V             V                  |
 --                 +---+    +--------------+          V 1
@@ -29,7 +29,8 @@
 -- read_addr2 ---->|1  |    |              |  |   +-------+
 --                 +---+    |   Dual-Port  |  +--------------->read_data2
 --                          |    RAM       |
--- (wren and (not clock))-->|              |
+-- registered byte mask -->|              |
+-- phase2 (write enable) ->|              |
 --                          |              |
 -- write_addr ------------->|              |
 -- write_data ------------->|              |
@@ -68,31 +69,50 @@ ENTITY ram2r1w IS
 END ram2r1w;
 
 architecture ram2r1w_behaviour of ram2r1w is
-SIGNAL wren:STD_LOGIC;
+-- The 1x rising edge coincides with every other 2x rising edge.
+-- The toggle changes just after that shared edge. Its 2x copy catches
+-- up on the intervening edge, so phase2 is asserted only for slot 2.
+SIGNAL toggle_1x : STD_LOGIC := '0';
+SIGNAL toggle_2x : STD_LOGIC := '0';
+SIGNAL phase2 : STD_LOGIC;
 SIGNAL address2_r:STD_LOGIC_VECTOR (widthad_b-1 DOWNTO 0);
 SIGNAL address:STD_LOGIC_VECTOR (widthad_b-1 DOWNTO 0);
 SIGNAL q_b:STD_LOGIC_VECTOR (width_b-1 DOWNTO 0);
 SIGNAL q_latch:STD_LOGIC_VECTOR (width_b-1 DOWNTO 0);
 SIGNAL address_a_r:STD_LOGIC_VECTOR (widthad_a-1 DOWNTO 0);
-SIGNAL byteena_a_r:STD_LOGIC_VECTOR (width_a/8-1 DOWNTO 0);
+SIGNAL byteena_a_r:STD_LOGIC_VECTOR (width_a/8-1 DOWNTO 0) := (others=>'0');
 SIGNAL data_a_r:STD_LOGIC_VECTOR (width_a-1 DOWNTO 0);
-SIGNAL wren_a_r:STD_LOGIC:='0';
 
 begin
 
 q1_b <= q_latch;
 q2_b <= q_b;
-wren <= wren_a_r and (clock);
-address <= address1_b when clock='0' else address2_r;
+-- Keep the clock on clock / latch-enable pins, off the BRAM data mux.
+process(clock_x2)
+begin
+   if rising_edge(clock_x2) then
+      toggle_2x <= toggle_1x;
+   end if;
+end process;
+
+phase2 <= toggle_1x xor toggle_2x;
+-- Send the slot qualifier to the memory's common write enable. The
+-- registered mask already includes wren_a. Keep the phase XOR out of
+-- the per-byte logic and keep both address slots synchronized as before.
+address <= address1_b when phase2='0' else address2_r;
 
 process(clock)
 BEGIN
    if clock'event and clock='1' then
+      toggle_1x <= not toggle_1x;
       address2_r <= address2_b;
       address_a_r <= address_a;
-      byteena_a_r <= byteena_a;
+      if wren_a='1' then
+         byteena_a_r <= byteena_a;
+      else
+         byteena_a_r <= (others=>'0');
+      end if;
       data_a_r <= data_a;
-      wren_a_r <= wren_a;
    end if;
 end process;
 
@@ -122,7 +142,7 @@ ram2_i : DPRAM_BE
         byteena_a => byteena_a_r,
         clock0 => clock_x2,
         data_a => data_a_r,
-        wren_a => wren,
+        wren_a => phase2,
         address_b => address,
         q_b => q_b
     );

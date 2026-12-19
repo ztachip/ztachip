@@ -576,8 +576,6 @@ SIGNAL fpu_set_M:register2_t; -- fpu_set M bit
 SIGNAL fpu_set_W:register2_t; -- fpu_set W bit
 SIGNAL rregno:register_t;
 SIGNAL rregno2:register2_t;
-SIGNAL rden_r:std_logic;
-SIGNAL rresp_r:STD_LOGIC_VECTOR(host_width_c-1 DOWNTO 0);
 
 SIGNAL A_addr:unsigned(sram_depth_c-1 DOWNTO 0);
 SIGNAL C:fp32_t;
@@ -658,6 +656,22 @@ SIGNAL writebe_r:std_logic_vector(fpu_data_width_c/8-1 downto 0);
 SIGNAL writedata:std_logic_vector(fpu_data_width_c-1 downto 0);
 SIGNAL writebe:std_logic_vector(fpu_data_width_c/8-1 downto 0);
 
+SIGNAL candidate_addr:STD_LOGIC_VECTOR(sram_depth_c-1 DOWNTO 0);
+SIGNAL candidate_parm:STD_LOGIC_VECTOR(PARM_MAX-1 DOWNTO 0);
+-- The idle address is zero in the request mux. Probe it too, so even
+-- conflict_r on cycles without a request is identical to the scalar check.
+constant PROBE_IDLE : natural := PARM_MAX;
+constant PROBE_HELD : natural := PARM_MAX+1;
+constant PROBE_COUNT : positive := PARM_MAX+2;
+subtype probe_word_t is std_logic_vector(sram_depth_c-1 downto 0);
+subtype probe_bits_t is std_logic_vector(PROBE_COUNT-1 downto 0);
+type probe_addr_array_t is array (0 to PROBE_COUNT-1) of probe_word_t;
+type job_probes_t is array (0 to fpu_max_job_c-1) of probe_bits_t;
+signal probe_addr : probe_addr_array_t;
+signal probe_bus : std_logic_vector(PROBE_COUNT*sram_depth_c-1 downto 0);
+signal job_probes : job_probes_t;
+signal probe_conflict : probe_bits_t;
+signal candidate_conflict : std_logic;
 SIGNAL sram_read_wait:STD_LOGIC;
 SIGNAL sram_rd_addr:STD_LOGIC_VECTOR(sram_depth_c-1 DOWNTO 0);
 SIGNAL sram_read:STD_LOGIC;
@@ -667,6 +681,7 @@ SIGNAL sram_read_r:STD_LOGIC;
 
 SIGNAL sram_wr_addr:STD_LOGIC_VECTOR(sram_depth_c-1 DOWNTO 0);        
 SIGNAL sram_write:STD_LOGIC;
+SIGNAL write_buffer_flush:STD_LOGIC;
 SIGNAL sram_writedata:STD_LOGIC_VECTOR(fpu_data_width_c-1 DOWNTO 0);
 SIGNAL sram_writebe:STD_LOGIC_VECTOR(fpu_data_width_c/8-1 downto 0);
 
@@ -741,7 +756,6 @@ signal fpu_job:fpu_job_t;
 
 signal job_busy:std_logic_vector(fpu_max_job_c-1 downto 0);
 
-signal hazard:std_logic_vector(fpu_max_job_c-1 downto 0);
 
 signal conflict_r:std_logic;
 
@@ -798,9 +812,10 @@ fpu_busy_vm_out <= fpu_busy_vm_r;
 
 fpu_running_vm_out <= fpu_running_vm_r;
 
-bus_readdata_out <= rresp_r when rden_r='1' else (others=>'Z');
+-- FPU does not implement host register reads.
+bus_readdata_out <= (others=>'Z');
 
-bus_readdatavalid_out <= rden_r;
+bus_readdatavalid_out <= '0';
 
 bus_writewait_out <= '1' when (bus_write_in='1' and full='1' and wregno=to_unsigned(register_fpu_exe_c,register_t'length)) else '0';
 
@@ -1059,11 +1074,26 @@ Y_fifo_i:fifo2
 -- Block the read access if there is a conflict
 ----------------------
 
+-- Compare the five possible next addresses in parallel with read arbitration.
+-- The request mux below uses these same addresses, including C/C2 alignment.
+probe_addr(PARM_B) <= std_logic_vector(fpu_instruction_r.B_addr(sram_depth_c-1 downto 0));
+probe_addr(PARM_X) <= std_logic_vector(fpu_instruction_r.X_addr(sram_depth_c-1 downto 0));
+probe_addr(PARM_Y) <= std_logic_vector(fpu_instruction_r.Y_addr(sram_depth_c-1 downto 0));
+probe_addr(PARM_C) <= std_logic_vector(fpu_instruction_r.C_addr(sram_depth_c-1 downto 3)) & "000";
+probe_addr(PARM_C2) <= std_logic_vector(fpu_instruction_r.C2_addr(sram_depth_c-1 downto 3)) & "000";
+probe_addr(PROBE_IDLE) <= (others=>'0');
+probe_addr(PROBE_HELD) <= sram_rd_addr_r;
+
+pack_probes: for P in 0 to PROBE_COUNT-1 generate
+    probe_bus((P+1)*sram_depth_c-1 downto P*sram_depth_c) <= probe_addr(P);
+end generate pack_probes;
+
 GEN_HAZARD:
 FOR I in 0 to fpu_max_job_c-1 GENERATE
 hazard_i: fpu_hazard
     generic map (
-        JOB=>I
+        JOB=>I,
+        READ_PORTS=>PROBE_COUNT
     )
     port map(
         clock_in=>clock_in,
@@ -1079,27 +1109,46 @@ hazard_i: fpu_hazard
         fpu_waddr_in=>std_logic_vector(fpu_wr_addr),
         fpu_job_in=>fpu_job,
         busy_out=>job_busy(I),
-        hazard_raddr_in=>sram_rd_addr,
-        hazard_out=>hazard(I)
+        hazard_raddr_in=>probe_bus,
+        hazard_out=>job_probes(I)
     );
-END GENERATE GEN_HAZARD;  
+END GENERATE GEN_HAZARD;
 
--- Check if there is a hazard read/write conflict between current FPU operations and other previous 
--- FPU operations
+-- Reduce the unmasked job hits independently for each possible request.
+-- Only single-bit results remain on the arbiter-to-conflict path.
+process(job_probes,job_mask_r)
+    variable hits_v : probe_bits_t;
+begin
+    hits_v := (others=>'0');
+    for I in 0 to fpu_max_job_c-1 loop
+        hits_v := hits_v or (job_probes(I) and (hits_v'range => not job_mask_r(I)));
+    end loop;
+    probe_conflict <= hits_v;
+end process;
+
+process(candidate_parm,probe_conflict)
+    variable conflict_v : std_logic;
+begin
+    conflict_v := '0';
+    for P in 0 to PARM_MAX-1 loop
+        conflict_v := conflict_v or (candidate_parm(P) and probe_conflict(P));
+    end loop;
+    if candidate_parm=(candidate_parm'range=>'0') then
+        conflict_v := probe_conflict(PROBE_IDLE);
+    end if;
+    candidate_conflict <= conflict_v;
+end process;
 
 process(reset_in,clock_in)
-variable hazard_v:std_logic_vector(fpu_max_job_c-1 downto 0);
 begin
-    if reset_in = '0' then
+    if reset_in='0' then
         conflict_r <= '0';
-    else
-        if clock_in'event and clock_in='1' then
-            hazard_v := hazard and (not job_mask_r);
-            if(hazard_v = std_logic_vector(to_unsigned(0,hazard_v'length))) Then
-                conflict_r <= '0';
-            else
-                conflict_r <= '1';
-            end if;
+    elsif rising_edge(clock_in) then
+        if sram_read_wait='1' then
+            -- A stalled read is checked against the current ranges every cycle.
+            conflict_r <= probe_conflict(PROBE_HELD);
+        else
+            conflict_r <= candidate_conflict;
         end if;
     end if;
 end process;
@@ -1422,57 +1471,48 @@ end process;
 -- Determine which parameters should be prefetched first
 ------
 
-process(
-    sram_read_wait,running_r,
-    B_avail_r,fpu_instruction_r,
-    X_avail_r,
-    Y_avail_r
-)
+-- Select the pending parameter independently of SRAM backpressure.
+-- A cache-limit miss in a higher-priority branch must not fall through.
+process(running_r,B_avail_r,fpu_instruction_r,X_avail_r,Y_avail_r)
+    variable select_v : std_logic_vector(PARM_MAX-1 downto 0);
 begin
-    pending_write <= (others=>'0');
-    pending_wrreq <= '0';
-    if(sram_read_wait='0') then
-        sram_read <= '0';
-        sram_rd_addr <= (others=>'0');
-    else
-        sram_read <= sram_read_r;
-        sram_rd_addr <= sram_rd_addr_r;
-    end if;
-    if(running_r='1' and sram_read_wait='0') then
-        if(fpu_instruction_r.C_enable='1' and fpu_instruction_r.C_by_value='0' and fpu_instruction_r.C_pending='0') then
-            pending_write(PARM_C) <= not sram_read_wait;
-            pending_wrreq <= not sram_read_wait;
-            sram_read <= '1';
-            sram_rd_addr <= std_logic_vector(fpu_instruction_r.C_addr(sram_depth_c-1 DOWNTO 3)) & "000";
-        elsif(fpu_instruction_r.C2_enable='1' and fpu_instruction_r.C2_by_value='0' and fpu_instruction_r.C2_pending='0') then
-            pending_write(PARM_C2) <= not sram_read_wait;
-            pending_wrreq <= not sram_read_wait;
-            sram_read <= '1';
-            sram_rd_addr <= std_logic_vector(fpu_instruction_r.C2_addr(sram_depth_c-1 DOWNTO 3)) & "000";
-        elsif(fpu_instruction_r.B_enable='1' and (B_avail_r < X_avail_r) and (B_avail_r < Y_avail_r) and fpu_instruction_r.B_by_value='0') then
-            if(B_avail_r < MAX_CACHE_LEVEL) then
-                pending_write(PARM_B) <= not sram_read_wait;
-                pending_wrreq <= not sram_read_wait;
-                sram_read <= '1';
-                sram_rd_addr <= std_logic_vector(fpu_instruction_r.B_addr(sram_depth_c-1 DOWNTO 0));
-            end if; 
-        elsif(fpu_instruction_r.X_enable='1' and X_avail_r < Y_avail_r and fpu_instruction_r.X_by_value='0') then
-            if(X_avail_r < MAX_CACHE_LEVEL) then
-                pending_write(PARM_X) <= not sram_read_wait;
-                pending_wrreq <= not sram_read_wait;
-                sram_read <= '1';
-                sram_rd_addr <= std_logic_vector(fpu_instruction_r.X_addr(sram_depth_c-1 DOWNTO 0));
+    select_v := (others=>'0');
+    if running_r='1' then
+        if fpu_instruction_r.C_enable='1' and fpu_instruction_r.C_by_value='0' and fpu_instruction_r.C_pending='0' then
+            select_v(PARM_C) := '1';
+        elsif fpu_instruction_r.C2_enable='1' and fpu_instruction_r.C2_by_value='0' and fpu_instruction_r.C2_pending='0' then
+            select_v(PARM_C2) := '1';
+        elsif fpu_instruction_r.B_enable='1' and B_avail_r<X_avail_r and B_avail_r<Y_avail_r and fpu_instruction_r.B_by_value='0' then
+            if B_avail_r<MAX_CACHE_LEVEL then
+                select_v(PARM_B) := '1';
             end if;
-        elsif(fpu_instruction_r.Y_enable='1' and fpu_instruction_r.Y_by_value='0') then
-            if(Y_avail_r < MAX_CACHE_LEVEL) then
-                pending_write(PARM_Y) <= not sram_read_wait;
-                pending_wrreq <= not sram_read_wait;
-                sram_read <= '1';
-                sram_rd_addr <= std_logic_vector(fpu_instruction_r.Y_addr(sram_depth_c-1 DOWNTO 0));
+        elsif fpu_instruction_r.X_enable='1' and X_avail_r<Y_avail_r and fpu_instruction_r.X_by_value='0' then
+            if X_avail_r<MAX_CACHE_LEVEL then
+                select_v(PARM_X) := '1';
             end if;
+        elsif fpu_instruction_r.Y_enable='1' and fpu_instruction_r.Y_by_value='0' and Y_avail_r<MAX_CACHE_LEVEL then
+            select_v(PARM_Y) := '1';
         end if;
     end if;
+    candidate_parm <= select_v;
 end process;
+
+-- A one-hot mux keeps a long chain of priority muxes off each address bit.
+process(candidate_parm,probe_addr)
+    variable addr_v : probe_word_t;
+begin
+    addr_v := (others=>'0');
+    for P in 0 to PARM_MAX-1 loop
+        addr_v := addr_v or (probe_addr(P) and (addr_v'range=>candidate_parm(P)));
+    end loop;
+    candidate_addr <= addr_v;
+end process;
+
+pending_write <= candidate_parm when sram_read_wait='0' else (others=>'0');
+pending_wrreq <= '1' when sram_read_wait='0' and candidate_parm/=
+    std_logic_vector(to_unsigned(0,candidate_parm'length)) else '0';
+sram_read <= sram_read_r when sram_read_wait='1' else pending_wrreq;
+sram_rd_addr <= sram_rd_addr_r when sram_read_wait='1' else candidate_addr;
 
 -------
 -- Getting read data back
@@ -1662,21 +1702,29 @@ end process;
 -- Write result to SRAM
 ---
 
-process(fpu_write,fpu_eof,writedata_r,fpu_writedata,fpu_wr_addr,writedata,fpu_wr_precision,fpu_vector)
-variable complete_v:std_logic;
+-- An accepted result always sets at least one byte enable. Test that
+-- fact in parallel with the previous mask instead of reducing the newly
+-- merged byte enables. Keep the EOF byte mask on the data path only.
+process(fpu_write,fpu_eof,writedata_r,fpu_writedata,fpu_wr_addr,fpu_wr_precision,fpu_vector,writebe_r,fpu_last_be)
+variable complete_v,accepted_v:boolean;
+variable merged_data_v:std_logic_vector(writedata_r'range);
+variable merged_be_v:std_logic_vector(writebe_r'range);
 begin
-    writedata <= writedata_r;
-    writebe <= writebe_r;
+    merged_data_v := writedata_r;
+    merged_be_v := writebe_r;
+    write_buffer_flush <= '0';
+    complete_v := false;
+    accepted_v := false;
     if(fpu_write='1') then
-        complete_v := '0';
         if(fpu_wr_precision=4) then
             if(fpu_vector=to_unsigned(0,fpu_vector_t'length)) then
                 FOR J in 0 to fpu_vector_width_c/4-1 loop
                     if(to_integer(unsigned(fpu_wr_addr(fpu_vector_depth_c-1 downto 2)))=J) then
-                        writedata((J+1)*32-1 downto J*32) <= fpu_writedata(0)(31 downto 0);  
-                        writebe((J+1)*4-1 downto J*4) <= (others=>'1');
+                        merged_data_v((J+1)*32-1 downto J*32) := fpu_writedata(0)(31 downto 0);
+                        accepted_v := true;
+                        merged_be_v((J+1)*4-1 downto J*4) := (others=>'1');
                         if(J=fpu_vector_width_c/4-1) then
-                            complete_v := '1';
+                            complete_v := true;
                         end if;
                         exit;
                     end if;
@@ -1685,10 +1733,11 @@ begin
                 FOR I IN 0 TO fpu_gen_max_c-1 LOOP
                     FOR J in 0 to fpu_vector_width_c/8-1 loop
                         if(to_integer(unsigned(fpu_wr_addr(fpu_vector_depth_c-1 downto 2)))=2*J) then
-                            writedata(32*(2*J+1)+I*32-1 downto 32*2*J+I*32) <= fpu_writedata(I)(31 downto 0);
-                            writebe(4*(2*J+1)+I*4-1 downto 4*2*J+I*4) <= (others=>'1');
+                            merged_data_v(32*(2*J+1)+I*32-1 downto 32*2*J+I*32) := fpu_writedata(I)(31 downto 0);
+                            accepted_v := true;
+                            merged_be_v(4*(2*J+1)+I*4-1 downto 4*2*J+I*4) := (others=>'1');
                             if(J=fpu_vector_width_c/8-1) then
-                                complete_v := '1';
+                                complete_v := true;
                             end if;
                             exit;
                         end if;
@@ -1700,10 +1749,11 @@ begin
             if(fpu_vector=to_unsigned(0,fpu_vector_t'length)) then
                 FOR J in 0 to fpu_vector_width_c/2-1 loop
                     if(to_integer(unsigned(fpu_wr_addr(fpu_vector_depth_c-1 downto 1)))=J) then
-                        writedata((J+1)*16-1 downto J*16) <= fpu_writedata(0)(31 downto 16);  
-                        writebe((J+1)*2-1 downto J*2) <= (others=>'1');
+                        merged_data_v((J+1)*16-1 downto J*16) := fpu_writedata(0)(31 downto 16);
+                        accepted_v := true;
+                        merged_be_v((J+1)*2-1 downto J*2) := (others=>'1');
                         if(J=fpu_vector_width_c/2-1) then
-                            complete_v := '1';
+                            complete_v := true;
                         end if;
                         exit;
                     end if;
@@ -1712,10 +1762,11 @@ begin
                 FOR I IN 0 TO fpu_gen_max_c-1 LOOP
                     FOR J in 0 to fpu_vector_width_c/4-1 loop
                         if(to_integer(unsigned(fpu_wr_addr(fpu_vector_depth_c-1 downto 1)))=2*J) then
-                            writedata(16*(2*J+1)+I*16-1 downto 16*2*J+I*16) <= fpu_writedata(I)(31 downto 16);
-                            writebe(2*(2*J+1)+I*2-1 downto 2*2*J+I*2) <= (others=>'1');
+                            merged_data_v(16*(2*J+1)+I*16-1 downto 16*2*J+I*16) := fpu_writedata(I)(31 downto 16);
+                            accepted_v := true;
+                            merged_be_v(2*(2*J+1)+I*2-1 downto 2*2*J+I*2) := (others=>'1');
                             if(J=fpu_vector_width_c/4-1) then
-                                complete_v := '1';
+                                complete_v := true;
                             end if;
                             exit;
                         end if;
@@ -1727,10 +1778,11 @@ begin
             if(fpu_vector=to_unsigned(0,fpu_vector_t'length)) then
                 FOR J in 0 to fpu_vector_width_c-1 loop
                     if(to_integer(unsigned(fpu_wr_addr(fpu_vector_depth_c-1 downto 0)))=J) then
-                        writedata((J+1)*8-1 downto J*8) <= fpu_writedata(0)(7 downto 0);  
-                        writebe((J+1)-1 downto J) <= (others=>'1');
+                        merged_data_v((J+1)*8-1 downto J*8) := fpu_writedata(0)(7 downto 0);
+                        accepted_v := true;
+                        merged_be_v((J+1)-1 downto J) := (others=>'1');
                         if(J=fpu_vector_width_c-1) then
-                            complete_v := '1';
+                            complete_v := true;
                         end if;
                         exit;
                     end if;
@@ -1739,10 +1791,11 @@ begin
                 FOR I IN 0 to fpu_gen_max_c-1 LOOP
                     FOR J IN 0 to fpu_vector_width_c/2-1 LOOP
                         if(to_integer(unsigned(fpu_wr_addr(fpu_vector_depth_c-1 downto 0)))=2*J) then
-                            writedata(8*(2*J+1)+I*8-1 downto 8*2*J+I*8) <= fpu_writedata(I)(7 downto 0);
-                            writebe(1*(2*J+1)+I*1-1 downto 1*2*J+I*1) <= (others=>'1');
+                            merged_data_v(8*(2*J+1)+I*8-1 downto 8*2*J+I*8) := fpu_writedata(I)(7 downto 0);
+                            accepted_v := true;
+                            merged_be_v(1*(2*J+1)+I*1-1 downto 1*2*J+I*1) := (others=>'1');
                             if(J=fpu_vector_width_c/2-1) then
-                                complete_v := '1';
+                                complete_v := true;
                             end if;
                             exit;
                         end if;
@@ -1750,18 +1803,18 @@ begin
                 END LOOP;
             end if;
         end if;
-        if(fpu_eof='1' or complete_v='1') then
-            -- Last ALU response, flush it
-            if(writebe=std_logic_vector(to_unsigned(0,writebe'length))) then
-                sram_write <= '0';
-            else
+        if fpu_eof='1' or complete_v then
+            write_buffer_flush <= '1';
+            if accepted_v or writebe_r/=(writebe_r'range=>'0') then
                 sram_write <= '1';
-            end if;
-            sram_writedata <= writedata;
-            if(fpu_eof='1') then
-                sram_writebe <= writebe and fpu_last_be;
             else
-                sram_writebe <= writebe;
+                sram_write <= '0';
+            end if;
+            sram_writedata <= merged_data_v;
+            if(fpu_eof='1') then
+                sram_writebe <= merged_be_v and fpu_last_be;
+            else
+                sram_writebe <= merged_be_v;
             end if;
             sram_wr_addr <= std_logic_vector(fpu_wr_addr(fpu_wr_addr'length-1 downto fpu_vector_depth_c)) & std_logic_vector(to_unsigned(0,fpu_vector_depth_c));
         else
@@ -1778,6 +1831,8 @@ begin
         sram_writebe <= (others=>'0');
         sram_wr_addr <= (others=>'0');
     end if;
+    writedata <= merged_data_v;
+    writebe <= merged_be_v;
 end process;
 
 process(clock_in,reset_in)
@@ -1846,8 +1901,6 @@ variable fpu_instruction_v:fpu_instruction_t;
 begin
     if reset_in = '0' then
         halt_r <= '1';
-        rden_r <= '0';
-        rresp_r <= (others=>'0');
 
         fpu_instruction_r.opcode <= (others=>'0');
         fpu_instruction_r.repeat <= (others=>'0');    
@@ -1892,18 +1945,26 @@ begin
         fpu_instruction_r.Y_type <= (others=>'0');
         fpu_instruction_r.B_type <= (others=>'0');
 
+        -- Reset the entire next instruction, including all six address steps.
+        -- A partial reset here can make GHDL drop the clocked FPU_SET updates.
         fpu_next_instruction_r.opcode <= (others=>'0');
         fpu_next_instruction_r.repeat <= (others=>'0');  
         fpu_next_instruction_r.A_addr <= (others=>'0');
+        fpu_next_instruction_r.A_addr_step <= (others=>'0');
         fpu_next_instruction_r.B_addr <= (others=>'0');
+        fpu_next_instruction_r.B_addr_step <= (others=>'0');
         fpu_next_instruction_r.C <= (others=>'0');
         fpu_next_instruction_r.C_by_value <= '0';
         fpu_next_instruction_r.C_addr <= (others=>'0');
+        fpu_next_instruction_r.C_addr_step <= (others=>'0');
         fpu_next_instruction_r.C2 <= (others=>'0');
         fpu_next_instruction_r.C2_by_value <= '0';
         fpu_next_instruction_r.C2_addr <= (others=>'0');
+        fpu_next_instruction_r.C2_addr_step <= (others=>'0');
         fpu_next_instruction_r.X_addr <= (others=>'0');
+        fpu_next_instruction_r.X_addr_step <= (others=>'0');
         fpu_next_instruction_r.Y_addr <= (others=>'0');
+        fpu_next_instruction_r.Y_addr_step <= (others=>'0');
         fpu_next_instruction_r.CNT <= (others=>'0');
         fpu_next_instruction_r.VECTOR <= (others=>'0');
         fpu_next_instruction_r.C_pending <= '0';
@@ -2003,9 +2064,10 @@ begin
             X_avail_r <= X_avail;
             Y_avail_r <= Y_avail;
 
-            -- Latch in write request so to combine with next write
-            -- requests
-            if(sram_write='1') then
+            -- Clear the accumulator at the word boundary or EOF. When an
+            -- empty EOF has no accepted lane the accumulator is already
+            -- clear. This keeps the wide clear independent of sram_write.
+            if write_buffer_flush='1' then
                 writedata_r <= (others=>'0');
                 writebe_r <= (others=>'0');
             else

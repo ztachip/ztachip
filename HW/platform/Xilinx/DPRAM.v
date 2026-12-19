@@ -37,6 +37,67 @@ module DPRAM
         input [widthad_b-1:0] address_b 
     );
 
+// Use RAM32M for the DP template store, IREG lanes, FPU operand
+// FIFOs (16 x 128) and AXI response FIFOs (32 x 132). The VHDL
+// scfifo delays write visibility by one cycle via waddr_rr, so a
+// coincident read/write on an empty FIFO cannot expose a valid word.
+// Ports A/B/C read six bits independently of the common D write address.
+generate
+if ((numwords_a == numwords_b) && (width_a == width_b) &&
+    (widthad_a == widthad_b) &&
+    ((numwords_a == 16 && widthad_a == 4 && (width_a == 834 || width_a == 128)) ||
+     (numwords_a == 32 && widthad_a == 5 && (width_a ==   8 || width_a == 132)))) begin : shallow
+    localparam GROUPS = (width_a + 5) / 6;
+    wire [GROUPS*6-1:0] din;
+    wire [GROUPS*6-1:0] dout;
+    wire [4:0] wr_addr;
+    reg [4:0] rd_addr = 5'b0;
+    assign wr_addr = {{(5-widthad_a){1'b0}}, address_a};
+    assign din = {{(GROUPS*6-width_a){1'b0}}, data_a};
+    assign q_b = dout[width_b-1:0];
+
+    // The simulation DPRAM registers the read address, not the data.
+    always @(posedge clock)
+        rd_addr <= {{(5-widthad_b){1'b0}}, address_b};
+
+    genvar i;
+    for (i = 0; i < GROUPS; i = i+1) begin : slice6
+        RAM32M ram (
+            .WCLK(clock), .WE(wren_a), .ADDRD(wr_addr),
+            .ADDRA(rd_addr), .ADDRB(rd_addr), .ADDRC(rd_addr),
+            .DIA(din[6*i +: 2]), .DIB(din[6*i+2 +: 2]),
+            .DIC(din[6*i+4 +: 2]), .DID(2'b00),
+            .DOA(dout[6*i +: 2]), .DOB(dout[6*i+2 +: 2]),
+            .DOC(dout[6*i+4 +: 2]), .DOD()
+        );
+    end
+end else if (numwords_a == 64 && numwords_b == 64 &&
+             widthad_a == 6 && widthad_b == 6 &&
+             width_a == 58 && width_b == 58) begin : command64
+    // AXI command FIFOs. Match the simulation DPRAM's registered read
+    // address. A coincident write to that address occurs while the FIFO
+    // is empty. Its valid state is delayed by the FIFO's waddr_rr.
+    // Three independent read bits per RAM64M. Port D writes all planes.
+    localparam CHUNKS = (width_a + 2) / 3;
+    wire [CHUNKS*3-1:0] din;
+    wire [CHUNKS*3-1:0] dout;
+    reg [5:0] rd_addr = 6'b0;
+    assign din = {{(CHUNKS*3-width_a){1'b0}}, data_a};
+    assign q_b = dout[width_b-1:0];
+
+    always @(posedge clock)
+        rd_addr <= address_b;
+
+    genvar j;
+    for (j = 0; j < CHUNKS; j = j+1) begin : slice3
+        RAM64M ram (
+            .WCLK(clock), .WE(wren_a), .ADDRD(address_a),
+            .ADDRA(rd_addr), .ADDRB(rd_addr), .ADDRC(rd_addr),
+            .DIA(din[3*j]), .DIB(din[3*j+1]), .DIC(din[3*j+2]), .DID(1'b0),
+            .DOA(dout[3*j]), .DOB(dout[3*j+1]), .DOC(dout[3*j+2]), .DOD()
+        );
+    end
+end else begin : standard
 wire [0:0] byteena_a;
 
 assign byteena_a[0] = wren_a;
@@ -102,5 +163,8 @@ xpm_memory_sdpram_inst
                            // synchronously write only bits [15-8] of dina when WRITE_DATA_WIDTH_A
                            // is 32, wea would be 4'b0010.
 );
+
+end
+endgenerate
 
 endmodule

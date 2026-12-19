@@ -122,7 +122,9 @@ end process;
 
 wrdata(vaccumulator_width_c+iregister_width_c-1 downto vaccumulator_width_c) <= std_logic_vector(iregister); 
 
-GEN1: IF (2**(xreg_depth_c+1)) > (min_mem_depth_c/2) GENERATE
+-- Keep the 256-word accumulator on the main clock. The shallow
+-- DP and integer tables use LUTRAM to recover the extra BRAMs.
+GEN1: IF xreg_depth_c+1 = 8 or (2**(xreg_depth_c+1)) > (min_mem_depth_c/2) GENERATE
 altsyncram_i : DPRAM_BE
    GENERIC MAP (
         numwords_a=>2**(xreg_depth_c+1),
@@ -143,7 +145,7 @@ altsyncram_i : DPRAM_BE
     );
 END GENERATE GEN1;
 
-GEN2: IF (2**(xreg_depth_c+1)) <= (min_mem_depth_c/2) GENERATE
+GEN2: IF xreg_depth_c+1 /= 8 and (2**(xreg_depth_c+1)) <= (min_mem_depth_c/2) GENERATE
 altsyncram_i : ramw
    GENERIC MAP (
         numwords_a=>2**(xreg_depth_c+1),

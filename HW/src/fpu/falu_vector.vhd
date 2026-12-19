@@ -93,23 +93,53 @@ SIGNAL output_addr:unsigned(sram_depth_c-1 DOWNTO 0);
 SIGNAL output_precision:unsigned(2 downto 0);
 SIGNAL output:fp32s_t(fpu_gen_max_c-1 downto 0);
 SIGNAL output_delay:fp32s_t(fpu_gen_max_c-1 downto 0);
-SIGNAL output_vector_delay:fpu_vector_t;
+SIGNAL write_vector:fpu_vector_t;
+SIGNAL write_last_be:std_logic_vector(fpu_data_width_c/8-1 downto 0);
+SIGNAL reduce_select,reduce_select_delay:std_logic_vector(1 downto 0);
 SIGNAL sum:fp32_t;
 SIGNAL max:fp32_t;
 SIGNAL C2:fp32s_t(fpu_gen_max_c-1 downto 0);
-SIGNAL output_last_be_delay:STD_LOGIC_VECTOR(fpu_data_width_c/8-1 downto 0);
 SIGNAL step:unsigned(sram_depth_c-1 DOWNTO 0);
 SIGNAL C:fp32_t;
 BEGIN
 
 output_opcode_out <= output_opcode_delay;
 
-output_vector_out <= (others=>'0') when (output_opcode_delay=register2_fpu_exe_fma_c or
-                                        output_opcode_delay=register2_fpu_exe_sum_c or
-                                        output_opcode_delay=register2_fpu_exe_max_c or
-                                        output_opcode_delay=register2_fpu_exe_group_max_c)
-                                    else
-                                        output_vector_delay;
+-- Resolve scalar/vector writeback and the reduction choice before the
+-- existing aggregate pipeline. The data and all control fields still
+-- reach the caller on the same cycle, including scalar reduction opcodes.
+process(output_opcode,output_vector,output_last_be)
+begin
+    write_vector <= output_vector;
+    write_last_be <= output_last_be;
+    reduce_select <= "00";
+    if output_opcode=register2_fpu_exe_fma_c or output_opcode=register2_fpu_exe_sum_c then
+        write_vector <= (others=>'0');
+        if output_vector/=0 then
+            reduce_select <= "01";
+            write_last_be <= (others=>'1');
+        end if;
+    elsif output_opcode=register2_fpu_exe_max_c or output_opcode=register2_fpu_exe_group_max_c then
+        write_vector <= (others=>'0');
+        if output_vector/=0 then
+            reduce_select <= "10";
+            write_last_be <= (others=>'1');
+        end if;
+    end if;
+end process;
+
+delay_reduce_select:delayv
+    generic map(
+        DEPTH=>AGGREGATE_LATENCY,
+        SIZE=>reduce_select'length
+    )
+    port map(
+        clock_in=>clock_in,
+        reset_in=>reset_in,
+        in_in=>reduce_select,
+        out_out=>reduce_select_delay,
+        enable_in=>'1'
+    );
 
 process(opcode_in,input_vector_in,step_in,C_in)
 begin
@@ -220,8 +250,8 @@ delay4_i:delayv
     port map(
         clock_in=>clock_in,
         reset_in=>reset_in,
-        in_in=>output_last_be,
-        out_out=>output_last_be_delay,
+        in_in=>write_last_be,
+        out_out=>output_last_be_out,
         enable_in=>'1'
     );
 
@@ -245,8 +275,8 @@ delay6_i:delayi
     port map(
         clock_in=>clock_in,
         reset_in=>reset_in,
-        in_in=>output_vector,
-        out_out=>output_vector_delay,
+        in_in=>write_vector,
+        out_out=>output_vector_out,
         enable_in=>'1'
     );
 
@@ -355,24 +385,15 @@ max_i:fpmax
         y_out=>max
     );
 
-process(output_opcode_delay,sum,output_delay,output_last_be_delay)
+process(reduce_select_delay,sum,max,output_delay)
 begin
-if((output_opcode_delay=register2_fpu_exe_fma_c or output_opcode_delay=register2_fpu_exe_sum_c) 
-    and output_vector_delay/=0) then
-    FOR I in 0 to fpu_gen_max_c-1 LOOP
-        output_out(I) <= sum;
-    END LOOP;
-    output_last_be_out <= (others=>'1');
-elsif((output_opcode_delay=register2_fpu_exe_max_c or output_opcode_delay=register2_fpu_exe_group_max_c) 
-    and output_vector_delay/=0) then
-    FOR I in 0 to fpu_gen_max_c-1 LOOP
-        output_out(I) <= max;
-    END LOOP;
-    output_last_be_out <= (others=>'1');
-else
-    output_out <= output_delay; 
-    output_last_be_out <= output_last_be_delay;
-end if;
+    if reduce_select_delay(0)='1' then
+        output_out <= (others=>sum);
+    elsif reduce_select_delay(1)='1' then
+        output_out <= (others=>max);
+    else
+        output_out <= output_delay;
+    end if;
 end process;
 
 process(C2_in)

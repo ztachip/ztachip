@@ -227,7 +227,8 @@ SIGNAL gen_read_share_r:std_logic;
 -- channel to keep the component interfaces (and ztachip_pkg) unchanged:
 --   [register_file_depth_c-1:vector_depth_c] = aligned low-pair BRAM address
 --   bit 1 = high/low half of the original DP source address
---   bit 0 = valid PACK32 read (before ALU-read arbitration)
+--   bit 0 = valid PACK32 read for VM1 (dp_rd_vm = 0)
+--   bit 2 = valid PACK32 read for VM2 (dp_rd_vm = 1)
 -- The regular DP port-2 BRAM address is preselected in gen_rd_addr_r.
 SIGNAL gen_rd_predecoded_r:std_logic_vector(register_file_depth_c-1 downto 0);
 SIGNAL gen_read_scatter_cnt_r:unsigned(core_vector_depth_c-1 downto 0);
@@ -667,8 +668,8 @@ begin
          -- Move all PACK32 address calculations BEFORE the address register.
          -- The two physical BRAM read addresses are generated from the same
          -- request and captured on the same edge as the original gen_rd_addr_r.
-         -- Upper bits carry the aligned low-pair word address; bits 1:0 carry
-         -- the predecoded half and PACK32 enable, respectively.
+         -- Use the three intra-vector bits for the half and two page
+         -- enables. Decode read validity and VM before the 4 ns path.
          gen_rd_predecoded_r(register_file_depth_c-1 downto vector_depth_c) <=
             dp_rd_addr(register_file_depth_c-1 downto vector_depth_c) and
             (not dp_read_step(register_file_depth_c-1 downto vector_depth_c));
@@ -680,7 +681,13 @@ begin
          end if;
          if read='1' and dp_read_data_type=dp_data_type_pack32_c and
             dp_read_data_flow/=std_logic_vector(to_unsigned(data_flow_direct_c,data_flow_t'length)) then
-            gen_rd_predecoded_r(0) <= '1';
+            -- instr_decoder2 samples tid_valid1 and vm_r on this same
+            -- edge. Its registered enable and VM pass through instr_dispatch2
+            -- without a further delay. Resolve the per-VM X1 port collision
+            -- here, before the 1x-to-2x RAM address path. A concurrent ALU
+            -- read to the other VM must not suppress the PACK32 request.
+            gen_rd_predecoded_r(0) <= (not dp_rd_vm) and (not (tid_valid1 and (not vm_r)));
+            gen_rd_predecoded_r(2) <= dp_rd_vm and (not (tid_valid1 and vm_r));
          end if;
          gen_read_scatter_cnt_r <= read_scatter_cnt;
          gen_read_scatter_vector_r <= read_scatter_vector;
@@ -1226,7 +1233,9 @@ result_vector <= rd_x1_vector1 or rd_x2_vector1;
 -- Register files can be accessed by ALU units or DP engine.
 -----
 
-register_bank_i: register_bank port map(
+register_bank_i: register_bank
+    generic map(PACK32_ARBITRATED=>true)
+    port map(
         clock_in => clock_in,
         clock_x2_in => clock_x2_in,
         reset_in => reset_in,

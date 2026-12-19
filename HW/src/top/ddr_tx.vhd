@@ -122,6 +122,17 @@ SIGNAL write_next_addr_r:std_logic_vector(ddr_bus_width_c-1 downto 0);
 
 SIGNAL w_mask:STD_LOGIC_VECTOR(ddr_vector_width_c-1 downto 0);
 
+-- Fixed-distance stages for the DDR write alignment barrel shifter.
+type write_align_data_t is array (0 to ddr_vector_depth_c) of
+    std_logic_vector(2*ddr_data_width_c-1 downto 0);
+type write_align_mask_t is array (0 to ddr_vector_depth_c) of
+    std_logic_vector(2*ddr_vector_width_c-1 downto 0);
+
+signal write_align_data : write_align_data_t;
+signal write_align_mask : write_align_mask_t;
+signal write_length_mask : std_logic_vector(ddr_vector_width_c-1 downto 0);
+
+
 SIGNAL write_complete:STD_LOGIC;
 SIGNAL write_over_complete:STD_LOGIC;
 SIGNAL write_flush_r:STD_LOGIC;
@@ -340,24 +351,50 @@ else
 end if;
 end process;
 
-process(write_data_r,write2,write_addr_in,write_data_in,write_vector_in)
-variable I:integer;
+-- Decode the transfer size. Only the original legal vector encodings
+-- (2**J-1) update data; other encodings retain write_data_r.
+-- This mask intentionally does not use write_end_in: the existing
+-- byte-enable logic separately handles the end of a transfer.
+process(write_vector_in)
+variable mask_v:std_logic_vector(ddr_vector_width_c-1 downto 0);
 begin
-write_data <= write_data_r;
-if(write2='1') then
-    FOR I in 0 to ddr_vector_width_c-1 LOOP
-        if(I=to_integer(unsigned(write_addr_in(ddr_vector_depth_c-1 downto 0)))) then
-            FOR J in 0 to ddr_vector_depth_c LOOP
-                if unsigned(write_vector_in)=to_unsigned(2**J-1,write_vector_in'length) then
-                    write_data(ddr_data_width_c/(2**(ddr_vector_depth_c-J))+I*data_width_c-1 downto I*data_width_c) <= write_data_in(ddr_data_width_c/(2**(ddr_vector_depth_c-J))-1 downto 0);
-                    exit;
-                end if;
-            END LOOP;
-            exit;
+    mask_v := (others=>'0');
+    for J in 0 to ddr_vector_depth_c loop
+        if unsigned(write_vector_in)=to_unsigned(2**J-1,write_vector_in'length) then
+            mask_v(2**J-1 downto 0) := (others=>'1');
         end if;
-    END LOOP;
-end if;
+    end loop;
+    write_length_mask <= mask_v;
 end process;
+
+-- Shift the data and lane mask in parallel. Each address bit controls
+-- just one fixed-distance stage, rather than a priority mux for each
+-- possible combination of byte offset and vector size.
+write_align_data(0) <= std_logic_vector(to_unsigned(0,ddr_data_width_c)) & write_data_in;
+write_align_mask(0) <= std_logic_vector(to_unsigned(0,ddr_vector_width_c)) & write_length_mask;
+
+GEN_WRITE_ALIGN: for J in 0 to ddr_vector_depth_c-1 generate
+    constant shift_lanes_c:integer:=2**J;
+    constant shift_bits_c:integer:=shift_lanes_c*data_width_c;
+begin
+    write_align_data(J+1) <=
+        std_logic_vector(shift_left(unsigned(write_align_data(J)),shift_bits_c))
+        when write_addr_in(J)='1' else write_align_data(J);
+
+    write_align_mask(J+1) <=
+        std_logic_vector(shift_left(unsigned(write_align_mask(J)),shift_lanes_c))
+        when write_addr_in(J)='1' else write_align_mask(J);
+end generate GEN_WRITE_ALIGN;
+
+-- Merge only the selected lanes, including any spill into the next word.
+-- No registers or clock cycles are added.
+GEN_WRITE_MERGE: for I in 0 to 2*ddr_vector_width_c-1 generate
+begin
+    write_data((I+1)*data_width_c-1 downto I*data_width_c) <=
+        write_align_data(ddr_vector_depth_c)((I+1)*data_width_c-1 downto I*data_width_c)
+        when write2='1' and write_align_mask(ddr_vector_depth_c)(I)='1' else
+        write_data_r((I+1)*data_width_c-1 downto I*data_width_c);
+end generate GEN_WRITE_MERGE;
 
 process(clock_in,reset_in)
 begin

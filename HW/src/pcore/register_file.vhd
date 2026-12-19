@@ -31,6 +31,9 @@ use IEEE.numeric_std.all;
 use work.ztachip_pkg.all;
 
 ENTITY register_file IS
+   -- The PCORE can register VM priority with its PACK32 descriptor.
+   -- Other users retain the original local arbitration by default.
+   GENERIC (PACK32_ARBITRATED : boolean := false);
    PORT( 
         SIGNAL clock_in                : IN STD_LOGIC;
         SIGNAL clock_x2_in             : IN STD_LOGIC;
@@ -60,7 +63,7 @@ ENTITY register_file IS
         SIGNAL dp_rd_data_flow_in      : IN data_flow_t;
         SIGNAL dp_rd_data_type_in      : IN dp_data_type_t;
         -- Registered predecoded PACK32 address: upper bits = low-pair BRAM
-        -- address, bit 1 = original-address half, bit 0 = PACK32 enable.
+        -- address, bit 1 = half, bit 0 = valid PACK32 read for this page.
         SIGNAL dp_rd_pair_stride_in    : IN STD_LOGIC_VECTOR(register_file_depth_c-1 DOWNTO 0);
         SIGNAL dp_rd_stream_in         : IN std_logic;
         SIGNAL dp_rd_stream_id_in      : stream_id_t;
@@ -188,9 +191,11 @@ wr_lane <= wr_lane_in when (wr_en_in='1') else (others=>'1');
 
 -- Set write data ans its byteena
 
--- Only ALU/DP port arbitration remains on the BRAM address path.
--- There is no PACK32 mode decode, pair alignment or stride arithmetic here.
-pack32 <= dp_rd_pair_stride_in(0) and dp_read_in and (not rd_en_in);
+-- In the PCORE, bit 0 already accounts for ALU priority for this VM.
+-- This leaves three data bits and three select bits per final address
+-- bit (PACK32, toggle_1x and toggle_2x), which fit in one 6-input LUT.
+pack32 <= dp_rd_pair_stride_in(0) when PACK32_ARBITRATED else
+          dp_rd_pair_stride_in(0) and (not rd_en_in);
 
 rd_x1_addr <= dp_rd_pair_stride_in(register_file_depth_c-1 downto vector_depth_c)
               when pack32='1'

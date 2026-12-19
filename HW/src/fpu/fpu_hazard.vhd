@@ -35,7 +35,8 @@ use work.config.all;
 
 ENTITY fpu_hazard IS
     GENERIC (
-        JOB         : integer -- Which FPU job that this object is tracking
+        JOB         : integer;
+        READ_PORTS  : positive := 1
     );
     port(
         SIGNAL clock_in             : IN STD_LOGIC;
@@ -54,9 +55,10 @@ ENTITY fpu_hazard IS
         SIGNAL fpu_job_in           : IN fpu_job_t;
         -- Is the current JOB still active
         SIGNAL busy_out             : OUT STD_LOGIC;
-        -- Check for hazard read access
-        SIGNAL hazard_raddr_in      : IN std_logic_vector(sram_depth_c-1 downto 0);
-        SIGNAL hazard_out           : OUT STD_LOGIC
+        -- One shared pending-write range, READ_PORTS independent probes.
+        -- Probe 0 occupies the least significant sram_depth_c bits.
+        SIGNAL hazard_raddr_in      : IN std_logic_vector(READ_PORTS*sram_depth_c-1 downto 0);
+        SIGNAL hazard_out           : OUT std_logic_vector(READ_PORTS-1 downto 0)
     );
 END fpu_hazard;
 
@@ -100,22 +102,17 @@ waddr <= waddr_in(waddr_in'length-1 downto fpu_vector_depth_c);
 
 fpu_waddr <= fpu_waddr_in(fpu_waddr_in'length-1 downto fpu_vector_depth_c);
 
--------
--- Check for raddr is in harzard zone
--- Are there outstanding write to the same address accessed by raddr
--------
-
-process(active,hazard_raddr_in,startAddr_rrr,endAddr_r)
-variable raddr_v:std_logic_vector(sram_depth_c-fpu_vector_depth_c-1 downto 0);
+-- Compare in units of FPU vectors, exactly as for the write addresses.
+-- None of the probes depends on the operand arbiter or downstream ready.
+probes: for P in 0 to READ_PORTS-1 generate
+    constant base : natural := P*sram_depth_c;
+    signal block_addr : unsigned(startAddr_rrr'range);
 begin
-    raddr_v := hazard_raddr_in(hazard_raddr_in'length-1 downto fpu_vector_depth_c);
-    IF ((active='1') and 
-        (unsigned(raddr_v) >= unsigned(startAddr_rrr)) and (unsigned(raddr_v) <= unsigned(endAddr_r))) then
-        hazard_out <= '1';
-    else
-        hazard_out <= '0';
-    END IF;
-end process;
+    block_addr <= unsigned(hazard_raddr_in(base+sram_depth_c-1 downto base+fpu_vector_depth_c));
+    hazard_out(P) <= '1' when active='1' and
+                              block_addr>=unsigned(startAddr_rrr) and
+                              block_addr<=unsigned(endAddr_r) else '0';
+end generate probes;
 
 process(clock_in,reset_in)
 variable startAddr_v:STD_LOGIC_VECTOR(sram_depth_c-fpu_vector_depth_c-1 DOWNTO 0);

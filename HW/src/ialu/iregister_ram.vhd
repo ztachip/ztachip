@@ -109,6 +109,27 @@ begin
     end if;
 end process;
 
+-- At 32 rows, each byte can use a small independent dual-port RAM.
+-- Keep the existing write registers and the one-cycle read contract.
+gen_shallow: if DEPTH=5 generate
+   gen_byte: for i in 0 to WIDTH/8-1 generate
+      signal write_byte : std_logic;
+   begin
+      write_byte <= wren1_r and wrbyteena1_r(i);
+      byte_i: DPRAM
+         generic map (
+            numwords_a=>2**DEPTH, numwords_b=>2**DEPTH,
+            widthad_a=>DEPTH, widthad_b=>DEPTH, width_a=>8, width_b=>8
+         )
+         port map (
+            clock=>clock_in, address_a=>wraddress1_r, address_b=>rdaddress1_in,
+            wren_a=>write_byte, data_a=>data1_r(8*i+7 downto 8*i),
+            q_b=>q1_out(8*i+7 downto 8*i)
+         );
+   end generate;
+end generate;
+
+gen_deep: if DEPTH/=5 generate
 altsyncram_i:ramw
    GENERIC MAP (
         numwords_a=>2**DEPTH,
@@ -129,4 +150,6 @@ altsyncram_i:ramw
         address_b=>rdaddress1_in
     );
     
+end generate;
+
 END behavior;
