@@ -397,6 +397,9 @@ PAGER_JS = """
     }
     // index of the section being read, or -1 while above the first heading
     function here() {
+        // With the sidebar hidden the toolbar sits above the reading column.
+        OFF = document.body.classList.contains('nav-hidden') ? 56 : 12;
+        CUR = OFF + 28;
         var y = window.pageYOffset + CUR, at = -1;
         for (var i = 0; i < heads.length; i++) {
             if (top(heads[i]) <= y) { at = i; }
@@ -542,6 +545,93 @@ HERO_LOGO = logo('#ffffff', '#2fd3c0').replace(
 FAVICON = 'data:image/svg+xml,' + quote(logo('#454f5f', '#2fd3c0'))
 
 
+LANDING_CSS = """
+.feature { grid-column:1/-1; display:flex; align-items:center; gap:22px;
+    color:#0b2545; background:#ebfaf7; border:1px solid #80d0c3;
+    border-radius:12px; padding:22px 24px; text-decoration:none; }
+.feature strong, .feature small { display:block; }
+.feature strong { font-size:26px; line-height:1.25; margin:0 0 6px; }
+.feature small { font-size:16px; line-height:1.5; max-width:600px; }
+.feature .action { flex:none; padding:16px 24px; font-weight:bold; border-radius:8px;
+    background:#0b2545; color:white; margin-left:auto; }
+.feature .action span { color:#2fd3c0; margin-left:10px; }
+.feature:hover .action, .feature:focus-visible .action { background:#00645b; }
+@media(max-width:740px) {
+    .page { padding:14px; }
+    .cards { grid-template-columns:minmax(0,1fr); margin-top:16px; }
+    .feature { display:block; padding:18px; }
+    .feature .action { display:block; margin-top:16px; text-align:center; }
+    .hero { padding:24px 16px; }
+    .hero h1 { font-size:28px; }
+}
+"""
+
+# Keep the complete command reference searchable with the browser's Find.
+GUIDE_CSS = """
+.main { max-width:900px; padding-bottom:64px; overflow-wrap:anywhere; }
+.main h1, .main h2, .main h3 { color:#0b2545; }
+.main h1 { font-size:clamp(31px,4vw,44px); letter-spacing:-.03em; }
+.main h2 { margin-top:42px; padding-top:16px; border-top:3px solid #138577;
+    border-bottom:0; }
+.main h3 { margin-top:32px; }
+.main h1 + p { font-size:19px; }
+.main img { display:block; margin:12px auto; }
+.main img[src$=".svg"] { width:100%; }
+.main pre { background:#102942; border:0; padding:16px; line-height:1.4; }
+.main pre code { color:#ecf7fb; }
+.main table { font-size:16px; width:100%; }
+.main th { background:#ecf3f8; color:#0b2545; }
+.main td { padding:9px 12px; }
+.main tr:nth-child(odd) td { background:#f8fafc; }
+.side { background:#0b2545; }
+.side .plate { background:#2fd3c0; }
+.side > ul { padding:0; margin-left:0; }
+.side > ul > li { margin-top:12px; font-weight:bold; }
+.side ul ul a { color:#d5e4f1; }
+.side ul ul ul { display:none; }
+.side a:focus-visible, .side a:hover { color:#62e8d6; }
+body.nav-hidden .navbar { inset:0 0 auto; padding:10px; background:#fff;
+    border-bottom:1px solid #d8dce0; }
+body.nav-hidden .main { padding-top:52px; margin:0 auto; }
+body.nav-hidden .main [id] { scroll-margin-top:54px; }
+@media(max-width:640px) {
+    .main { font-size:16px; padding-inline:14px; }
+    .main h1 { font-size:clamp(23px,7.3vw,31px); }
+    .main h2 { font-size:22px; }
+    .main h1 + p { font-size:17px; }
+    .main table { font-size:14px; }
+    .main th, .main td { padding:6px; }
+    .main td:first-child:has(code) { width:36%; }
+    .main code { font-size:13px; }
+    .main pre { padding:12px; }
+}
+@media print {
+    .navbar, .side { display:none; }
+    .main { padding:0; max-width:none; }
+    .main pre { white-space:pre-wrap; background:white; }
+    .main pre code { color:black; }
+    h1,h2,h3,h4 { break-after:avoid; }
+    tr,pre,img { break-inside:avoid; }
+}
+"""
+
+# Old Getting Started links to the PC walkthrough. The porting chapter
+# still owns some 4.x aliases, so forward only the moved PC bookmarks.
+PC_REDIRECT = """
+<script>
+(function () {
+    function followPCLink() {
+        if (/^#4(-running-ztachip-in-pc-simulation-mode|[1-9][0-9]?-(?!porting-))/.test(location.hash)) {
+            location.replace('AI.html' + location.hash);
+        }
+    }
+    window.addEventListener('hashchange', followPCLink);
+    followPCLink();
+})();
+</script>
+"""
+
+
 def build_landing(body):
     """Lay the landing page out as a hero panel above a grid of cards."""
     hero = re.search(r'(<h1[^>]*>.*?</h1>)\s*(<p>.*?</p>)', body, re.S)
@@ -552,6 +642,11 @@ def build_landing(body):
     out = [f'<div class="hero">{HERO_LOGO}{hero.group(1)}{hero.group(2)}</div>',
            '<div class="cards">']
     for href, title, desc in cards:
+        if href == 'AI.html':
+            out.append(f'<a class="feature" href="{href}">'
+                       f'<span><strong>{title}</strong><small>{desc}</small></span>'
+                       '<span class="action">Build with AI <span aria-hidden="true">&#8594;</span></span></a>')
+            continue
         # the guide that gets a reader running is highlighted
         cls = 'card start' if 'GettingStarted' in href else 'card'
         out.append(f'<a class="{cls}" href="{href}">'
@@ -646,9 +741,10 @@ for src in sources:
     def fix(path, is_image=False):
         if path.startswith(('http', '#', 'mailto:')):
             return path
-        base = os.path.basename(path)
+        link, separator, fragment = path.partition('#')
+        base = os.path.basename(link)
         if base in doc_names:                    # another document
-            return doc_names[base]
+            return doc_names[base] + separator + fragment
         target = repo_path(path)
         if is_image:                             # copy it in beside the pages
             name = target.replace(os.sep, '_')
@@ -682,22 +778,29 @@ for src in sources:
     # the launcher is the navigation; it needs no panel of its own
     panel = ('' if os.path.basename(src) == 'index.md'
              else sidebar(body, html.escape(title)))
+    extra_css = ''
+    guide = os.path.basename(src) == 'AI.md'
     if os.path.basename(src) == 'index.md':
         body = build_landing(body)
+        extra_css = LANDING_CSS
+    elif guide:
+        extra_css = GUIDE_CSS
 
     if panel:
-        if PAGED:
+        if PAGED and not guide:
             body, step = paginate(body), PAGED_JS
         else:
             step = PAGER_JS if PAGER else ''
         body = (f'<div class="layout">{panel}'
                 f'<div class="main">{nav_bar(home)}{body}</div></div>'
                 f'{NAV_JS}{step}')
+        if os.path.basename(src) == 'GettingStarted.md' and 'AI.md' in doc_names:
+            body += PC_REDIRECT
     else:
         body = f'<div class="page">{body}</div>'
     dest = os.path.join(out_dir, doc_names[os.path.basename(src)])
     open(dest, 'w', encoding='utf-8').write(
-        PAGE.format(title=html.escape(title), css=CSS, side=SIDE,
+        PAGE.format(title=html.escape(title), css=CSS, side=SIDE + extra_css,
                     favicon=FAVICON, body=body))
     print(f'  {dest}')
 

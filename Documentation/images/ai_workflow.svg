@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 364" role="img" aria-labelledby="title desc">
+  <title id="title">One Canny input and two implementations</title>
+  <desc id="desc">Feed the same pixels to a CPU reference and an FPGA kernel. Check both edge maps against the saved file. Investigate any difference before timing the kernel.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#43667d"/></marker>
+    <style>
+      text{font-family:Arial,sans-serif;text-anchor:middle;fill:#0b2545;font-size:19px}
+      .heading{font-weight:bold;font-size:23px}.light{fill:white}
+      .line{fill:none;stroke:#43667d;stroke-width:2.4;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="800" height="364" rx="16" fill="#f1f6fa"/>
+  <rect x="132" y="18" width="536" height="56" rx="9" fill="#0b2545"/>
+  <text x="400" y="53" class="light">200 × 200 grayscale pixels  ·  thresholds 81 and 163</text>
+  <path class="line" d="M400 74v17H204v19"/><path class="line" d="M400 91h196v19"/>
+  <rect x="24" y="114" width="360" height="92" rx="10" fill="#fff" stroke="#88aecb" stroke-width="2"/>
+  <text x="204" y="151" class="heading">PC reference</text><text x="204" y="181">C++ graph → canny_ref.c</text>
+  <rect x="416" y="114" width="360" height="92" rx="10" fill="#dcf7f2" stroke="#309c8e" stroke-width="2"/>
+  <text x="596" y="151" class="heading">FPGA kernel</text><text x="596" y="181">C++ graph → canny.m + canny.p</text>
+  <path class="line" d="M204 206v20h196v20"/><path fill="none" stroke="#43667d" stroke-width="2.4" d="M596 206v20H400"/>
+  <rect x="86" y="250" width="628" height="55" rx="9" fill="#0b2545"/>
+  <text x="400" y="284" class="light">Compare all 40,000 bytes with canny_200_out.bin</text>
+  <text x="400" y="340" style="font-weight:bold;fill:#00645b">Match → time the kernel   ·   Mismatch → find the first difference</text>
+</svg>

@@ -3,12 +3,13 @@
 A multicore, data-aware, embedded RISC-V accelerator for edge vision and AI inference.
 Fully open source — hardware and software — under the Apache 2.0 license.
 
-### [Getting Started with ztachip on an FPGA or PC](GettingStarted.md)
+### [From C++ to FPGA with AI](AI.md)
 
-Build the vision and AI demos for the Digilent Arty A7, or start at Section 4
-to run the chatbot on a Windows or Linux PC. The guide covers PC requirements,
-model generation, CMake builds and a sample conversation about a photo.
-It also includes FPGA benchmarks, porting instructions and RTL simulation.
+Build a C++ application on your PC with an AI agent. Accelerate one kernel at a time and check the results in VS Code with GDB.
+
+### [Getting Started with ztachip on an FPGA](GettingStarted.md)
+
+Build the vision and AI demos for the Digilent Arty A7, program the FPGA and run the demos. Includes benchmarks, porting instructions and RTL simulation.
 
 ### [Technical Overview](Overview.md)
 

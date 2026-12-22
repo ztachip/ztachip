@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 368" role="img" aria-labelledby="title desc">
+  <title id="title">Two ways to use the same GDB commands</title>
+  <desc id="desc">A developer in VS Code or an agent in a shell uses one GDB session. GDB reads symbols from the matching ELF on the host and accesses hardware over OpenOCD and JTAG.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#43667d"/></marker>
+    <style>
+      text{font-family:Arial,sans-serif;text-anchor:middle;fill:#0b2545;font-size:19px}
+      .head{font-weight:bold;font-size:22px}.line{fill:none;stroke:#43667d;stroke-width:2.4;marker-end:url(#arrow)}
+      .box{fill:white;stroke:#88aecb;stroke-width:2}
+    </style>
+  </defs>
+  <rect width="800" height="368" rx="16" fill="#f1f6fa"/>
+  <rect class="box" x="20" y="20" width="363" height="74" rx="9"/>
+  <text x="201" y="50" class="head">Developer</text><text x="201" y="77">VS Code terminal</text>
+  <rect class="box" x="417" y="20" width="363" height="74" rx="9"/>
+  <text x="598" y="50" class="head">AI agent</text><text x="598" y="77">Command-line session</text>
+  <path class="line" d="M201 94v18h199v18"/><path fill="none" stroke="#43667d" stroke-width="2.4" d="M598 94v18H400"/>
+  <rect x="116" y="134" width="568" height="58" rx="9" fill="#0b2545"/>
+  <text x="400" y="170" class="head" style="fill:white">One RISC-V GDB session + zta.py</text>
+  <path class="line" d="M201 192v69"/><path class="line" d="M598 192v69"/>
+  <rect x="123" y="209" width="156" height="31" fill="#f1f6fa"/><text x="201" y="231">Local files</text>
+  <rect x="496" y="209" width="204" height="31" fill="#f1f6fa"/><text x="598" y="231">OpenOCD + JTAG</text>
+  <rect class="box" x="20" y="265" width="363" height="82" rx="9"/>
+  <text x="201" y="297" class="head">ELF and generated C</text><text x="201" y="326">Line maps, types and symbols</text>
+  <rect x="417" y="265" width="363" height="82" rx="9" fill="#dcf7f2" stroke="#309c8e" stroke-width="2"/>
+  <text x="598" y="297" class="head">FPGA</text><text x="598" y="326">Trace, SRAM and PCORE state</text>
+</svg>

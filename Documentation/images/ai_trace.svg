@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 276" role="img" aria-labelledby="title desc">
+  <title id="title">Example of a 100-cycle observation window</title>
+  <desc id="desc">DDR reads from cycle 0 to 40. PCORE runs from 20 to 80. DDR writes from 70 to 100. Total overlap between PCORE and DDR is 30 cycles.</desc>
+  <style>
+    text{font-family:Arial,sans-serif;fill:#0b2545;font-size:19px}
+    .tick{text-anchor:middle}.label{font-weight:bold}.bar text{text-anchor:middle;fill:white;font-weight:bold}
+  </style>
+  <rect width="800" height="276" rx="16" fill="#f1f6fa"/>
+  <text x="24" y="36" class="label">Cycle</text>
+  <g class="tick">
+    <text x="160" y="36">0</text><text x="280" y="36">20</text><text x="400" y="36">40</text>
+    <text x="580" y="36">70</text><text x="640" y="36">80</text><text x="760" y="36">100</text>
+  </g>
+  <path d="M160 48v173M280 48v173M400 48v173M580 48v173M640 48v173M760 48v173" stroke="#9cb1c1" stroke-dasharray="4 3"/>
+  <path d="M280 51h120v169H280zM580 51h60v169h-60z" fill="#a6e5db"/>
+  <text class="label" x="24" y="88">DDR read</text>
+  <text class="label" x="24" y="145">PCORE</text>
+  <text class="label" x="24" y="202">DDR write</text>
+  <rect x="160" y="61" width="240" height="40" rx="5" fill="#245787"/>
+  <rect x="280" y="118" width="360" height="40" rx="5" fill="#00756a"/>
+  <rect x="580" y="175" width="180" height="40" rx="5" fill="#245787"/>
+  <g class="bar"><text x="280" y="88">40 cycles</text><text x="460" y="145">60 cycles</text><text x="670" y="202">30 cycles</text></g>
+  <rect x="161" y="238" width="23" height="19" rx="3" fill="#a6e5db"/>
+  <text x="195" y="254">PCORE and DDR overlap for 20 + 10 = 30 cycles</text>
+</svg>

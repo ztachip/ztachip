@@ -89,5 +89,5 @@ $CLEAR and $QUIT are not commands in the board application.
   uintptr_t on the host, while job IDs stay 32 bits. The SPU lookup tables
   come from the same builder as the board. Timings reflect the host CPU.
 
-See [Getting Started, section 4](../../Documentation/GettingStarted.md#4-running-ztachip-in-pc-simulation-mode)
+See [From C++ to FPGA with AI](../../Documentation/AI.md#2-run-the-pc-simulator)
 for model export, VS Code and troubleshooting instructions.
