@@ -1006,7 +1006,7 @@ subtype log_type_t is std_logic_vector(1 downto 0);
 constant log_type_none_c:log_type_t:="00"; -- No log event
 constant log_type_dp_begin_c:log_type_t:="01"; -- Begin of a DP transfer command
 constant log_type_print_c:log_type_t:="10"; -- Debug print. Parameter point to a string 
-constant log_type_status_c:log_type_t:="11"; -- Log is full event. There may be some missing events after this
+constant log_type_status_c:log_type_t:="11"; -- Activity status snapshot
 
 ------
 -- Definition for log status.
@@ -1030,7 +1030,7 @@ constant log_status_ddr_write_busy_c:integer:=10; -- Write bus to DDR memory spa
 constant log_status_ddr_read_busy_c:integer:=11; -- Read bus from DDR memory space is busy
 constant log_status_fpu0_running_c:integer:=12; -- FPU from hart#0 is busy
 constant log_status_fpu1_running_c:integer:=13; -- FPU from hart#1 is busy
-constant log_status_empty_c:integer:=14; -- instruction FIFO is empty
+constant log_status_reserved_c:integer:=14; -- reserved, always zero
 
 ----------------
 -- DP instruction format
@@ -1059,7 +1059,13 @@ end record;
 
 -- dp_instruction_t width
 
-constant dp_instruction_width_c :integer:=(57*dp_addr_width_c+2*dp_full_addr_width_c+2*dp_data_model_t'length+14*2+3*2+2*dp_bus_id_t'length+2*dp_data_type_t'length+2*1+dp_condition_t'length+dp_opcode_t'length+1+mcast_width_c+2*data_width_c+1+2+2+1+stream_id_t'length);
+constant dp_payload_width_c :integer:=(57*dp_addr_width_c+2*dp_full_addr_width_c+2*dp_data_model_t'length+14*2+3*2+2*dp_bus_id_t'length+2*dp_data_type_t'length+2*1+dp_condition_t'length+dp_opcode_t'length+1+mcast_width_c+2*data_width_c+1+2+2+1+stream_id_t'length);
+
+-- The high bits travel through both issue slots with the original command.
+-- A build without trace hardware retains the original instruction RAM width.
+subtype log_tag_t is std_logic_vector(15 downto 0);
+constant dp_instruction_width_c : integer := dp_payload_width_c +
+   boolean'pos(LOG_ENABLED) * log_tag_t'length;
 
 -- Array of dp_instruction_t
 
@@ -1090,7 +1096,8 @@ subtype register_t is unsigned(4 downto 0);
 
 subtype register2_t is unsigned(6 downto 0);
 
-subtype register_addr_t is std_logic_vector(register_t'length+register2_t'length+1-1 downto 0);
+-- Byte address 22:2, with the original register selector unchanged at 13:9.
+subtype register_addr_t is std_logic_vector(20 downto 0);
 
 constant register_ddr_bar_c                     :integer:=1;  -- Set DDR start window address
 constant register_dp_read_log_c                 :integer:=2;  -- Read LOG fifo
@@ -3272,6 +3279,11 @@ COMPONENT core IS
     PORT(SIGNAL clock_in                : IN STD_LOGIC;
         SIGNAL clock_x2_in              : IN STD_LOGIC;
         SIGNAL reset_in                 : IN STD_LOGIC;
+        xprobe_addr_in : in std_logic_vector(xreg_depth_c downto 0);
+        xprobe_sel_in  : in std_logic_vector(8 downto 0);
+        xprobe_pid_in  : in std_logic_vector(4 downto 0);
+        xprobe_en_in   : in std_logic;
+        xprobe_out     : out std_logic;
         -- DP interface
         SIGNAL dp_rd_addr_in            : IN STD_LOGIC_VECTOR(local_bus_width_c-1 DOWNTO 0);
         SIGNAL dp_rd_fork_in            : IN dp_fork_t;  
@@ -4436,6 +4448,7 @@ COMPONENT instr_decoder2 IS
         
         SIGNAL clock_in                             : IN STD_LOGIC;
         SIGNAL reset_in                             : IN STD_LOGIC;    
+        xprobe_addr_in : in std_logic_vector(xreg_depth_c downto 0);
         
         -- Signal received from previous stage
         
@@ -4610,6 +4623,11 @@ COMPONENT pcore IS
         SIGNAL clock_in                 : IN STD_LOGIC;
         SIGNAL clock_x2_in              : IN STD_LOGIC;
         SIGNAL reset_in                 : IN STD_LOGIC;    
+        xprobe_addr_in : in std_logic_vector(xreg_depth_c downto 0);
+        xprobe_sel_in  : in std_logic_vector(8 downto 0);
+        xprobe_pid_in  : in std_logic_vector(4 downto 0);
+        xprobe_en_in   : in std_logic;
+        xprobe_out     : out std_logic;
                 
         -- Instruction interface
         SIGNAL instruction_mu_in        : IN STD_LOGIC_VECTOR(mu_instruction_width_c-1 DOWNTO 0); -- instruction to dispatch
@@ -4685,6 +4703,11 @@ COMPONENT cell IS
         clock_in                     : IN STD_LOGIC;
         clock_x2_in                  : IN STD_LOGIC;
         reset_in                     : IN STD_LOGIC;
+        xprobe_addr_in : in std_logic_vector(xreg_depth_c downto 0);
+        xprobe_sel_in  : in std_logic_vector(8 downto 0);
+        xprobe_pid_in  : in std_logic_vector(4 downto 0);
+        xprobe_en_in   : in std_logic;
+        xprobe_out     : out std_logic;
 
         -- DP interface
 

@@ -41,6 +41,7 @@ ENTITY instr_decoder2 IS
         -- Global signal
         SIGNAL clock_in                         : IN STD_LOGIC;
         SIGNAL reset_in                         : IN STD_LOGIC;    
+        xprobe_addr_in : in std_logic_vector(xreg_depth_c downto 0);
         
         -- Signal received from previous stage
         SIGNAL instruction_mu_in                : IN STD_LOGIC_VECTOR(mu_instruction_width_c-1 DOWNTO 0); -- instruction to dispatch
@@ -779,7 +780,9 @@ BEGIN
             else
                 xreg_waddr_r <= (others=>'0');
                 result_waddr_r <= (others=>'0');
-                result_raddr_r <= (others=>'0');
+                -- The registered RAM address always gives the instruction priority.
+                -- During a bubble the local debug address normally holds zero.
+                result_raddr_r <= xprobe_addr_in;
                 mu_en1_r <= '0';
                 mu_opcode1_r <= (others=>'0');
                 mu_flag1_r <= '0';

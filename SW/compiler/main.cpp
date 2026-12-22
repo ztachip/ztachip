@@ -112,26 +112,30 @@ int main(int argc,char *argv[])
    }
 
 #if 1
-   if(argc < 3)
-   {
-      printf("\nError1: Usage compiler2 [-v] file1.m file2.p ");
-      return -1;
-   }
-   if(strcasecmp(argv[1],"-V")==0) {
-      firstArg=2;
-      M_VERBOSE=true;
-      if(argc < 4) {
-         printf("\nError1: Usage compiler2 [-v] file1.m file2.p ");
-         return -1;
+   bool expanded = false;
+   int traceModule = 0;
+   firstArg = 1;
+   while (firstArg < argc && argv[firstArg][0] == '-') {
+      if (strcasecmp(argv[firstArg], "-V") == 0)
+         M_VERBOSE = true;
+      else if (strcmp(argv[firstArg], "--expanded") == 0)
+         expanded = true;
+      else if (strncmp(argv[firstArg], "--trace-module=", 15) == 0) {
+         char *end;
+         long id = strtol(argv[firstArg] + 15, &end, 10);
+         if (*end || id < 1 || id > cMcore::MaxTraceModule) {
+            fprintf(stderr, "LOG_ID error: %s exceeds the valid module range 1..%d\n",
+                    argv[firstArg], cMcore::MaxTraceModule);
+            return 1;
+         }
+         traceModule = (int)id;
       }
-   } else {
-      firstArg=1;
-      M_VERBOSE=false;
-      if(argc < 3) {
-         printf("\nError1: Usage compiler2 [-v] file1.m file2.p ");
-         return -1;
-      }
+      else
+         error(-1, "Unknown option. Usage: compiler [-v] [--expanded] [--trace-module=N] file.m file.p");
+      firstArg++;
    }
+   if (argc - firstArg != 2)
+      error(-1, "Usage: compiler [-v] [--expanded] [--trace-module=N] file.m file.p");
    M_ISFLOAT=false;
    mfileInput[0]=0;
    mfileOutput[0]=0;
@@ -144,10 +148,13 @@ int main(int argc,char *argv[])
    {
       fname=argv[i];
       len=strlen(fname);
-      if(len < 3)
+      if(len < 3 || len >= (int)sizeof(pfileInput))
          error(-1,"Invalid filename");
       if(fname[len-1]=='m' && fname[len-2]=='.')
       {
+         // The longest derived suffix replaces .m with .p.img.
+         if (len + 4 >= (int)sizeof(pfileOutput2))
+            error(-1, "M-file path too long");
          if(mfileInput[0])
             error(-1,"Only one mfile can be specified");
          strcpy(mfileInput,argv[i]);
@@ -180,7 +187,7 @@ int main(int argc,char *argv[])
          error(-1,"Invalid file specified. Must .m and .p ");
    }
    if(pfileInput[0]==0 || mfileInput[0]==0)
-      printf("\nError2: Usage compiler2 file1.m file2.p config.xml");
+      error(-1, "Expected one .m and one .p file");
 
 #endif
    yyin=fopen(pfileInput,"r");
@@ -261,7 +268,7 @@ int main(int argc,char *argv[])
       printf("\n Parse fail \n");
    
    printf("Process m-file %s\n",mfileInput);
-   cMcore::Process(mfileInput,mfileOutput);
+   cMcore::Process(mfileInput, mfileOutput, expanded, traceModule);
    cMcore::GenExport(outfp);
    fprintf(outfp,".MODULE END\n");
    fclose(outfp);

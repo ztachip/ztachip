@@ -87,7 +87,7 @@ typedef struct
          unsigned int ddr_read:1;
          unsigned int fpu1:1;
          unsigned int fpu2:1;
-         unsigned int empty:1;
+         unsigned int reserved:1;
       } vm_status;
       struct {
          unsigned int type:2;
@@ -97,27 +97,22 @@ typedef struct
    } u;
 } ZTA_LOG_ENTRY;
 
-#define LOG_TIMESTAMP 17 // Must be the same as ztachip_pkt.vhd/log_timestamp_c
+#define LOG_TIMESTAMP 17 // Must be the same as ztachip_pkg.vhd/log_timestamp_c
 
-#define LOG_STATUS_MAX 15 //Must be the same as ztachip_pkt.vhd/log_status_max_c 
+#define LOG_STATUS_MAX 15 // Timestamp starts at bit 15
+#define LOG_STATUS_FIELDS 14 // Bit 14 is reserved
 
-static bool logEnable=false;
-
+// Capture starts enabled on the snapshot hardware. GDB can also change
+// it, so a firmware-only copy of the enable state would become stale.
 void ztaLogEnable() {
-   if(logEnable) 
-      return;
-   logEnable=true;
    ZTAM_GREG(0,REG_DP_RUN,0)=DP_OPCODE_LOG_ON+(DP_CONDITION_ALL_FLUSH<<3);
 }
 
 void ztaLogDisable() {
-   if(!logEnable)
-      return;
-   logEnable=false;
    ZTAM_GREG(0,REG_DP_RUN,0)=DP_OPCODE_LOG_OFF+(DP_CONDITION_ALL_FLUSH<<3);
 }
 
-// Flush log...
+// Drain the firmware cursor. This never erases the GDB snapshot history.
 
 void ztaLogFlush() {
    while((ZTAM_GREG(0,REG_READ_LOG,0)) != 0) {
@@ -148,7 +143,7 @@ static void printStatus(int timeDelta,uint32_t currStatus,uint32_t lastStatus) {
    } else {
       printf("           ");
    }
-   for(i=0;i < LOG_STATUS_MAX;i++) {
+   for(i=0;i < LOG_STATUS_FIELDS;i++) {
       if((i%2)==0 && i > 0)
          printf(" ");
       if(currStatus&(1<<i)) {
@@ -185,17 +180,15 @@ void ztaLogPrint() {
       if(logCmd.u.dw==0)
          break;
       if(!showBanner) {
-         printf("           XX PP SS PP SS DD FF E\r\n");
-         printf("           01 WR WR WR WR WR 01 0\r\n");
+         printf("           XX PP SS PP SS DD FF\r\n");
+         printf("           01 WR WR WR WR WR 01\r\n");
          showBanner=true;
       }
       logParm=ZTAM_GREG(0,REG_READ_LOG_TIME,0);
       switch(logCmd.u.general.type) {
          case ZTA_LOG_TYPE_DP_START:
             timestamp=(logParm>>LOG_STATUS_MAX);
-            timeDelta=(int)timestamp-(int)lastTime;
-            if(timeDelta < 0)
-               timeDelta+=0x100000;
+            timeDelta=(timestamp-lastTime)&((1u<<LOG_TIMESTAMP)-1u);
             lastTime=timestamp;
             printStatus(lastTimeValid?timeDelta:0,logParm,lastStatus);
             lastTimeValid=true;
@@ -220,9 +213,7 @@ void ztaLogPrint() {
             break;
          case ZTA_LOG_TYPE_STATUS:
             timestamp=(logParm>>LOG_STATUS_MAX);
-            timeDelta=(int)timestamp-(int)lastTime;
-            if(timeDelta < 0)
-               timeDelta+=0x100000;
+            timeDelta=(timestamp-lastTime)&((1u<<LOG_TIMESTAMP)-1u);
             lastTime=timestamp;
             printStatus(lastTimeValid?timeDelta:0,logParm,lastStatus);
             lastTimeValid=true;

@@ -36,6 +36,11 @@ ENTITY cell IS
     port(   clock_in                        : IN STD_LOGIC;
             clock_x2_in                     : IN STD_LOGIC;
             reset_in                        : IN STD_LOGIC;
+        xprobe_addr_in : in std_logic_vector(xreg_depth_c downto 0);
+        xprobe_sel_in  : in std_logic_vector(8 downto 0);
+        xprobe_pid_in  : in std_logic_vector(4 downto 0);
+        xprobe_en_in   : in std_logic;
+        xprobe_out     : out std_logic;
             -- DP interface
             SIGNAL dp_rd_vm_in              : IN STD_LOGIC;
             SIGNAL dp_wr_vm_in              : IN STD_LOGIC;
@@ -146,7 +151,17 @@ SIGNAL dp_read_stream_id_in_r:stream_id_t;
 SIGNAL dp_writedata_in_r:STD_LOGIC_VECTOR(core_data_width_c-1 DOWNTO 0);
 SIGNAL dp_config_in_r:STD_LOGIC;
 
+signal xprobe_data : std_logic_vector(pid_max_c-1 downto 0);
 BEGIN
+process(xprobe_data)
+    variable data : std_logic;
+begin
+    data := '0';
+    for i in xprobe_data'range loop
+        data := data or xprobe_data(i);
+    end loop;
+    xprobe_out <= data;
+end process;
 
 dp_readdata_out <= dp_readdata_r when dp_readena_r='1' else (others=>'Z');
 dp_readdata_vm_out <= dp_readdata_vm_r when dp_readena_r='1' else 'Z';
@@ -242,6 +257,11 @@ pcore_i: pcore
         clock_in => clock_in,
         clock_x2_in => clock_X2_in,
         reset_in => reset_in,
+        xprobe_addr_in => xprobe_addr_in,
+        xprobe_sel_in => xprobe_sel_in,
+        xprobe_pid_in => xprobe_pid_in,
+        xprobe_en_in => xprobe_en_in,
+        xprobe_out => xprobe_data(I),
 
         -- Instruction interface
 
@@ -306,6 +326,7 @@ pcore_i: pcore
 end generate GEN1;
 GEN2:
 if(CID*pid_max_c+I) >= pid_gen_max_c generate
+xprobe_data(I) <= '0';
 i_y_neg_out(I) <= '0';
 i_y_zero_out(I) <= '0';
 dp_readena(I) <= '0';

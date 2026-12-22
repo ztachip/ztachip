@@ -21,6 +21,8 @@ lex.yy.c : Lexer.l
 Parser.tab.c : Parser.y
 	bison -d $<
 
+main.o mcore.o mcore2.o: mcore.h
+
 %.o: %.cpp
 	$(CC) $(CFLAGS) -c -o $@ $<
 

@@ -74,8 +74,11 @@ SIGNAL valid2_r:std_logic;
 SIGNAL readdata1_r:STD_LOGIC_VECTOR(dp_instruction_width_c-1 downto 0);
 SIGNAL readdata2_r:STD_LOGIC_VECTOR(dp_instruction_width_c-1 downto 0);
 SIGNAL rdreq1_r:STD_LOGIC;
-SIGNAL rdreq2_r:STD_LOGIC;
-SIGNAL pause_r:STD_LOGIC;
+-- Decide which data to copy on the same edge that registers the requests.
+-- Only the two registered selects drive the wide instruction multiplexers.
+SIGNAL promote_r, refill_r : std_logic;
+attribute max_fanout : integer;
+attribute max_fanout of promote_r, refill_r : signal is 64;
 SIGNAL writeready:STD_LOGIC;
 SIGNAL pause:STD_LOGIC;
 SIGNAL readdata1_valid_r:STD_LOGIC;
@@ -169,8 +172,8 @@ begin
        readdata1_r <= (others=>'0');
        readdata2_r <= (others=>'0');
        rdreq1_r <= '0';
-       rdreq2_r <= '0';
-       pause_r <= '0';
+       promote_r <= '0';
+       refill_r <= '1';
        readdata1_valid_r <= '0';
        readdata2_valid_r <= '0';
     else
@@ -180,8 +183,11 @@ begin
            readdata1_r <= readdata1;
            readdata2_r <= readdata2;
            rdreq1_r <= rdreq1_in;
-           rdreq2_r <= rdreq2_in;
-           pause_r <= pause;
+           -- Use the incoming valid bits here, alongside the assignments
+           -- to valid1_r/valid2_r. An out-of-order read leaves slot 1 alone.
+           promote_r <= valid2 and ((valid1 and rdreq1_in) or
+                                    (not valid1 and not rdreq2_in));
+           refill_r <= (not valid1) or (not valid2) or pause;
            readdata1_valid_r <= valid1 and (not pause) and (not((not valid1) and valid2));
            readdata2_valid_r <= valid2 and (not pause) and (not((not valid1) and valid2));
         end if;
@@ -196,65 +202,14 @@ end process;
 -- There can only be 1 instruction executed out of order
 -----------------------------------------------------------------------------------------
 
-process(valid1_r,valid2_r,rdreq1_r,rdreq2_r,empty,readdata1_r,readdata2_r,readdata)
-begin
-rdreq <= '0';
-valid1 <= valid1_r;
-valid2 <= valid2_r;
-readdata1 <= readdata1_r;
-readdata2 <= readdata2_r;
-if valid1_r='1' and valid2_r='1' then
-   -- Both current and next instruction available
-   if rdreq1_r='1' then
-      -- Application just read current instruction
-      -- Make next instruction to be current instruction
-      -- Fetch next instruction with new one.
-      valid1 <= '1';
-      valid2 <= not empty;
-      readdata1 <= readdata2_r;
-      readdata2 <= readdata;
-      rdreq <= not empty;
-   elsif rdreq2_r='1' then
-      -- Application just read an instruction out of order
-      valid2 <= not empty;
-      readdata2 <= readdata;
-      rdreq <= not empty;
-   end if;
-elsif valid1_r='1' and valid2_r='0' then
-   -- current is available and next instruction NOT available
-   if rdreq1_r='1' then
-      valid1 <= '0';
-      valid2 <= not empty;
-      readdata2 <= readdata;
-      rdreq <= not empty;
-   else
-      valid2 <= not empty;
-      readdata2 <= readdata;
-      rdreq <= not empty;
-   end if;
-elsif valid1_r='0' and valid2_r='1' then
-   -- current is NOT available and next instruction available
-   if rdreq2_r='1' then
-      valid2 <= not empty;
-      readdata2 <= readdata;
-      rdreq <= not empty;
-      valid1 <= '0';
-   else
-      valid1 <= '1';
-      readdata1 <= readdata2_r;
-      valid2 <= not empty;
-      readdata2 <= readdata;
-      rdreq <= not empty;
-   end if;
-else
-   -- current is NOT available and next instruction NOT available
-   valid2 <= not empty;
-   readdata2 <= readdata;
-   rdreq <= not empty;
-   valid1 <= '0';
-end if;
-end process;
-
+-- Slot 1 holds its word until slot 2 moves up. Slot 2 can keep its
+-- word only if both slots were full and neither was read. Preserve
+-- lookahead data even when a slot is invalid.
+readdata1 <= readdata2_r when promote_r='1' else readdata1_r;
+readdata2 <= readdata when refill_r='1' else readdata2_r;
+valid1 <= (valid1_r and not rdreq1_r) or promote_r;
+valid2 <= (not empty) when refill_r='1' else valid2_r;
+rdreq <= refill_r and not empty;
 
 process(reset_in,clock_in)
 begin

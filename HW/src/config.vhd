@@ -108,15 +108,9 @@ constant MAX_TENSOR_LOG2_SIZE: integer:=26;
 
 
 ---------------------------------------------------------------
--- Enable hardware LOG
--- When hardware log is enabled then hardware actitives  
--- between >LOG_ON and >LOG_OFF of mcore directives are recorded
--- Hardware activites recorded include
---    PCORE execution status
---    Data transfer to/from PCORE/SCRATCH/DDR  
--- The traces are then printed by called to ztaLogPrint()
+-- Record accelerator activity continuously from reset. A GDB snapshot
+-- keeps the most recent 127 events readable while new events arrive.
 ---------------------------------------------------------------
-
-constant LOG_ENABLED:boolean:=FALSE;
+constant LOG_ENABLED:boolean:=TRUE;
 
 end;

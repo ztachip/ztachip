@@ -322,8 +322,169 @@ SIGNAL fpu_running_vm:STD_LOGIC_VECTOR(1 DOWNTO 0);
 SIGNAL fpu_exe:STD_LOGIC;
 SIGNAL fpu_exe2:STD_LOGIC;
 SIGNAL fpu_exe_vm:STD_LOGIC;
+-- Read-only debugger access to the idle PCORE read port. No DP commands,
+-- memory writes or additional RAM ports. All control comes from registers.
+constant inspect_enabled_c : boolean := work.config.LOG_ENABLED;
+signal inspect_sel, inspect_sel_r, inspect_valid_r, dp_host_read : std_logic;
+signal inspect_sub_r : unsigned(3 downto 0);
+signal inspect_host_r : std_logic_vector(31 downto 0);
+signal inspect_req_r : std_logic_vector(23 downto 0);
+signal inspect_data_r : std_logic_vector(127 downto 0);
+signal inspect_status_r : std_logic_vector(2 downto 0);
+signal inspect_count_r : unsigned(5 downto 0);
+signal inspect_check_r, inspect_issue_r, inspect_pending_r : std_logic;
+signal inspect_addr : std_logic_vector(local_bus_width_c-1 downto 0);
+signal inspect_idle : std_logic;
+signal xprobe_pending_r : std_logic;
+signal xprobe_data : std_logic;
+signal xprobe_pos_r : std_logic_vector(4 downto 0);
+signal xprobe_shift_r : std_logic_vector(31 downto 0);
+-- Eight clocks to settle the idle read address and existing RAM pipeline.
+-- Then one local selector register, four 4:1 stages and one core OR register.
+constant xprobe_start_c : natural := 8;
+constant xprobe_last_c : natural := xprobe_start_c + 6 + 31;
 BEGIN
 
+inspect_on: if inspect_enabled_c generate
+-- Register 14.4 is a safe capability probe on older hardware (FIFO count).
+-- Match the two-cycle DP and FPU response on the shared host return bus.
+inspect_sel <= '1' when unsigned(host_raddr(13 downto 2))=16#704# or
+                        unsigned(host_raddr(13 downto 4))=16#1C2# or
+                        unsigned(host_raddr(13 downto 2))=16#70C# else '0';
+host_readdata <= inspect_host_r when inspect_valid_r='1' else (others=>'Z');
+process(clock_in,reset_in)
+begin
+    if reset_in='0' then
+        inspect_sel_r <= '0';
+        inspect_valid_r <= '0';
+        inspect_sub_r <= (others=>'0');
+    elsif rising_edge(clock_in) then
+        inspect_sel_r <= host_rden and inspect_sel;
+        inspect_sub_r <= unsigned(host_raddr(5 downto 2));
+        inspect_valid_r <= inspect_sel_r;
+    end if;
+end process;
+
+process(clock_in)
+begin
+    if rising_edge(clock_in) then
+        -- Each result is captured before the 4:1 host word selector.
+        -- No readback selection logic on the DP data path.
+        if inspect_pending_r='1' and pcore_read_data_valid='1' then
+            inspect_data_r <= pcore_read_data(127 downto 0);
+        end if;
+        -- Bits arrive least significant first. Hold one word until
+        -- another XREGISTER request, independently of ordinary PCORE reads.
+        if xprobe_pending_r='1' then
+            xprobe_shift_r <= xprobe_data & xprobe_shift_r(31 downto 1);
+        end if;
+        case to_integer(inspect_sub_r) is
+            when 8  => inspect_host_r <= inspect_data_r(31 downto 0);
+            when 9  => inspect_host_r <= inspect_data_r(63 downto 32);
+            when 10 => inspect_host_r <= inspect_data_r(95 downto 64);
+            when 11 => inspect_host_r <= inspect_data_r(127 downto 96);
+            when 12 => inspect_host_r <= xprobe_shift_r;
+            when others =>
+                inspect_host_r <= x"5A51" & std_logic_vector(to_unsigned(pid_gen_max_c,8)) &
+                                  "0011" & inspect_req_r(23) & inspect_status_r;
+        end case;
+    end if;
+end process;
+
+-- The host alternates bit 23 to reject stale data. Bits 22 and 21 select
+-- the compact private layout and VM. Other fields use DP local addresses.
+inspect_addr <= inspect_req_r(21) & '0' & inspect_req_r(19) & "00" &
+                inspect_req_r(16 downto 3) & "000";
+inspect_idle <= '1' when dp_pcore_read_enable='0' and dp_pcore_write_enable='0'
+                    and pcore_read_data_valid='0' and pcore_read_wait='0'
+                    and pcore_busy="00" and busy="00" and task='0' else '0';
+
+-- Bit 20 requests a serial read. With bit 18 clear, bits 9:3 select
+-- the XREGISTER row and 2:0 the lane. With bit 18 set, bits 9:7 select
+-- an IMU register and 6:3 the thread. No DP request is made.
+xprobe_pos_r <= std_logic_vector(inspect_count_r(4 downto 0) - xprobe_start_c);
+process(clock_in,reset_in)
+begin
+    if reset_in='0' then
+        xprobe_pending_r <= '0';
+        inspect_count_r <= (others=>'0');
+        inspect_status_r <= "000";
+        inspect_req_r <= (others=>'0');
+        inspect_check_r <= '0';
+        inspect_issue_r <= '0';
+        inspect_pending_r <= '0';
+    elsif rising_edge(clock_in) then
+        inspect_issue_r <= '0';
+        inspect_check_r <= '0';
+        -- Reuse the quiet-time counter as a timeout during readback.
+        if xprobe_pending_r='1' then
+            -- Never stall an arriving instruction. Discard a scan on activity.
+            inspect_count_r <= inspect_count_r+1;
+            if inspect_idle='0' or inspect_count_r=xprobe_last_c then
+                xprobe_pending_r <= '0';
+                if inspect_idle='0' then
+                    inspect_count_r <= (others=>'0');
+                    inspect_status_r <= "011";
+                else
+                    inspect_count_r <= to_unsigned(32,inspect_count_r'length);
+                    inspect_status_r <= "010";
+                end if;
+            end if;
+        elsif inspect_pending_r='1' then
+            inspect_count_r <= inspect_count_r+1;
+            if pcore_read_data_valid='1' or inspect_count_r=63 then
+                inspect_pending_r <= '0';
+                inspect_count_r <= (others=>'0');
+                if pcore_read_data_valid='0' then
+                    inspect_status_r <= "100"; -- timeout
+                elsif pcore_read_gen_valid2='1' and pcore_readdata_vm=inspect_req_r(21) then
+                    inspect_status_r <= "010"; -- ready
+                else
+                    inspect_status_r <= "011"; -- invalid return
+                end if;
+            end if;
+        else
+            -- Flush prior PCORE reads. GDB also checks FIFO and engine idle.
+            if inspect_idle='0' then
+                inspect_count_r <= (others=>'0');
+            elsif inspect_count_r(5)='0' then
+                inspect_count_r <= inspect_count_r+1;
+            end if;
+            if inspect_check_r='1' then
+                if inspect_count_r(5)='1' and inspect_idle='1' and
+                   unsigned(inspect_req_r(16 downto 12))<pid_gen_max_c then
+                    inspect_count_r <= (others=>'0');
+                    xprobe_pending_r <= inspect_req_r(20);
+                    inspect_issue_r <= not inspect_req_r(20);
+                    inspect_pending_r <= not inspect_req_r(20);
+                else
+                    inspect_status_r <= "011"; -- port busy or invalid core
+                end if;
+            elsif host_wren='1' and unsigned(host_waddr(13 downto 2))=16#704#
+                 and host_writedata(31 downto 24)=x"5A" then
+                inspect_req_r <= host_writedata(23 downto 0);
+                inspect_status_r <= "001"; -- check, then issue on a separate clock
+                inspect_check_r <= '1';
+            end if;
+        end if;
+    end if;
+end process;
+
+
+end generate;
+
+inspect_off: if not inspect_enabled_c generate
+    xprobe_pending_r <= '0';
+    xprobe_pos_r <= (others=>'0');
+    inspect_sel <= '0';
+    inspect_valid_r <= '0';
+    inspect_pending_r <= '0';
+    inspect_issue_r <= '0';
+    inspect_addr <= (others=>'0');
+    inspect_req_r <= (others=>'0');
+end generate;
+
+dp_host_read <= host_rden and not inspect_sel;
 
 bar(dp_bus_id_register_c) <= (others=>'0');
 bar(dp_bus_id_sram_c) <= (others=>'0');
@@ -332,15 +493,15 @@ bar(dp_bus_id_ddr_c)(dp_addr_width_c-2 downto 0) <= (others=>'0');
 
 -- PCORE read signals
 
-pcore_read_addr <= dp_pcore_read_addr;
+pcore_read_addr <= inspect_addr when inspect_issue_r='1' else dp_pcore_read_addr;
 pcore_read_addr_mode <= dp_pcore_read_addr_mode;
-pcore_read_enable <= dp_pcore_read_enable and (not pcore_read_busy); 
-pcore_read_vector <= dp_pcore_read_vector;
-pcore_read_data_flow <= dp_pcore_read_data_flow; 
-pcore_read_stream <= dp_pcore_read_stream;
-pcore_read_data_type <= dp_pcore_read_data_type; 
-pcore_read_data_model <= dp_pcore_read_data_model;
-pcore_read_scatter2 <= pcore_read_scatter;
+pcore_read_enable <= inspect_issue_r or (dp_pcore_read_enable and not pcore_read_busy and not inspect_pending_r);
+pcore_read_vector <= std_logic_vector(to_unsigned(vector_width_c-1,dp_vector_t'length)) when inspect_issue_r='1' else dp_pcore_read_vector;
+pcore_read_data_flow <= std_logic_vector(to_unsigned(data_flow_diverge_c,data_flow_t'length)) when inspect_issue_r='1' else dp_pcore_read_data_flow;
+pcore_read_stream <= '0' when inspect_issue_r='1' else dp_pcore_read_stream;
+pcore_read_data_type <= dp_data_type_integer_c when inspect_issue_r='1' else dp_pcore_read_data_type;
+pcore_read_data_model <= '0' & inspect_req_r(22) when inspect_issue_r='1' else dp_pcore_read_data_model;
+pcore_read_scatter2 <= scatter_none_c when inspect_issue_r='1' else pcore_read_scatter;
 pcore_read_gen_valid <= '1';
 pcore_read_fork <= dp_pcore_read_fork;
 
@@ -362,7 +523,7 @@ sram_read_fork <= dp_sram_read_fork;
 pcore_read_busy <= dp_pcore_read_enable and (((not dp_pcore_read_vm) and pcore_busy(0)) or (dp_pcore_read_vm and pcore_busy(1)));
 pcore_write_busy <= dp_pcore_write_enable and (((not dp_pcore_write_vm) and pcore_busy(0)) or (dp_pcore_write_vm and pcore_busy(1)));
 
-dp_pcore_read_wait <= pcore_read_busy or pcore_read_wait;
+dp_pcore_read_wait <= pcore_read_busy or pcore_read_wait or inspect_pending_r;
 dp_pcore_write_wait <= pcore_write_busy or pcore_write_wait;
 
 -- MUX writedata to SRAM. Source can be from DP or MCORE
@@ -395,7 +556,7 @@ dp_sram_write_page <= dp_sram_write_addr(dp_sram_write_addr'length-1 downto dp_s
 
 -- Generate waitrequest to MCORE
 
-pcore_read_data_valid2 <= pcore_read_data_valid and pcore_read_gen_valid2;
+pcore_read_data_valid2 <= pcore_read_data_valid and pcore_read_gen_valid2 and not inspect_pending_r;
 
 ------
 -- Update write pending count to each bus
@@ -661,7 +822,7 @@ ddr_tx_i: ddr_tx
         ddr_tx_busy_out=>ddr_tx_busy
         );
 
-host_readdatavalid <= host_fpu_readdatavalid or host_dp_readdatavalid;
+host_readdatavalid <= host_fpu_readdatavalid or host_dp_readdatavalid or inspect_valid_r;
 host_writewait <= host_fpu_writewait or host_dp_writewait;
 host_readwait <= host_fpu_readwait or host_dp_readwait;
 
@@ -740,7 +901,7 @@ dp_1_i: dp_core
         bus_waddr_in=>host_waddr(register_addr_t'length+2-1 downto 2),
         bus_raddr_in=>host_raddr(register_addr_t'length+2-1 downto 2),
         bus_write_in=>host_wren,
-        bus_read_in=>host_rden,
+        bus_read_in=>dp_host_read,
         bus_writedata_in=>host_writedata,
         bus_readdata_out=>host_readdata,
         bus_readdatavalid_out=>host_dp_readdatavalid,
@@ -897,6 +1058,11 @@ core_i: core
         clock_in => clock_in,
         clock_x2_in => clock_x2_in,
         reset_in => reset_in,
+        xprobe_addr_in => inspect_req_r(21) & inspect_req_r(9 downto 3),
+        xprobe_pid_in => inspect_req_r(16 downto 12),
+        xprobe_sel_in => inspect_req_r(18) & inspect_req_r(2 downto 0) & xprobe_pos_r,
+        xprobe_en_in => xprobe_pending_r,
+        xprobe_out => xprobe_data,
 
         -- DP interface
         

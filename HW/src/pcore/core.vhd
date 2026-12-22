@@ -32,6 +32,11 @@ ENTITY core IS
    PORT(SIGNAL clock_in                 : IN STD_LOGIC;
         SIGNAL clock_x2_in              : IN STD_LOGIC;
         SIGNAL reset_in                 : IN STD_LOGIC;
+        xprobe_addr_in : in std_logic_vector(xreg_depth_c downto 0);
+        xprobe_sel_in  : in std_logic_vector(8 downto 0);
+        xprobe_pid_in  : in std_logic_vector(4 downto 0);
+        xprobe_en_in   : in std_logic;
+        xprobe_out     : out std_logic;
        
         -- DP interface
        
@@ -88,6 +93,7 @@ ARCHITECTURE core_behavior of core IS
 
 constant cid_gen_max_c:integer:=((pid_gen_max_c+pid_max_c-1)/pid_max_c);
 
+signal xprobe_cell : std_logic_vector(cid_gen_max_c-1 downto 0);
 SIGNAL dp_write_vector_r:std_logic_vector(core_vector_depth_c-1 downto 0);
 SIGNAL dp_write_vector_rr:std_logic_vector(core_vector_depth_c-1 downto 0);
 SIGNAL dp_write_vector_rrr:std_logic_vector(core_vector_depth_c-1 downto 0);
@@ -361,6 +367,19 @@ begin
 end function int2bfloat;
 
 begin
+
+-- Each PCORE drives zero unless selected. One return bit per core.
+process(clock_in)
+    variable data : std_logic;
+begin
+    if rising_edge(clock_in) then
+        data := '0';
+        for i in xprobe_cell'range loop
+            data := data or xprobe_cell(i);
+        end loop;
+        xprobe_out <= data;
+    end if;
+end process;
 
 spe_wr <= dp_write_in and dp_wr_spe;
 spe_addr <= dp_wr_addr2(stream_lookup_depth_c downto 1);
@@ -1083,6 +1102,11 @@ cell_i: cell
             clock_in => clock_in,
             clock_x2_in => clock_X2_in,
             reset_in => reset_in,
+        xprobe_addr_in => xprobe_addr_in,
+        xprobe_sel_in => xprobe_sel_in,
+        xprobe_pid_in => xprobe_pid_in,
+        xprobe_en_in => xprobe_en_in,
+        xprobe_out => xprobe_cell(I),
 
             dp_rd_vm_in => dp_rd_vm_r,
             dp_wr_vm_in => dp_wr_vm_rrrrr,

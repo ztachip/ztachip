@@ -50,6 +50,7 @@
 //
 
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <ctype.h>
 #include <string>
@@ -60,6 +61,7 @@
 #include "ident.h"
 #include "instruction.h"
 #include "mcore.h"
+#include "config.h"
 
 // PCORE layout
 
@@ -127,7 +129,145 @@ bool cMcore::M_beginBlock = true;
 cMcoreVariable cMcore::M_vars[DP_TEMPLATE_MAX];
 std::vector<std::string> cMcore::M_export;
 
-char s_ztamFifoReady[] = "";
+// Buffer one logical instruction. The decoder can emit several transfers
+// for a single source statement, all of which belong in the same macro.
+static std::string indent;
+static std::vector<std::string> body;
+static int firstLine;
+static int transferNumber;
+static unsigned traceModule;
+static std::vector<int> traceLines;
+static std::string traceFile;
+
+static unsigned packTraceTag(unsigned site)
+{
+   return (traceModule << cMcore::TraceSiteBits) | site;
+}
+
+// Give each issued command its own tag, including split transfers.
+// The original first line is common to all commands in one statement.
+unsigned cMcore::traceTag()
+{
+   if (!traceModule)
+      return 0;
+   if (traceLines.size() >= MaxTraceSite) {
+      fprintf(stderr, "%s:%d: LOG_ID overflow in module %u: command %u exceeds limit %u\n",
+              traceFile.c_str(), firstLine, traceModule, (unsigned)traceLines.size() + 1,
+              (unsigned)MaxTraceSite);
+      exit(1);
+   }
+   traceLines.push_back(firstLine);
+   return packTraceTag((unsigned)traceLines.size());
+}
+
+// Non-allocatable ELF metadata. The board never has to load this table.
+// Each NUL-terminated row is a decimal tag followed by file:line.
+static void writeTraceMap(FILE *out, const std::string &name)
+{
+   if (traceLines.empty())
+      return;
+   if (name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != std::string::npos)
+      error(0, "Use a simple kernel filename for source tracing");
+   fputs("\n#if LOG_ENABLED && defined(__riscv)\n"
+         "__asm__(\".pushsection .zta.trace,\\\"\\\",@progbits\\n\"\n", out);
+   for (size_t i = 0; i < traceLines.size(); ++i)
+      fprintf(out, "        \".asciz \\\"%u %s:%d\\\"\\n\"\n",
+              packTraceTag((unsigned)(i + 1)), name.c_str(), traceLines[i]);
+   fputs("        \".popsection\\n\");\n#endif\n", out);
+}
+
+// Record the final allocation of named class storage. getByteOffset() is
+// the compiler's scalar index (one 16-bit slot), even for vector arrays.
+// Keep this table independent of LOG and out of the loaded image.
+static void writeSymbolMap(FILE *out, const std::string &name, bool scalar = false)
+{
+   if (!root || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != std::string::npos)
+      return;
+   bool started = false;
+   for (cIdentifier *id = CAST(cAstCodeBlockNode,root)->getIdentifierList();
+        id; id = (cIdentifier *)id->getNext())
+   {
+      if (id->isTemp() || id->m_context.empty() || id->getByteOffset() < 0)
+         continue;
+      const char *kind;
+      int base = id->getByteOffset();
+      int lanes = 1 << id->getVectorWidth();
+      // The IMU addresses I0..I3 and P0..P3 as one physical bank. The
+      // allocator may also place a persistent integer in a pointer slot.
+      if (scalar) {
+         if (id->isKindOf(cIdentifierInteger::getCLID())) {
+            kind = CAST(cIdentifierInteger,id)->m_isUnsigned ? "uint" : "int";
+            base = IATTR_I0 + id->getOffset();
+         } else if (id->isKindOf(cIdentifierPointer::getCLID())) {
+            kind = "ptr";
+            base = IATTR_P0 + id->getOffset();
+            lanes = 1 << CAST(cIdentifierPointer,id)->m_width;
+         } else
+            continue;
+      } else if (id->isKindOf(cIdentifierShared::getCLID()))
+         kind = "shared";
+      else if (id->isKindOf(cIdentifierPrivate::getCLID()))
+         kind = "private";
+      else if (id->isKindOf(cIdentifierExReg::getCLID()))
+         kind = "xreg";
+      else
+         continue;
+
+      std::string scope = id->m_context + "::";
+      cInstruction *entry = cInstruction::GetFunctionBegin(&scope[0]);
+      if (!entry)
+         continue;
+      if (!started) {
+         fprintf(out, "\n#if defined(__riscv)\n"
+               "__asm__(\".pushsection %s,\\\"\\\",@progbits\\n\"\n", scalar ? ".zta.iregs" : ".zta.symbols");
+         started = true;
+      }
+      fprintf(out, "        \".asciz \\\"v1 %s %s%s %s %d %d %d",
+              name.c_str(), scope.c_str(), id->m_name.c_str(), kind,
+              base, entry->m_maxNumThreads, lanes);
+      for (int i = 0; i < id->getNumDim(); ++i)
+         fprintf(out, " %d", id->getDim(i));
+      fputs("\\\"\\n\"\n", out);
+   }
+   if (started)
+      fputs("        \".popsection\\n\");\n#endif\n", out);
+}
+
+void cMcore::emit(FILE *listing, const char *format, ...)
+{
+   va_list args;
+   va_start(args, format);
+   va_list copy;
+   va_copy(copy, args);
+   int len = vsnprintf(0, 0, format, copy);
+   va_end(copy);
+   if (len < 0)
+      error(M_currLine, "Cannot format generated C");
+   std::vector<char> text(len + 1);
+   vsnprintf(text.data(), text.size(), format, args);
+   va_end(args);
+   body.push_back(indent + text.data());
+   if (listing)
+      fprintf(listing, "%s\n", body.back().c_str());
+}
+
+static void openBlock(FILE *out, const char *label = 0, const char *tensor = 0)
+{
+   if (label && tensor && *tensor)
+      cMcore::emit(out, "{   /* %s (%s) */", label, tensor);
+   else if (label)
+      cMcore::emit(out, "{   /* %s */", label);
+   else
+      cMcore::emit(out, "{");
+   indent += "   ";
+}
+
+static void closeBlock(FILE *out)
+{
+   assert(indent.size() >= 3);
+   indent.resize(indent.size() - 3);
+   cMcore::emit(out, "}");
+}
 
 // This class holds each element of a tensor definition
 // For example
@@ -255,16 +395,50 @@ cMcoreTerm::~cMcoreTerm()
 {
 }
 
-// Emit mcore instructions
+// Use the same field names as base/zta.h in the generated C.
+static const char *templateField(int reg)
+{
+#define FIELD(name) case name: return #name
+   switch (reg)
+   {
+      FIELD(DPREG_STRIDE0); FIELD(DPREG_STRIDE0_COUNT); FIELD(DPREG_STRIDE0_MIN); FIELD(DPREG_STRIDE0_MAX);
+      FIELD(DPREG_STRIDE1); FIELD(DPREG_STRIDE1_COUNT); FIELD(DPREG_STRIDE1_MIN); FIELD(DPREG_STRIDE1_MAX);
+      FIELD(DPREG_STRIDE2); FIELD(DPREG_STRIDE2_COUNT); FIELD(DPREG_STRIDE2_MIN); FIELD(DPREG_STRIDE2_MAX);
+      FIELD(DPREG_STRIDE3); FIELD(DPREG_STRIDE3_COUNT); FIELD(DPREG_STRIDE3_MIN); FIELD(DPREG_STRIDE3_MAX);
+      FIELD(DPREG_STRIDE4); FIELD(DPREG_STRIDE4_COUNT); FIELD(DPREG_STRIDE4_MIN); FIELD(DPREG_STRIDE4_MAX);
+      FIELD(DPREG_BURST_STRIDE); FIELD(DPREG_COUNT); FIELD(DPREG_BURST_MIN); FIELD(DPREG_BURST_MAX);
+      FIELD(DPREG_BURST_MAX2); FIELD(DPREG_BURST_MAX_INIT); FIELD(DPREG_BURST_MAX_INDEX);
+      FIELD(DPREG_BURST_MAX_LEN); FIELD(DPREG_FORK_STRIDE); FIELD(DPREG_FORK_COUNT);
+      FIELD(DPREG_BAR); FIELD(DPREG_BUFSIZE); FIELD(DPREG_TOTALCOUNT); FIELD(DPREG_DATA); FIELD(DPREG_MODE);
+   }
+#undef FIELD
+   return 0;
+}
 
 void cMcoreTerm::GEN(FILE *fp, int p1, int p2, int p3, char *s)
 {
-   if(p2==REG_DP_TEMPLATE)
-      fprintf(fp, "_M1[(%d)]=%s;",p1,s);
+   if (p2 == REG_DP_TEMPLATE)
+   {
+      const char *field = templateField(p1);
+      if (field)
+      {
+         const std::string dst = std::string("zta_dp[") + field + "]";
+         if (indent.size() + 31 + strlen(s) > 120)
+         {
+            cMcore::emit(fp, "%s =", dst.c_str());
+            cMcore::emit(fp, "   %s;", s);
+         }
+         else
+            cMcore::emit(fp, "%-28s = %s;", dst.c_str(), s);
+      }
+      else
+         cMcore::emit(fp, "zta_dp[%d] = %s;", p1, s);
+   }
+   else if (p2 == REG_DP_RESTORE)
+      cMcore::emit(fp, "ZTAM_GREG(%d, REG_DP_RESTORE, %d) = %s;", p1, p3, s);
    else
-      fprintf(fp, "ZTAM_GREG(%d,%d,%d)=%s;", p1, p2, p3, s);
+      cMcore::emit(fp, "ZTAM_GREG(%d, %d, %d) = %s;", p1, p2, p3, s);
 }
-
 
 int cMcoreTerm::GetParmRange()
 {
@@ -387,33 +561,22 @@ bool cMcoreTerm::CanScatter()
 // Generate temporary variable definitions required for the code generator
 int cMcoreTerm::GenDef(FILE *out)
 {
-   int i, j;
-
    if (m_id == cMcoreTerm::eMcoreTermTypeVar)
       return 0;
-   for (i = 0; i < (int)m_index.size(); i++)
+   for (int i = 0; i < (int)m_index.size(); i++)
    {
-      for (j = 0; j < (int)m_index[i].m_item.size(); j++)
-      {
-         if (i == 0 && j == 0)
-         {
-            fprintf(out, "int ");
-         }
-         else
-            fprintf(out, ",");
-         fprintf(out, "t%d%d=(%s)", i, j, m_index[i].m_item[j].c_str());
-      }
-      fprintf(out, ",");
-      if(m_index[i].m_item[0]=="0" && m_index[i].m_item[1]=="1")
-         fprintf(out,"t%d=t%d2",i,i);
-      else if(m_index[i].m_item[1]=="1")
-         fprintf(out,"t%d=(t%d2-t%d0)", 
-                     i,i,i);
+      const std::vector<std::string> &range = m_index[i].m_item;
+      assert(range.size() == 3);
+      cMcore::emit(out, "int zta_start%d = (%s), zta_step%d = (%s), zta_end%d = (%s);",
+                   i, range[0].c_str(), i, range[1].c_str(), i, range[2].c_str());
+      if (range[0] == "0" && range[1] == "1")
+         cMcore::emit(out, "int zta_count%d = zta_end%d;", i, i);
+      else if (range[1] == "1")
+         cMcore::emit(out, "int zta_count%d = zta_end%d - zta_start%d;", i, i, i);
       else
-         fprintf(out,"t%d=((t%d2-t%d0+t%d1)/t%d1)-1", 
-                     i,i,i,i,i);
+         cMcore::emit(out, "int zta_count%d = ((zta_end%d - zta_start%d + zta_step%d) / zta_step%d) - 1;",
+                      i, i, i, i, i);
    }
-   fprintf(out, ";");
    return 0;
 }
 
@@ -992,10 +1155,10 @@ int cMcoreTerm::GenVariableTensor(FILE *out, int _parm, cMcoreRange *_parmRange)
       cMcore::scan_term((char *)line.c_str(), &term);
       term.Validate();
       term.m_isSource = m_isSource;
-      fprintf(out, "{");
+      openBlock(out, "Override the restored template");
       term.GenDef(out);
       term.Gen(out, cMcore::M_vars[m_var].getParmIndex(), &m_varParameter[0]);
-      fprintf(out, "}");
+      closeBlock(out);
    }
    if (m_isSource)
       sprintf(temp, "(DP_TEMPLATE_ID_SRC<<%d)", DP_MODE_TEMPLATEID);
@@ -1057,14 +1220,14 @@ int cMcoreTerm::GenPcoreTensor(FILE *out, int _parm, cMcoreRange *_parmRange, ch
       {
          if (_parm < 0 || _parmRange->m_type != cMcoreRange::eMcoreRangeTypeSingle)
          {
-            sprintf(temp, "(%s)*t%d1", m_dim[idx].c_str(), idx);
+            sprintf(temp, "(%s) * zta_step%d", m_dim[idx].c_str(), idx);
             GEN(out, STR_DPREG_STRIDE[getStrideRegisterIndex(idx, m_dim.size() + parmSize, m_concurrent.size()>0)], dp_template, 0, temp);
-            sprintf(temp, "(t%d)", idx);
+            sprintf(temp, "zta_count%d", idx);
             GEN(out, STR_DPREG_STRIDE_COUNT[getStrideRegisterIndex(idx, m_dim.size() + parmSize, m_concurrent.size() > 0)], dp_template, 0, temp);
 
-            sprintf(temp, "((%s)-t%d0)*(%s)-1", (idx == 0) ? m_specifier[SPECIFIER_PCORE_DIM].m_v.c_str() : m_dim[idx].c_str(), idx, m_dim[idx].c_str());
+            sprintf(temp, "((%s) - zta_start%d) * (%s) - 1", (idx == 0) ? m_specifier[SPECIFIER_PCORE_DIM].m_v.c_str() : m_dim[idx].c_str(), idx, m_dim[idx].c_str());
             GEN(out, STR_DPREG_STRIDE_MAX[getStrideRegisterIndex(idx, m_dim.size() + parmSize, m_concurrent.size() > 0)], dp_template, 0, temp);
-            sprintf(temp, "t%d0*(%s)", idx, m_dim[idx].c_str());
+            sprintf(temp, "zta_start%d * (%s)", idx, m_dim[idx].c_str());
             GEN(out, STR_DPREG_STRIDE_MIN[getStrideRegisterIndex(idx, m_dim.size() + parmSize, m_concurrent.size() > 0)], dp_template, 0, temp);
          }
       }
@@ -1079,11 +1242,11 @@ int cMcoreTerm::GenPcoreTensor(FILE *out, int _parm, cMcoreRange *_parmRange, ch
       {
          if (i < ((int)m_parm.size() - 1))
          {
-            sprintf(&varOffset[strlen(varOffset)], "+(%s)*(%s)", (char *)m_parm[i].m_item[0].c_str(), GetDimSize(m_identifier, i).c_str());
+            sprintf(&varOffset[strlen(varOffset)], " + (%s) * (%s)", (char *)m_parm[i].m_item[0].c_str(), GetDimSize(m_identifier, i).c_str());
          }
          else
          {
-            sprintf(&varOffset[strlen(varOffset)], "+(%s)", m_parm[i].m_item[0].c_str());
+            sprintf(&varOffset[strlen(varOffset)], " + (%s)", m_parm[i].m_item[0].c_str());
          }
       }
    }
@@ -1161,7 +1324,7 @@ int cMcoreTerm::GenPcoreTensor(FILE *out, int _parm, cMcoreRange *_parmRange, ch
    {
       if (_parm < 0 || _parm == idx)
       {
-         sprintf(&temp[strlen(temp)], "t%d0*(%s)+", idx, m_dim[idx].c_str());
+         sprintf(&temp[strlen(temp)], "zta_start%d * (%s) + ", idx, m_dim[idx].c_str());
       }
    }
 
@@ -1173,7 +1336,7 @@ int cMcoreTerm::GenPcoreTensor(FILE *out, int _parm, cMcoreRange *_parmRange, ch
          sprintf(&temp[strlen(temp)], "(%s)+(%d<<(11+REGISTER_DEPTH))", varOffset, PCORE_PAGE_SHARE);
    }
    else
-      strcat(temp, "0;");
+      strcat(temp, "0");
    GEN(out, DPREG_BAR, dp_template, 0, temp);
 
    // Generate MCORE instruction for concurrent/parallel PCORE access
@@ -1199,9 +1362,9 @@ int cMcoreTerm::GenPcoreTensor(FILE *out, int _parm, cMcoreRange *_parmRange, ch
       temp[0] = 0;
       for (idx = 0; idx < (int)m_dim.size(); idx++)
       {
-         sprintf(&temp[strlen(temp)], "%s(t%d+1)", (idx>0) ? "*" : "(", idx);
+         sprintf(&temp[strlen(temp)], "%s(zta_count%d + 1)", (idx>0) ? " * " : "(", idx);
       }
-      sprintf(&temp[strlen(temp)], "*((%s)+1))", varLen);
+      sprintf(&temp[strlen(temp)], " * ((%s) + 1))", varLen);
       GEN(out, DPREG_TOTALCOUNT, dp_template, 0, temp);
    }
    mode = 0;
@@ -1268,9 +1431,9 @@ int cMcoreTerm::GenSramDDRTensor(FILE *out, int _parm, cMcoreRange *_parmRange)
       {
          if (_parm < 0 || _parmRange->m_type != cMcoreRange::eMcoreRangeTypeSingle)
          {
-            sprintf(temp, "(%s)*t%d1", m_dim[idx].c_str(), idx);
+            sprintf(temp, "(%s) * zta_step%d", m_dim[idx].c_str(), idx);
             GEN(out, STR_DPREG_STRIDE[getStrideRegisterIndex(idx, m_dim.size(), false)], dp_template, 0, temp);
-            sprintf(temp, "(t%d)", idx);
+            sprintf(temp, "zta_count%d", idx);
             GEN(out, STR_DPREG_STRIDE_COUNT[getStrideRegisterIndex(idx, m_dim.size(), false)], dp_template, 0, temp);
 
             if (m_specifier[(m_id == cMcoreTerm::eMcoreTermTypeSRAM) ? SPECIFIER_SRAM_DIM + idx : SPECIFIER_DDR_DIM + idx].m_plus)
@@ -1279,13 +1442,13 @@ int cMcoreTerm::GenSramDDRTensor(FILE *out, int _parm, cMcoreRange *_parmRange)
             }
             else
             {
-               sprintf(temp, "((%s)-t%d0)*(%s)-1",
+               sprintf(temp, "((%s) - zta_start%d) * (%s) - 1",
                   m_specifier[(m_id == cMcoreTerm::eMcoreTermTypeSRAM) ? SPECIFIER_SRAM_DIM + idx : SPECIFIER_DDR_DIM + idx].m_v.c_str(),
                   idx,
                   m_dim[idx].c_str());
             }
             GEN(out, STR_DPREG_STRIDE_MAX[getStrideRegisterIndex(idx, m_dim.size(), false)], dp_template, 0, temp);
-            sprintf(temp, "t%d0*(%s)", idx, m_dim[idx].c_str());
+            sprintf(temp, "zta_start%d * (%s)", idx, m_dim[idx].c_str());
             GEN(out, STR_DPREG_STRIDE_MIN[getStrideRegisterIndex(idx, m_dim.size(), false)], dp_template, 0, temp);
          }
       }
@@ -1298,9 +1461,9 @@ int cMcoreTerm::GenSramDDRTensor(FILE *out, int _parm, cMcoreRange *_parmRange)
    {
       if (_parm < 0 || _parmRange->m_type != cMcoreRange::eMcoreRangeTypeSingle)
       {
-         sprintf(temp, "((%s)*t%d1)", m_dim[idx].c_str(), idx);
+         sprintf(temp, "((%s) * zta_step%d)", m_dim[idx].c_str(), idx);
          GEN(out, STR_DPREG_STRIDE[getStrideRegisterIndex(m_dim.size() - 1, m_dim.size(), false)], dp_template, 0, temp);
-         sprintf(temp, "(t%d)", idx);
+         sprintf(temp, "zta_count%d", idx);
          GEN(out, STR_DPREG_STRIDE_COUNT[getStrideRegisterIndex(m_dim.size() - 1, m_dim.size(), false)], dp_template, 0, temp);
 
          if (m_specifier[(m_id == cMcoreTerm::eMcoreTermTypeSRAM) ? SPECIFIER_SRAM_DIM + idx : SPECIFIER_DDR_DIM + idx].m_plus)
@@ -1309,30 +1472,32 @@ int cMcoreTerm::GenSramDDRTensor(FILE *out, int _parm, cMcoreRange *_parmRange)
          }
          else
          {
-            sprintf(temp, "((%s)-1-t%d0)", m_specifier[(m_id == cMcoreTerm::eMcoreTermTypeSRAM) ? SPECIFIER_SRAM_DIM + idx : SPECIFIER_DDR_DIM + idx].m_v.c_str(), idx);
+            sprintf(temp, "((%s) - 1 - zta_start%d)", m_specifier[(m_id == cMcoreTerm::eMcoreTermTypeSRAM) ? SPECIFIER_SRAM_DIM + idx : SPECIFIER_DDR_DIM + idx].m_v.c_str(), idx);
          }
          GEN(out, STR_DPREG_STRIDE_MAX[getStrideRegisterIndex(m_dim.size() - 1, m_dim.size(), false)], dp_template, 0, temp);
-         sprintf(temp, "t%d0*(%s)", idx, m_dim[idx].c_str());
+         sprintf(temp, "zta_start%d * (%s)", idx, m_dim[idx].c_str());
          GEN(out, STR_DPREG_STRIDE_MIN[getStrideRegisterIndex(m_dim.size() - 1, m_dim.size(), false)], dp_template, 0, temp);
       }
    }
 
    // Generate base address for the tensor
 
-   temp[0] = 0;
-   sprintf(temp, "int tbar=");
-   for (idx = 0; idx < (int)m_dim.size(); idx++)
+   if (_parm < 0 && m_dim.size() > 1)
    {
-      if ((_parm < 0 || _parm == idx))
-      {
-         sprintf(&temp[strlen(temp)], "t%d0*(%s)+", idx, m_dim[idx].c_str());
-      }
+      cMcore::emit(out, "int zta_offset =");
+      for (idx = 0; idx < (int)m_dim.size(); idx++)
+         cMcore::emit(out, "   zta_start%d * (%s) +%s", idx, m_dim[idx].c_str(),
+                      idx + 1 == (int)m_dim.size() ? " 0;" : "");
    }
-
-   sprintf(&temp[strlen(temp)], "0;");
-   fprintf(out, "%s", temp);
+   else if (_parm < (int)m_dim.size() && !m_dim.empty())
+   {
+      idx = _parm < 0 ? 0 : _parm;
+      cMcore::emit(out, "int zta_offset = zta_start%d * (%s) + 0;", idx, m_dim[idx].c_str());
+   }
+   else
+      cMcore::emit(out, "int zta_offset = 0;");
    temp[0] = 0;
-   strcpy(temp, "tbar+");
+   strcpy(temp, "zta_offset + ");
    if (_parm < 0)
    {
       char temp2[MAX_LINE];
@@ -1346,17 +1511,17 @@ int cMcoreTerm::GenSramDDRTensor(FILE *out, int _parm, cMcoreRange *_parmRange)
             sprintf(temp2, "((%s))", m_specifier[SPECIFIER_SRAM_ADDRESS].m_v.c_str());
       }
       sprintf(&temp[strlen(temp)], "((%s)", temp2);
-      sprintf(&temp[strlen(temp)], ">>(((%s)&1)));", m_datatype.c_str());
+      sprintf(&temp[strlen(temp)], " >> (((%s) & 1)))", m_datatype.c_str());
       // There is a buffer length limiter
       if (m_specifier[(m_id == cMcoreTerm::eMcoreTermTypeSRAM) ? SPECIFIER_SRAM_ADDRESS : SPECIFIER_DDR_ADDRESS].m_v2.length() > 0)
       {
          sprintf(temp2, "(((%s)", m_specifier[(m_id == cMcoreTerm::eMcoreTermTypeSRAM) ? SPECIFIER_SRAM_ADDRESS : SPECIFIER_DDR_ADDRESS].m_v2.c_str());
-         sprintf(&temp2[strlen(temp2)], ">>(((%s)&1)))-tbar);", m_datatype.c_str());
+         sprintf(&temp2[strlen(temp2)], " >> (((%s) & 1))) - zta_offset)", m_datatype.c_str());
          GEN(out, DPREG_BUFSIZE, dp_template, 0, temp2);
       }
    }
    else
-      strcat(temp, "0;");
+      strcat(temp, "0");
    GEN(out, DPREG_BAR, dp_template, 0, temp);
 
    // Generate mcore instructions for parallel tensor transfer
@@ -1400,11 +1565,12 @@ int cMcoreTerm::GenSramDDRTensor(FILE *out, int _parm, cMcoreRange *_parmRange)
       // When stride is multi-entry, then burst_max starts with full max value 
 
       index2 = m_dim.size() - 2;
-      fprintf(out, "if(((%s)*t%d1) > (((%s)-t%d0)*(%s)-1)){",
+      cMcore::emit(out, "if (((%s) * zta_step%d) > (((%s) - zta_start%d) * (%s) - 1))",
          m_dim[index2].c_str(), index2,
          m_specifier[SPECIFIER_DDR_DIM + index2].m_v.c_str(), index2, m_dim[index2].c_str());
+      openBlock(out);
       GEN(out, DPREG_BURST_MAX_INIT, dp_template, 0, temp);
-      fprintf(out, "}");
+      closeBlock(out);
       sprintf(temp, "(%d)", index);
       GEN(out, DPREG_BURST_MAX_INDEX, dp_template, 0, temp);
    }
@@ -1415,9 +1581,9 @@ int cMcoreTerm::GenSramDDRTensor(FILE *out, int _parm, cMcoreRange *_parmRange)
       temp[0] = 0;
       for (idx = 0; idx < (int)m_dim.size(); idx++)
       {
-         sprintf(&temp[strlen(temp)], "%s(t%d+1)", (idx>0) ? "*" : "(", idx);
+         sprintf(&temp[strlen(temp)], "%s(zta_count%d + 1)", (idx>0) ? " * " : "(", idx);
       }
-      sprintf(&temp[strlen(temp)], "*((%s)+1))", varLen);
+      sprintf(&temp[strlen(temp)], " * ((%s) + 1))", varLen);
       GEN(out, DPREG_TOTALCOUNT, dp_template, 0, temp);
    }
    return (m_id << DP_MODE_BUSID);
@@ -1531,7 +1697,7 @@ int cMcoreTerm::Gen(FILE *out, int _parm, cMcoreRange *_parmRange)
       // Reshape dimensions may be C macros. Check them when the generated C
       // is compiled; an enum also rejects nonconstant dimensions in C builds.
       int n = (int)m_parm.size();
-      fprintf(out, "enum { zta_pack32_shape = 1 / (((%s)==2 && (%s)==%d)?1:0) };",
+      cMcore::emit(out, "enum { zta_pack32_shape = 1 / (((%s)==2 && (%s)==%d)?1:0) };",
          GetDim(m_identifier,n-2).c_str(), GetDim(m_identifier,n-1).c_str(), VECTOR_WIDTH);
    }
 
@@ -1583,15 +1749,15 @@ int cMcoreTerm::Gen(FILE *out, int _parm, cMcoreRange *_parmRange)
    }
    if (!maskStr[0]) {
       mode |= (((1 << MCAST_WIDTH) - 1) << DP_MODE_MCAST);
-      sprintf(temp, "(%d|(%s<<%d))", mode, m_pack32 ? "DP_DATA_TYPE_PACK32" : m_datatype.c_str(), DP_MODE_DOUBLEPRECISION);
+      sprintf(temp, "(0x%05x | (%s << %d))", (unsigned)mode, m_pack32 ? "DP_DATA_TYPE_PACK32" : m_datatype.c_str(), DP_MODE_DOUBLEPRECISION);
    }
    else {
-      sprintf(temp, "((%d|(%s<<%d))|((((%s)&((1<<(MCAST_WIDTH-1))-1))+(%d<<(MCAST_WIDTH-1)))<<%d))",
-         mode, m_pack32 ? "DP_DATA_TYPE_PACK32" : m_datatype.c_str(), DP_MODE_DOUBLEPRECISION, maskStr, maskMode, DP_MODE_MCAST);
+      sprintf(temp, "((0x%05x | (%s << %d))|((((%s)&((1<<(MCAST_WIDTH-1))-1))+(%d<<(MCAST_WIDTH-1)))<<%d))",
+         (unsigned)mode, m_pack32 ? "DP_DATA_TYPE_PACK32" : m_datatype.c_str(), DP_MODE_DOUBLEPRECISION, maskStr, maskMode, DP_MODE_MCAST);
    }
-   sprintf(&temp[strlen(temp)], "|((%d)<<%d)", m_dataModel, DP_MODE_DATA_MODEL);
+   sprintf(&temp[strlen(temp)], " | ((%d) << %d)", m_dataModel, DP_MODE_DATA_MODEL);
    if (m_var >= 0)
-      sprintf(&temp[strlen(temp)], "|((%d)<<%d)", m_var, DP_MODE_TEMPLATEID);
+      sprintf(&temp[strlen(temp)], " | ((%d) << %d)", m_var, DP_MODE_TEMPLATEID);
    if (_parm < 0)
       GEN(out, DPREG_MODE, REG_DP_TEMPLATE, 0, temp);
    return 0;
@@ -2313,10 +2479,10 @@ char *cMcore::scan_define(FILE *out, char *line)
    M_vars[var].m_term->Validate();
    M_vars[var].m_line = varLine;
    M_vars[var].m_parmIndex = M_vars[var].m_term->m_varIndex;
-   fprintf(out, "{");
+   openBlock(out, "Save tensor template");
    M_vars[var].m_term->GenDef(out);
    M_vars[var].m_term->Gen(out, -1, 0);
-   fprintf(out, "}");
+   closeBlock(out);
    return line;
 }
 
@@ -2343,8 +2509,7 @@ char *cMcore::scan_exe(FILE *out, char *line, bool lockstep)
       error(cMcore::M_currLine, "syntax error");
    if (specifier.size() == 1)
    {
-      fprintf(out, "%s;ZTAM_GREG(0,%d,0)=(%s);",
-         s_ztamFifoReady, REG_DP_RUN, (char *)specifier[0].m_v.c_str());
+      emit(out, "ZTA_TRACE_RUN(%u) = (%s);", cMcore::traceTag(), specifier[0].m_v.c_str());
       return line;
    }
    funcName = (char *)specifier[0].m_v.c_str();
@@ -2365,8 +2530,7 @@ char *cMcore::scan_exe(FILE *out, char *line, bool lockstep)
       sprintf(p1, "EXE_P1_FIELD((%s))", funcName);
       // Eztract data model field (bit 3-2) from function address
       sprintf(dataModel, "EXE_MODEL_FIELD((%s))", funcName);
-      fprintf(out, "%s;ZTAM_GREG(0,%d,0)=DP_EXE_CMD(%d,%s,%s,0,%s,%s,%s,%s);",
-         s_ztamFifoReady, REG_DP_RUN,
+      emit(out, "ZTA_TRACE_RUN(%u) = DP_EXE_CMD(%d, %s, %s, 0, %s, %s, %s, %s);", cMcore::traceTag(),
          lockstep ? 1 : 0, func, num_pcore, p0, p1, num_tid, dataModel);
    }
    else
@@ -2374,8 +2538,7 @@ char *cMcore::scan_exe(FILE *out, char *line, bool lockstep)
       //assert(MAX_IREGISTER_AUTO_SIZE==2);
       attr = cInstruction::GetFunctionGlobalAttr(instruction);
 
-      fprintf(out, "%s;ZTAM_GREG(0,%d,0)=DP_EXE_CMD(%d,%d,%s,0,%d,%d,%s,%d);",
-         s_ztamFifoReady, REG_DP_RUN,
+      emit(out, "ZTA_TRACE_RUN(%u) = DP_EXE_CMD(%d, %d, %s, 0, %d, %d, %s, %d);", cMcore::traceTag(),
          lockstep ? 1 : 0, addr, num_pcore, (attr & 1), (attr >> 1) & 1, num_tid, instruction->m_dataModel);
    }
    return line;
@@ -2391,10 +2554,9 @@ char *cMcore::scan_notify(FILE *out, char *line)
    line = scan_specifier(&specifier, line);
    if (specifier.size() != 2)
       error(cMcore::M_currLine, "Invalid parameters");
-   fprintf(out, "ZTAM_GREG(0,%d,0)=((uint32_t)((%s)));", REG_DP_INDICATION_PARM0, specifier[0].m_v.c_str());
-   fprintf(out, "ZTAM_GREG(0,%d,0)=(int)(%s);", REG_DP_INDICATION_PARM1, specifier[1].m_v.c_str());
-   fprintf(out, "%s;ZTAM_GREG(0,%d,0)=(%d+(%d<<3));", s_ztamFifoReady, REG_DP_RUN,
-      DP_OPCODE_INDICATION, DP_CONDITION_ALL_FLUSH);
+   emit(out, "ZTAM_GREG(0, REG_DP_INDICATION_PARM0, 0) = ((uint32_t)((%s)));", specifier[0].m_v.c_str());
+   emit(out, "ZTAM_GREG(0, REG_DP_INDICATION_PARM1, 0) = (int)(%s);", specifier[1].m_v.c_str());
+   emit(out, "ZTAM_GREG(0, REG_DP_RUN, 0) = DP_OPCODE_INDICATION + (DP_CONDITION_ALL_FLUSH << 3);");
    return line;
 }
 
@@ -2422,10 +2584,9 @@ char *cMcore::scan_print(FILE *out, char *line)
    line = scan_specifier(&specifier, line);
    if (specifier.size() != 2)
       error(cMcore::M_currLine, "Invalid parameters");
-   fprintf(out, "ZTAM_GREG(0,%d,0)=((int)(%s));", REG_DP_INDICATION_PARM0, specifier[0].m_v.c_str());
-   fprintf(out, "ZTAM_GREG(0,%d,0)=(int)(%s);", REG_DP_INDICATION_PARM1, specifier[1].m_v.c_str());
-   fprintf(out, "%s;ZTAM_GREG(0,%d,0)=(%d+(%d<<3));", s_ztamFifoReady, REG_DP_RUN,
-      DP_OPCODE_PRINT, 0);
+   emit(out, "ZTAM_GREG(0, REG_DP_INDICATION_PARM0, 0) = ((int)(%s));", specifier[0].m_v.c_str());
+   emit(out, "ZTAM_GREG(0, REG_DP_INDICATION_PARM1, 0) = (int)(%s);", specifier[1].m_v.c_str());
+   emit(out, "ZTAM_GREG(0, REG_DP_RUN, 0) = DP_OPCODE_PRINT;");
    return line;
 }
 
@@ -2458,8 +2619,9 @@ char *cMcore::scan_declare_module(FILE *out, char *line)
 {
    char token[MAX_LINE];
    line = scan_name(line, token);
-   fprintf(out, "static volatile uint32_t *_M1=(uint32_t *)0x%08X;\n",MEM_MAP+(REG_DP_TEMPLATE<<9));
-   fprintf(out, "static volatile uint32_t *_M2=(uint32_t *)0x%08X;\n",MEM_MAP+(REG_FPU_SET<<9));
+   emit(out, "// DP dimension counts are encoded as the number of elements minus one.");
+   emit(out, "static volatile uint32_t *zta_dp  = (uint32_t *)0x%08X;  // REG_DP_TEMPLATE", MEM_MAP+(REG_DP_TEMPLATE<<9));
+   emit(out, "static volatile uint32_t *zta_fpu = (uint32_t *)0x%08X;  // REG_FPU_SET", MEM_MAP+(REG_FPU_SET<<9));
    return line;
 }
 
@@ -2468,7 +2630,7 @@ char *cMcore::scan_log_on(FILE *out, char *line, bool sync)
 {
    char token[MAX_LINE];
    line = scan_name(line, token);
-   fprintf(out, "{ztaLogEnable();}");
+   emit(out, "{ ztaLogEnable(); }");
    return line;
 }
 
@@ -2477,7 +2639,7 @@ char *cMcore::scan_log_off(FILE *out, char *line, bool sync)
 {
    char token[MAX_LINE];
    line = scan_name(line, token);
-   fprintf(out, "{ztaLogDisable();}");
+   emit(out, "{ ztaLogDisable(); }");
    return line;
 }
 
@@ -2487,8 +2649,7 @@ char *cMcore::scan_barrier(FILE *out, char *line)
    std::vector<std::string> specifier;
    char token[MAX_LINE];
    line = scan_name(line, token);
-   fprintf(out, "%s;ZTAM_GREG(0,%d,0)=(%d+(%d<<3));", s_ztamFifoReady, REG_DP_RUN,
-      DP_OPCODE_NULL, DP_CONDITION_ALL_FLUSH);
+   emit(out, "ZTAM_GREG(0, REG_DP_RUN, 0) = DP_OPCODE_NULL + (DP_CONDITION_ALL_FLUSH << 3);");
    return line;
 }
 
@@ -2498,8 +2659,7 @@ char *cMcore::scan_wait_fpu(FILE *out, char *line)
    std::vector<std::string> specifier;
    char token[MAX_LINE];
    line = scan_name(line, token);
-   fprintf(out, "%s;ZTAM_GREG(0,%d,0)=(%d+(%d<<3));", s_ztamFifoReady, REG_DP_RUN,
-      DP_OPCODE_NULL, DP_CONDITION_FPU_IDLE);
+   emit(out, "ZTAM_GREG(0, REG_DP_RUN, 0) = DP_OPCODE_NULL + (DP_CONDITION_FPU_IDLE << 3);");
    return line;
 }
 
@@ -2509,8 +2669,7 @@ char *cMcore::scan_fpu_exe(FILE *out, char *line)
    std::vector<std::string> specifier;
    char token[MAX_LINE];
    line = scan_name(line, token);
-   fprintf(out, "%s;ZTAM_GREG(0,%d,0)=(%d+(%d<<3));", s_ztamFifoReady, REG_DP_RUN,
-      DP_OPCODE_FPU_EXE, 0);
+   emit(out, "ZTA_TRACE_RUN(%u) = DP_OPCODE_FPU_EXE;", cMcore::traceTag());
    return line;
 }
 
@@ -2863,7 +3022,7 @@ char *cMcore::scan_transfer(FILE *out, char *line)
           left.m_index[n-1].m_item[2] != "(("+left.m_specifier.back().m_v+")-1)" ||
           left.m_index[n-2].m_item[1] != "1")
          error(cMcore::M_currLine, "PACK32 requires a contiguous SCRATCH [...][output][:] destination");
-      fprintf(out, "{enum { zta_pack32_destination = 1 / (((%s)==2)?1:0) };}",
+      emit(out, "{ enum { zta_pack32_destination = 1 / (((%s)==2)?1:0) }; }",
          left.m_specifier.back().m_v.c_str());
 
       // The DP vector detector examines the innermost loop only. Flatten
@@ -2982,7 +3141,7 @@ void cMcore::gen_global_assign(FILE *out, cMcoreTerm &left, cMcoreTerm &right)
    index = CAST(cIdentifierFixed, id)->m_persistentIndex;
    if (index < 0)
       error(cMcore::M_currLine, "Invalid global reference");
-   fprintf(out, "ZTAM_GREG(0,%d,0)=(%s);", REG_DP_INDICATION_PARM0 + index, right.m_specifier[0].m_v.c_str());
+   emit(out, "ZTAM_GREG(0, REG_DP_INDICATION_PARM0 + %d, 0) = (%s);", index, right.m_specifier[0].m_v.c_str());
 }
 
 // Emit mcore instructions for a tensor transfer command
@@ -2994,17 +3153,18 @@ void cMcore::gen_transfer(FILE *out, cMcoreTerm &left, cMcoreTerm &right, char *
    left.m_isSource = false;
    right.m_isSource = true;
 
-   fprintf(out, "{");
-
-   fprintf(out, "{");
+   emit(out, "/* Transfer %d  %s -> %s */", ++transferNumber,
+        right.m_name.c_str(), left.m_name.c_str());
+   openBlock(out);
+   openBlock(out, "Destination", left.m_name.c_str());
    left.GenDef(out);
    left.Gen(out, -1, 0);
-   fprintf(out, "}");
+   closeBlock(out);
 
-   fprintf(out, "{");
+   openBlock(out, "Source", right.m_name.c_str());
    right.GenDef(out);
    right.Gen(out, -1, 0);
-   fprintf(out, "}");
+   closeBlock(out);
 
    // Check if this transfer requires data conversion
    if (right.m_id != cMcoreTerm::eMcoreTermTypeVar &&
@@ -3026,12 +3186,11 @@ void cMcore::gen_transfer(FILE *out, cMcoreTerm &left, cMcoreTerm &right, char *
 
    // Issue DP_TRANSFER_COMMAND
 
-   fprintf(out, "%s;ZTAM_GREG(0,%d,0)=DP_TRANSFER_CMD(%d,0,%d,%d,%d,%d,%d,%d,((%s)>=0)?1:0,(%s)&(%d),", s_ztamFifoReady,
-      REG_DP_RUN, DP_OPCODE_TRANSFER_SINGLE, 0, 0, 0, 0, 0, 0, proc_id, proc_id, SPU_NUM_STREAM - 1);
-
-   fprintf(out, "%s);", flushCondition);
-
-   fprintf(out, "}");
+   emit(out, "ZTA_TRACE_RUN(%u) = DP_TRANSFER_CMD(", cMcore::traceTag());
+   emit(out, "   DP_OPCODE_TRANSFER_SINGLE, 0, 0, 0, 0, 0, 0, 0,");
+   emit(out, "   ((%s) >= 0) ? 1 : 0, (%s) & (%d), %s);",
+        proc_id, proc_id, SPU_NUM_STREAM - 1, flushCondition);
+   closeBlock(out);
 }
 
 // Decode and generate code for a MCORE instruction
@@ -3186,10 +3345,56 @@ bool cMcore::postProcessLine(char *line, FILE *out)
    return true;
 }
 
-// Process a MCORE instruction line.
-// Instructions are seperated by ',' for concurrent instructions
-// Group of instructions are termintate with ';'
-bool cMcore::processLine(char *line, FILE *out)
+// Use the first source line of a multi-line instruction for both the macro
+// name and its log label. A source label is local to this build.
+static std::string operationName(int cmd, const char *token)
+{
+   switch (cmd)
+   {
+      case CMD_EXE:      return "EXE";
+      case CMD_ASSIGN:   return "TEMPLATE";
+      case CMD_TRANSFER: return transferNumber ? "TRANSFER" : "PARAM";
+      default: break;
+   }
+   std::string op(token);
+   for (size_t i = 0; i < op.size(); ++i)
+   {
+      unsigned char ch = op[i];
+      op[i] = isalnum(ch) ? toupper(ch) : '_';
+   }
+   return op;
+}
+
+// Emit one call for the complete group. Declarations stay at file scope.
+// Only block comments are safe inside a continued macro definition.
+static void writeStatement(FILE *out, FILE *header, const std::string &name,
+                           const std::string &prefix, int cmd, const char *token,
+                           int ordinal)
+{
+   if (body.empty())  // VAR, NOP and EXPORT can be compile-time only.
+      return;
+   if (strcasecmp(token, TOKEN_DECLARE_MODULE) == 0)
+   {
+      for (size_t i = 0; i < body.size(); ++i)
+         fprintf(header, "%s\n", body[i].c_str());
+      return;
+   }
+
+   std::string macro = "ZTA_" + operationName(cmd, token) + "_" + std::to_string(firstLine);
+   if (ordinal > 1)
+      macro += "_" + std::to_string(ordinal);
+   fprintf(out, "%s%-24s  // %s:%d\n", prefix.c_str(), (macro + "();").c_str(),
+           name.c_str(), firstLine);
+
+   fprintf(header, "#define %s() do { \\\n", macro.c_str());
+   for (size_t i = 0; i < body.size(); ++i)
+      fprintf(header, "   %-76s \\\n", body[i].substr(prefix.size()).c_str());
+   fputs("} while (0)\n\n", header);
+}
+
+// Instructions separated by commas are issued as one concurrent group.
+bool cMcore::processLine(char *line, FILE *out, FILE *header, FILE *listing,
+                         const std::string &name)
 {
    int count;
    int cmd;
@@ -3220,17 +3425,36 @@ bool cMcore::processLine(char *line, FILE *out)
    {
       if (*p == '>')
       {
+         if (!currLine[0])
+         {
+            indent.assign(line, p - line);
+            firstLine = M_currLine;
+         }
          p++;
          preprocess(p);
          trim(p);
+         if (strlen(currLine) + strlen(p) >= sizeof(currLine))
+            error(firstLine, "MCORE statement too long");
          strcat(currLine, p);
-         if (currLine[strlen(currLine) - 1] == ';')
+         if (currLine[0] && currLine[strlen(currLine) - 1] == ';')
          {
             substDefine(currLine, temp);
             p = temp;
+            int ordinal = 0;
+            int firstCmd = CMD_NOP;
+            const std::string prefix = indent;
+            char token[MAX_LINE];
             for (;;)
             {
-               p = decode(p, out, &cmd);
+               if (!count)
+               {
+                  scan_name(p, token);
+                  body.clear();
+                  transferNumber = 0;
+               }
+               p = decode(p, listing, &cmd);
+               if (!count)
+                  firstCmd = cmd;
                p = skipWS(p);
                if (*p == ',')
                {
@@ -3246,6 +3470,7 @@ bool cMcore::processLine(char *line, FILE *out)
                      if (cmd != CMD_TRANSFER && cmd != CMD_FPU && cmd != CMD_NOP)
                         error(-1, "Only transfer commands or FPU can be concurrent");
                   }
+                  writeStatement(out, header, name, prefix, firstCmd, token, ++ordinal);
                   count = 0;
                   M_beginBlock = true;
                }
@@ -3258,7 +3483,6 @@ bool cMcore::processLine(char *line, FILE *out)
             }
             currLine[0] = 0;
          }
-         fprintf(out, "\n");
          return true;
       }
       if (!isWS(*p))
@@ -3271,11 +3495,17 @@ bool cMcore::processLine(char *line, FILE *out)
 // Entry point for MCORE instruction processing
 // MCORE instructions begin with '>' and terminated with ';'
 // Instructions that are concurrent are seperated with ','
-int cMcore::Process(char *inFile, char *outFile)
+int cMcore::Process(char *inFile, char *outFile, bool expanded, int module)
 {
+   traceFile = inFile;
+   traceModule = module;
+   traceLines.clear();
    FILE *in;
    FILE *out;
    char line[MAX_LINE + 1];
+   const std::string path(inFile);
+   const size_t slash = path.find_last_of("/\\");
+   const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
    in = fopen(inFile, "r");
    M_currLine = 0;
    if (!in)
@@ -3283,19 +3513,69 @@ int cMcore::Process(char *inFile, char *outFile)
    out = fopen(outFile, "w+");
    if (!out)
       error(cMcore::M_currLine, "Cannot open output M-file");
+   FILE *header = fopen((path + ".h").c_str(), "w");
+   if (!header)
+      error(0, "Cannot create generated .m.h");
+   FILE *listing = expanded ? fopen((path + ".expanded.c").c_str(), "w") : 0;
+   if (expanded && !listing)
+      error(0, "Cannot create expanded listing");
+   fprintf(header, "// Generated from %s. Edit the .m source.\n#pragma once\n\n", name.c_str());
+   bool included = false;
    M_beginBlock = true;
    while (fgets(line, MAX_LINE, in) != 0)
    {
       M_currLine++;
       if (strlen(line) >= MAX_LINE)
          error(cMcore::M_currLine, "input file line too long");
+      // Keep the original spelling, including function names, before substitution.
+      const char *source = skipWS(line);
+      if (*source == '>')
+      {
+         std::string text(source, strcspn(source, "\r\n"));
+         // Avoid a trailing backslash splicing the next line into the comment.
+         size_t last = text.find_last_not_of(" \t");
+         text.resize(last + 1);
+         if (text[last] == '\\')
+            text += " .";
+         // Replace only the leading '>' and keep the indentation on both sides.
+         fprintf(out, "%.*s// %s\n", (int)(source - line), line, text.c_str() + 1);
+         if (!included)
+         {
+            // DECLARE_MODULE normally supplies this line, after the C includes.
+            fprintf(out, "#include \"%s.h\"\n", name.c_str());
+            included = true;
+         }
+         fprintf(header, "// %s:%d  %s\n", name.c_str(), M_currLine, text.c_str());
+         if (listing)
+            fprintf(listing, "%.*s// %s:%d  %s\n", (int)(source - line), line,
+                    name.c_str(), M_currLine, text.c_str());
+      }
       if (!cMcore::postProcessLine(line, out))
          error(cMcore::M_currLine, "Error parsing .m file");
-      if (!cMcore::processLine(line, out))
+      if (!processLine(line, out, header, listing, name))
+      {
          fputs(line, out);
+         if (listing)
+            fputs(line, listing);
+      }
    }
+   writeTraceMap(header, name);
+   writeSymbolMap(header, name);
+   writeSymbolMap(header, name, true);
+   if (listing) {
+      writeTraceMap(listing, name);
+      writeSymbolMap(listing, name);
+      writeSymbolMap(listing, name, true);
+   }
+   if (ferror(in) || ferror(header) || ferror(out) || (listing && ferror(listing)))
+      error(M_currLine, "I/O error generating MCORE files");
    fclose(in);
-   fclose(out);
+   int status = fclose(header);
+   status |= fclose(out);
+   if (listing)
+      status |= fclose(listing);
+   if (status != 0)
+      error(M_currLine, "Cannot finish generated MCORE files");
    return 0;
 }
 

@@ -14,7 +14,7 @@ PROJ_NAME=ztachip
 ###
 #######
 
-UNIT_TEST=no
+UNIT_TEST=yes
 
 LLM_TEST=no
 
@@ -198,8 +198,8 @@ $(OBJDIR)/%.elf: $(OBJS) $(MAIN_OBJ) | $(OBJDIR)
 
 $(OBJDIR)/%.o: %.c
 	mkdir -p $(dir $@)
-	$(RISCV_CC) -c $(CFLAGS)  $(INC) -o $@ $^
-	$(RISCV_CC) -S $(CFLAGS)  $(INC) -o $@.disasm $^
+	$(RISCV_CC) -c $(CFLAGS)  $(INC) -o $@ $<
+	$(RISCV_CC) -S $(CFLAGS)  $(INC) -o $@.disasm $<
 
 $(OBJDIR)/%.o: %.cpp
 	mkdir -p $(dir $@)
@@ -212,17 +212,14 @@ $(OBJDIR)/%.o: %.S
 $(OBJDIR):
 	mkdir -p $@
 
-.PHONY: clean
+# Share generation and cleanup rules with make -f makefile.kernels.
+include makefile.kernels
+
+# Rebuild a kernel object when any generated input changes. Only the
+# generated C file is passed to gcc, via $< in the C rule above.
+$(addprefix $(OBJDIR)/,$(addsuffix .o,$(KERNEL_SRCS))): $(OBJDIR)/%.m.o: %.m.c %.m.h %.p.img
+
 clean:
 	rm -rf $(OBJDIR)
-	rm -f $(OBJDIR)/$(PROJ_NAME).elf
-	rm -f $(OBJDIR)/$(PROJ_NAME).hex
-	rm -f $(OBJDIR)/$(PROJ_NAME).map
-	rm -f $(OBJDIR)/$(PROJ_NAME).v
-	rm -f $(OBJDIR)/$(PROJ_NAME).asm
-	find $(OBJDIR) -type f -name '*.o' -print0 | xargs -0 -r rm
-	find $(OBJDIR) -type f -name '*.d' -print0 | xargs -0 -r rm
-
-clean-all : clean 
 
 .SECONDARY: $(OBJS)

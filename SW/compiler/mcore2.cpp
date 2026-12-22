@@ -168,25 +168,48 @@ static char *parse(char *line,
 // Generate the FPU command execution
 //-----------------------
 
-static void genEXE(FILE *out,uint32_t opcode,char end,char *repeat) {
-   if(end==END_DONE) {
-      // This command is the end of a sequence of commands or it is the single command sequence
-      if(!repeat)
-         fprintf(out,"ZTAM_GREG(0x%x,0x%x,0)=%d;",opcode,REG_FPU_EXE,1);
-      else
-         fprintf(out,"ZTAM_GREG(0x%x,0x%x,0)=((%s)<<1)|%d;",opcode,REG_FPU_EXE,repeat,1);
-      fprintf(out,"ZTAM_GREG(0,%d,0)=(%d+(%d<<3));",REG_DP_RUN,DP_OPCODE_FPU_EXE,0);
+static std::string fpuOperation(uint32_t opcode)
+{
+   std::string op;
+   switch (opcode & ~(FPU_EXE_FLOOR | FPU_EXE_ABS))
+   {
+      case FPU_EXE_MAC:        op = "FPU_EXE_MAC"; break;
+      case FPU_EXE_GROUP_MAX:  op = "FPU_EXE_GROUP_MAX"; break;
+      case FPU_EXE_RECIPROCAL: op = "FPU_EXE_RECIPROCAL"; break;
+      case FPU_EXE_SUM:        op = "FPU_EXE_SUM"; break;
+      case FPU_EXE_EXP:        op = "FPU_EXE_EXP"; break;
+      case FPU_EXE_MAX:        op = "FPU_EXE_MAX"; break;
+      case FPU_EXE_FMA:        op = "FPU_EXE_FMA"; break;
+      case FPU_EXE_INVSQRT:    op = "FPU_EXE_INVSQRT"; break;
+      default: error(cMcore::M_currLine, "Unknown FPU opcode");
    }
-   else if(end==END_CONT) {
-      // More command to follow, dont have to wait for this command to be completed before moving to 
-      // next one in the sequence
-      if(!repeat)
-         fprintf(out,"ZTAM_GREG(0x%x,0x%x,0)=0;",opcode,REG_FPU_EXE);
-      else
-         fprintf(out,"ZTAM_GREG(0x%x,0x%x,0)=((%s)<<1);",opcode,REG_FPU_EXE,repeat);
-   } else {
-      assert(0);
-   }
+   if (opcode & FPU_EXE_FLOOR)
+      op += " | FPU_EXE_FLOOR";
+   if (opcode & FPU_EXE_ABS)
+      op += " | FPU_EXE_ABS";
+   // ZTAM_GREG adds its first argument to a base without wrapping it.
+   return (opcode & (FPU_EXE_FLOOR | FPU_EXE_ABS)) ? "(" + op + ")" : op;
+}
+
+static void genEXE(FILE *out, uint32_t opcode, char end, char *repeat)
+{
+   const std::string op = fpuOperation(opcode);
+   assert(end == END_DONE || end == END_CONT);
+   std::string value = repeat ? std::string("((") + repeat + ") << 1)" : "";
+   if (end == END_DONE)
+      value += repeat ? " | 1" : "1";
+   else if (!repeat)
+      value = "0";
+   cMcore::emit(out, "ZTAM_GREG(%s, REG_FPU_EXE, 0) = %s;  /* %s */", op.c_str(), value.c_str(),
+                end == END_DONE ? "End sequence" : "Continue sequence");
+   if (end == END_DONE)
+      cMcore::emit(out, "ZTA_TRACE_RUN(%u) = DP_OPCODE_FPU_EXE;", cMcore::traceTag());
+}
+
+static void genCount(FILE *out, bool vector, const std::string &count)
+{
+   cMcore::emit(out, "zta_fpu[%s] = (uint32_t)(%s);",
+                vector ? "FPU_SET_P_CNTV" : "FPU_SET_P_CNT", count.c_str());
 }
 
 //--------------------------
@@ -195,35 +218,45 @@ static void genEXE(FILE *out,uint32_t opcode,char end,char *repeat) {
 
 static void genParm(FILE *out,uint32_t _attr,std::string &type,std::string &parm,std::string &parmstep,bool isPointer) {
    char *e;
-   bool _attrDynamic=false;
    bool _isConstant=false;
    bool _isConstantFloat=false;
    float _v=0;
-   int v2;
+   int v2 = 0;
 
-   if(type.length()==0)
-      _attr |= FPU_SET_W_FP32;
-   else if(strcasecmp(type.c_str(),"bfloat")==0)
-      _attr |= FPU_SET_W_BFLOAT; 
-   else if(strcasecmp(type.c_str(),"int32")==0)
-      _attr |= FPU_SET_W_INT32; 
-   else if(strcasecmp(type.c_str(),"float16")==0)
-      _attr |= FPU_SET_W_FP16; 
-   else if(strcasecmp(type.c_str(),"float")==0) 
-      _attr |= FPU_SET_W_FP32;
-   else if(strcasecmp(type.c_str(),"int16")==0) 
-      _attr |= FPU_SET_W_INT16;
-   else
-      _attrDynamic = true;
-   if(isPointer) {
-      if(!_attrDynamic)
-         _attr |= FPU_SET_M_ADDR;
-      else
-         error(cMcore::M_currLine, "Invalid paramter type.");
-      _isConstant = false;
+   std::string reg;
+   switch (_attr)
+   {
+      case FPU_SET_P_A:  reg = "FPU_SET_P_A"; break;
+      case FPU_SET_P_B:  reg = "FPU_SET_P_B"; break;
+      case FPU_SET_P_C:  reg = "FPU_SET_P_C"; break;
+      case FPU_SET_P_C2: reg = "FPU_SET_P_C2"; break;
+      case FPU_SET_P_X:  reg = "FPU_SET_P_X"; break;
+      case FPU_SET_P_Y:  reg = "FPU_SET_P_Y"; break;
+      default: error(cMcore::M_currLine, "Unknown FPU operand");
+   }
+   const char *width = 0;
+   if (type.empty() || strcasecmp(type.c_str(),"float")==0)
+      width = "FPU_SET_W_FP32";
+   else if (strcasecmp(type.c_str(),"bfloat")==0)
+      width = "FPU_SET_W_BFLOAT";
+   else if (strcasecmp(type.c_str(),"int32")==0)
+      width = "FPU_SET_W_INT32";
+   else if (strcasecmp(type.c_str(),"float16")==0)
+      width = "FPU_SET_W_FP16";
+   else if (strcasecmp(type.c_str(),"int16")==0)
+      width = "FPU_SET_W_INT16";
+
+   if (width) {
+      reg += " | ";
+      reg += width;
+      reg += isPointer ? " | FPU_SET_M_ADDR" : " | FPU_SET_M_VALUE";
    } else {
-      if(!_attrDynamic)
-         _attr |= FPU_SET_M_VALUE;
+      if (isPointer)
+         error(cMcore::M_currLine, "Invalid parameter type.");
+      reg += " | (" + type + ")";
+   }
+
+   if (!isPointer) {
       _v = strtof(parm.c_str(),&e);
       if(e==parm.c_str())
          _isConstant = false;
@@ -238,37 +271,20 @@ static void genParm(FILE *out,uint32_t _attr,std::string &type,std::string &parm
       }
    }
 
-   if(!_isConstant) {
-      char parmStr[MAX_LINE];
-      strcpy(parmStr,parm.c_str());
-      if(parmstep.length()==0)
-         strcpy(parmStr,parm.c_str());
+   if (!_isConstant) {
+      std::string value = parm;
+      if (!parmstep.empty())
+         value = "(uint32_t)(((" + parmstep + ") << SRAM_DEPTH) + (uint32_t)(" + parm + "))";
+      if (!isPointer && strcasecmp(type.c_str(), "float") == 0)
+         cMcore::emit(out, "zta_fpu[%s] = *((uint32_t *)&(%s));", reg.c_str(), value.c_str());
       else
-         sprintf(parmStr,"(uint32_t)(((%s)<<%d)+(uint32_t)(%s))",parmstep.c_str(),SRAM_DEPTH,parm.c_str());
-      if(_attrDynamic)
-         fprintf(out,"_M2[0x%x|(%s)]=(uint32_t)(%s);",_attr,type.c_str(),parmStr);
-      else {
-         if(isPointer)
-            fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",_attr,parmStr);
-         else {
-            if(strcasecmp(type.c_str(),"float")==0)
-               fprintf(out,"_M2[0x%x]=*((uint32_t *)&(%s));",_attr,parmStr);
-            else
-               fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",_attr,parmStr);
-         }
-      }
+         cMcore::emit(out, "zta_fpu[%s] = (uint32_t)(%s);", reg.c_str(), value.c_str());
+   } else if (_isConstantFloat) {
+      uint32_t bits;
+      memcpy(&bits, &_v, sizeof(bits));
+      cMcore::emit(out, "zta_fpu[%s] = 0x%08x;  /* %.9g */", reg.c_str(), bits, _v);
    } else {
-      if(_isConstantFloat) {
-         if(_attrDynamic)
-            fprintf(out,"_M2[0x%x|(%s)]=0x%x;",_attr,type.c_str(),*((uint32_t *)&_v));
-         else
-            fprintf(out,"_M2[0x%x]=0x%x;",_attr,*((uint32_t *)&_v));
-      } else {
-         if(_attrDynamic)
-            fprintf(out,"_M2[0x%x|(%s)]=%d;",_attr,type.c_str(),v2);
-         else
-            fprintf(out,"_M2[0x%x]=%d;",_attr,v2);
-      }
+      cMcore::emit(out, "zta_fpu[%s] = %d;", reg.c_str(), v2);
    }
 }
 
@@ -313,10 +329,7 @@ static int scan_fma(
       if(strcasecmp(names[i].c_str(),"R")==0) {
          repeat = (char *)parms[i].c_str();
       } else if(strcasecmp(names[i].c_str(),"N")==0) {
-         if(!vector)
-            fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",FPU_SET_P_CNT,parms[i].c_str());  
-         else
-            fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",FPU_SET_P_CNTV,parms[i].c_str());                
+         genCount(out, vector, parms[i]);
       } else {
          if(strcasecmp(names[i].c_str(),"y")==0) {
             _attr = FPU_SET_P_A;
@@ -348,9 +361,8 @@ static int scan_fma(
       error(cMcore::M_currLine, "Missing parameter");
    if(!c_valid && !x1_valid && !x2_valid)
       error(cMcore::M_currLine, "Missing parameter");
-   fprintf(out,"_M2[0x%x]=0;",FPU_SET_W_FP32|FPU_SET_M_VALUE|FPU_SET_P_B);
+   cMcore::emit(out, "zta_fpu[FPU_SET_P_B | FPU_SET_W_FP32 | FPU_SET_M_VALUE] = 0;");
    genEXE(out,FPU_EXE_FMA+postProc,end,repeat);
-   fprintf(out,"\n");
    return 0;
 }
 
@@ -395,10 +407,7 @@ static int scan_mac(
       if(strcasecmp(names[i].c_str(),"R")==0) {
          repeat = (char *)parms[i].c_str();
       } else if(strcasecmp(names[i].c_str(),"N")==0) {
-         if(!vector)
-            fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",FPU_SET_P_CNT,parms[i].c_str());    
-         else
-            fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",FPU_SET_P_CNTV,parms[i].c_str());    
+         genCount(out, vector, parms[i]);
       } else {
          if(strcasecmp(names[i].c_str(),"y")==0) {
             _attr = FPU_SET_P_A;
@@ -430,7 +439,6 @@ static int scan_mac(
    if(!c_valid && !x1_valid && !x2_valid)
       error(cMcore::M_currLine, "Missing parameter");
    genEXE(out,FPU_EXE_MAC+postProc,end,repeat);
-   fprintf(out,"\n");
    return 0;
 }
 
@@ -466,10 +474,7 @@ static int scan_exp(
       if(strcasecmp(names[i].c_str(),"R")==0) {
          repeat = (char *)parms[i].c_str();
       } else if(strcasecmp(names[i].c_str(),"N")==0) {
-         if(!vector)
-            fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",FPU_SET_P_CNT,parms[i].c_str());    
-         else
-            fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",FPU_SET_P_CNTV,parms[i].c_str());    
+         genCount(out, vector, parms[i]);
       } else {
          if(strcasecmp(names[i].c_str(),"y")==0) {
             _attr = FPU_SET_P_A;
@@ -487,7 +492,6 @@ static int scan_exp(
    if(!y_valid || !x_valid)
       error(cMcore::M_currLine, "Missing parameter");
    genEXE(out,oc,end,repeat);
-   fprintf(out,"\n");
    return 0;
 }
 
@@ -523,10 +527,7 @@ static int scan_reciprocal(
       if(strcasecmp(names[i].c_str(),"R")==0) {
          repeat = (char *)parms[i].c_str();
       } else if(strcasecmp(names[i].c_str(),"N")==0) {
-         if(!vector)
-            fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",FPU_SET_P_CNT,parms[i].c_str());    
-         else
-            fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",FPU_SET_P_CNTV,parms[i].c_str());    
+         genCount(out, vector, parms[i]);
       } else {
          if(strcasecmp(names[i].c_str(),"y")==0) {
             _attr = FPU_SET_P_A;
@@ -544,7 +545,6 @@ static int scan_reciprocal(
    if(!y_valid || !x_valid)
       error(cMcore::M_currLine, "Missing parameter");
    genEXE(out,oc,end,repeat);
-   fprintf(out,"\n");
    return 0;
 }
 
@@ -581,10 +581,7 @@ static int scan_invsqrt(
       if(strcasecmp(names[i].c_str(),"R")==0) {
          repeat = (char *)parms[i].c_str();
       } else if(strcasecmp(names[i].c_str(),"N")==0) {
-         if(!vector)
-            fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",FPU_SET_P_CNT,parms[i].c_str());  
-         else  
-            fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",FPU_SET_P_CNTV,parms[i].c_str());    
+         genCount(out, vector, parms[i]);
       } else {
          if(strcasecmp(names[i].c_str(),"y")==0) {
             _attr = FPU_SET_P_A;
@@ -602,7 +599,6 @@ static int scan_invsqrt(
    if(!y_valid || !x_valid)
       error(cMcore::M_currLine, "Missing parameter");
    genEXE(out,oc,end,repeat);
-   fprintf(out,"\n");
    return 0;
 }
 
@@ -646,10 +642,7 @@ static int scan_max(
       if(strcasecmp(names[i].c_str(),"R")==0) {
          repeat = (char *)parms[i].c_str();
       } else if(strcasecmp(names[i].c_str(),"N")==0) {
-         if(!vector)
-            fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",FPU_SET_P_CNT,parms[i].c_str());  
-         else  
-            fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",FPU_SET_P_CNTV,parms[i].c_str());    
+         genCount(out, vector, parms[i]);
       } else {
          if(strcasecmp(names[i].c_str(),"y")==0) {
             _attr = FPU_SET_P_A;
@@ -679,12 +672,11 @@ static int scan_max(
    if(!a_valid && !group_valid) {
       // Set initial max value smallest value possible
       if(abs)
-         fprintf(out,"_M2[0x%x]=0;",FPU_SET_W_FP32|FPU_SET_M_VALUE|FPU_SET_P_C);
+         cMcore::emit(out, "zta_fpu[FPU_SET_P_C | FPU_SET_W_FP32 | FPU_SET_M_VALUE] = 0;");
       else
-         fprintf(out,"_M2[0x%x]=0xFF7FFFFF;",FPU_SET_W_FP32|FPU_SET_M_VALUE|FPU_SET_P_C);
+         cMcore::emit(out, "zta_fpu[FPU_SET_P_C | FPU_SET_W_FP32 | FPU_SET_M_VALUE] = 0xFF7FFFFF;");
    }
    genEXE(out,(group_valid?FPU_EXE_GROUP_MAX:FPU_EXE_MAX)+postProc,end,repeat);
-   fprintf(out,"\n");
    return 0;
 }
 
@@ -723,10 +715,7 @@ static int scan_sum(
       if(strcasecmp(names[i].c_str(),"R")==0) {
          repeat = (char *)parms[i].c_str();
       } else if(strcasecmp(names[i].c_str(),"N")==0) {
-         if(!vector)
-            fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",FPU_SET_P_CNT,parms[i].c_str()); 
-         else   
-            fprintf(out,"_M2[0x%x]=(uint32_t)(%s);",FPU_SET_P_CNTV,parms[i].c_str());    
+         genCount(out, vector, parms[i]);
       } else {
          if(strcasecmp(names[i].c_str(),"y")==0) {
             _attr = FPU_SET_P_A;
@@ -748,10 +737,9 @@ static int scan_sum(
    if(!y_valid || !x_valid)
       error(cMcore::M_currLine, "Missing parameter");
    if(!a_valid) {
-      fprintf(out,"_M2[0x%x]=0;",FPU_SET_W_FP32|FPU_SET_M_VALUE|FPU_SET_P_C);
+      cMcore::emit(out, "zta_fpu[FPU_SET_P_C | FPU_SET_W_FP32 | FPU_SET_M_VALUE] = 0;");
    }
    genEXE(out,FPU_EXE_SUM+postProc,end,repeat);
-   fprintf(out,"\n");
    return 0;
 }
 

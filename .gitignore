@@ -1,5 +1,7 @@
 *.o
 *.m.c
+*.m.h
+*.m.expanded.c
 *.p.img
 .cproject
 .project

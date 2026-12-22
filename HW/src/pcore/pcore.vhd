@@ -19,6 +19,11 @@ ENTITY pcore IS
    PORT(SIGNAL clock_in                : IN STD_LOGIC;
         SIGNAL clock_x2_in             : IN STD_LOGIC;
         SIGNAL reset_in                : IN STD_LOGIC;    
+        xprobe_addr_in : in std_logic_vector(xreg_depth_c downto 0);
+        xprobe_sel_in  : in std_logic_vector(8 downto 0);
+        xprobe_pid_in  : in std_logic_vector(4 downto 0);
+        xprobe_en_in   : in std_logic;
+        xprobe_out     : out std_logic;
                 
         -- Instruction interface
         SIGNAL instruction_mu_in       : IN STD_LOGIC_VECTOR(mu_instruction_width_c-1 DOWNTO 0);
@@ -187,6 +192,8 @@ SIGNAL result_vector:STD_LOGIC;
 SIGNAL result_raddr1:std_logic_vector(xreg_depth_c downto 0);
 SIGNAL result_waddr1:std_logic_vector(xreg_depth_c downto 0);
 SIGNAL result_read:iregister_t;
+signal iprobe_r : std_logic;
+signal xprobe_addr_r : std_logic_vector(xreg_depth_c downto 0);
 SIGNAL xreg_read:STD_LOGIC_VECTOR(vaccumulator_width_c-1 downto 0);
 
 SIGNAL dp_rd_vm:STD_LOGIC;
@@ -346,6 +353,11 @@ SIGNAL dp_read_stream_in_r:std_logic;
 SIGNAL dp_read_stream_id_in_r:stream_id_t;
 SIGNAL dp_writedata_in_r:STD_LOGIC_VECTOR(core_data_width_c-1 DOWNTO 0);
 SIGNAL dp_config_in_r:STD_LOGIC;
+
+-- Adjacent PCOREs see identical broadcast data. Retain the two existing
+-- pipeline stages in each core instead of merging them across cores.
+attribute keep : string;
+attribute keep of dp_writedata_in_r, gen_writedata_r : signal is "true";
 
 BEGIN
 
@@ -893,9 +905,16 @@ begin
            tid_valid1_r <= tid_valid1_in;
            pre_tid_r <= pre_tid_in;
            pre_tid_valid1_r <= pre_tid_valid1_in;
-           pre_pre_tid_r <= pre_pre_tid_in;
+           -- Borrow only an unused integer read address. A real fetch
+           -- always takes priority, even if a task interrupts a scan.
            pre_pre_tid_valid1_r <= pre_pre_tid_valid1_in;
-           pre_pre_vm_r <= pre_pre_vm_in;
+           if iprobe_r='1' and pre_pre_tid_valid1_in='0' then
+               pre_pre_tid_r <= unsigned(xprobe_addr_r(tid_t'range));
+               pre_pre_vm_r <= xprobe_addr_r(xreg_depth_c);
+           else
+               pre_pre_tid_r <= pre_pre_tid_in;
+               pre_pre_vm_r <= pre_pre_vm_in;
+           end if;
            pre_pre_data_model_r <= pre_pre_data_model_in;
            pre_iregister_auto_r <= pre_iregister_auto_in;
         end if;
@@ -984,6 +1003,81 @@ result_write_addr <= wr_result_addr1;
 -- each bit represents comparison results of each vector lane.
 -- This component also hold values for 32 bit accumulator 
 -----
+
+-- Scan a bit per clock from the registered operand, outside the MAC
+-- and DP paths. The first stage fans each accumulator bit out just once.
+xprobe_on: if work.config.LOG_ENABLED generate
+    signal active_r : std_logic;
+    signal int_lo_r, int_hi_r : iregister_t;
+    signal sel_r : std_logic_vector(7 downto 0);
+    signal sel1_r : std_logic_vector(5 downto 0);
+    signal sel2_r : std_logic_vector(3 downto 0);
+    signal part3_r : std_logic_vector(3 downto 0);
+    signal sel3_r : std_logic_vector(1 downto 0);
+    signal part1_r : std_logic_vector(63 downto 0);
+    signal part2_r : std_logic_vector(15 downto 0);
+begin
+    process(clock_in)
+    begin
+        if rising_edge(clock_in) then
+            xprobe_addr_r <= (others=>'0');
+            active_r <= '0';
+            iprobe_r <= '0';
+            if xprobe_en_in='1' and unsigned(xprobe_pid_in)=CID*pid_max_c+PID then
+                xprobe_addr_r <= xprobe_addr_in;
+                active_r <= '1';
+                iprobe_r <= xprobe_sel_in(8);
+                sel_r <= xprobe_sel_in(7 downto 0);
+            end if;
+            sel1_r <= sel_r(5 downto 0);
+            sel2_r <= sel1_r(3 downto 0);
+            sel3_r <= sel2_r(1 downto 0);
+            xprobe_out <= '0';
+            if active_r='1' then
+                case sel_r(7 downto 6) is
+                    when "00"   => part1_r <= xreg_read(63 downto 0);
+                    when "01"   => part1_r <= xreg_read(127 downto 64);
+                    when "10"   => part1_r <= xreg_read(191 downto 128);
+                    when others => part1_r <= xreg_read(255 downto 192);
+                end case;
+                -- Sample the physical slots before the instruction decoder
+                -- substitutes automatic arguments. Reuse the last two
+                -- serializer stages and return a zero-extended 13-bit word.
+                if iprobe_r='1' then
+                    int_lo_r <= i_rd_data1(to_integer(unsigned(xprobe_addr_r(5 downto 4))));
+                    int_hi_r <= i_rd_data1(4+to_integer(unsigned(xprobe_addr_r(5 downto 4))));
+                    part2_r <= (others=>'0');
+                    if sel1_r(4)='0' then
+                        if xprobe_addr_r(6)='0' then
+                            part2_r(iregister_t'range) <= std_logic_vector(int_lo_r);
+                        else
+                            part2_r(iregister_t'range) <= std_logic_vector(int_hi_r);
+                        end if;
+                    end if;
+                else
+                    case sel1_r(5 downto 4) is
+                        when "00"   => part2_r <= part1_r(15 downto 0);
+                        when "01"   => part2_r <= part1_r(31 downto 16);
+                        when "10"   => part2_r <= part1_r(47 downto 32);
+                        when others => part2_r <= part1_r(63 downto 48);
+                    end case;
+                end if;
+                case sel2_r(3 downto 2) is
+                    when "00"   => part3_r <= part2_r(3 downto 0);
+                    when "01"   => part3_r <= part2_r(7 downto 4);
+                    when "10"   => part3_r <= part2_r(11 downto 8);
+                    when others => part3_r <= part2_r(15 downto 12);
+                end case;
+                xprobe_out <= part3_r(to_integer(unsigned(sel3_r)));
+            end if;
+        end if;
+    end process;
+end generate;
+xprobe_off: if not work.config.LOG_ENABLED generate
+    iprobe_r <= '0';
+    xprobe_addr_r <= (others=>'0');
+    xprobe_out <= '0';
+end generate;
 
 xregister_file_i: xregister_file port map(
       clock_in => clock_in,
@@ -1304,6 +1398,7 @@ instr_decoder2_i: instr_decoder2 generic map(
                                 port map(
                                             clock_in => clock_in,
                                             reset_in    => reset_in,
+                                            xprobe_addr_in => xprobe_addr_r,
                                             instruction_mu_in => instruction_mu_r,
                                             instruction_imu_in => instruction_imu_r,
                                             instruction_mu_valid_in => instruction_mu_valid_r,

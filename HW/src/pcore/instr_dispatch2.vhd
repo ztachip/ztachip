@@ -97,6 +97,9 @@ ARCHITECTURE behavior OF instr_dispatch2 IS
 SIGNAL mu_req:STD_LOGIC;
 SIGNAL mu_opcode_r:mu_opcode_t;
 SIGNAL mu_opcode_rr:mu_opcode_t;
+-- Allow local opcode copies near the arithmetic lanes.
+attribute max_fanout : integer;
+attribute max_fanout of mu_opcode_rr : signal is 32;
 SIGNAL mu_x1_sf_r:register_sf_t;
 SIGNAL mu_x1_sf_rr:register_sf_t;
 SIGNAL mu_x2_sf_r:register_sf_t;

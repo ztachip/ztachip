@@ -534,4 +534,12 @@
 
 #define ZTAM_GREG(reg2,reg,vm)  (((volatile uint32_t *)MEM_MAP)[((reg) << 7)+reg2])
 
+// REG_DP_RUN is selected by byte address bits 13:9. Carry a 16-bit site
+// identifier on unused bits 22:14 and 8:2 of that same AXI-Lite write.
+#if LOG_ENABLED
+#define ZTA_TRACE_RUN(tag) ZTAM_GREG((((tag) & 127u) | (((tag) >> 7) << 12)), REG_DP_RUN, 0)
+#else
+#define ZTA_TRACE_RUN(tag) ZTAM_GREG(0, REG_DP_RUN, 0)
+#endif
+
 #endif

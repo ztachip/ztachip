@@ -116,7 +116,7 @@ inline float FP16_2_F(float16_t x) {
     return v.f;
 }
 
-inline int BFCMP(float16_t a,float16_t b) {
+static inline int BFCMP(float16_t a,float16_t b) {
     // Transform sign-magnitude bits to linear signed integers
     // If sign bit is set, value = -(magnitude). Else, value = magnitude.
     int16_t ia = (a & 0x8000)? -(int16_t)(a & 0x7FFF):(int16_t)a;

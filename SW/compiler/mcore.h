@@ -207,10 +207,17 @@ class cMcoreTerm;
 class cMcore
 {
 public:
-   static int Process(char *inFile,char *outFile);
+   // Emit one indented line of generated C, shared by DP and FPU commands.
+   static void emit(FILE *out, const char *format, ...);
+   static int Process(char *inFile, char *outFile, bool expanded = false, int module = 0);
+   // LOG_ID[15:9] identifies a module, [8:0] an issued command.
+   // Both fields are one-based. ID zero is reserved for untagged writes.
+   enum { TraceSiteBits = 9, MaxTraceModule = (1 << (16 - TraceSiteBits)) - 1,
+          MaxTraceSite = (1 << TraceSiteBits) - 1 };
+   static unsigned traceTag();
    static int GenExport(FILE *fp);
    static bool postProcessLine(char *line,FILE *out);
-   static bool processLine(char *line,FILE *out);
+   static bool processLine(char *line, FILE *out, FILE *header, FILE *listing, const std::string &name);
    static bool preprocess(char *line);
    static char *substDefine(char *line,char *outLine);
    static char *get_token(char *line,char *token);

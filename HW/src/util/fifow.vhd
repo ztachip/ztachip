@@ -70,6 +70,11 @@ signal almost_full:std_logic;
 signal data_in_r:std_logic_vector(DATA_WIDTH-1 downto 0);
 signal write_in_r:std_logic;
 signal writeready:std_logic;
+-- Drive the wide shift register from a register that can be replicated
+-- locally. Keep the narrow RAM read and word-assembly counters unchanged.
+signal shift_en_r : std_logic;
+attribute max_fanout : integer;
+attribute max_fanout of shift_en_r : signal is 64;
 begin
 
 
@@ -116,13 +121,37 @@ wused_out <= wused(wused'length-1 downto scalew_c);
 data <= data_r(width_c-1 downto 0);
 
 
+-- Predict next cycle's read enable. scfifo compares its current write
+-- pointer with the next read pointer, so a write on this edge is not
+-- visible yet. With a read pending, one used entry means empty next
+-- cycle. A completed word stays put until the consumer takes it.
+process(clock_in,reset_in)
+begin
+   if reset_in='0' then
+      shift_en_r <= '0';
+      q_r <= (others=>'0');
+   elsif rising_edge(clock_in) then
+      shift_en_r <= '0';
+      if read='1' then
+         if unsigned(wused)/=1 and rpending_r/=scale_c-1 then
+            shift_en_r <= '1';
+         end if;
+      elsif unsigned(wused)/=0 and (q_avail_r='0' or read_in='1') then
+         shift_en_r <= '1';
+      end if;
+
+      if shift_en_r='1' then
+         q_r <= q & q_r(q_r'high downto width_c);
+      end if;
+   end if;
+end process;
+
 process(clock_in,reset_in)
 begin
    if(reset_in='0') then
       wpending_r <= (others=>'0');
       rpending_r <= (others=>'0');
       q_avail_r <= '0';
-      q_r <= (others=>'0');
       data_r <= (others=>'0');
       w_avail_r <= '0';
       write_in_r <= '0';
@@ -154,8 +183,6 @@ begin
          -- Read FIFO
          if q_avail_r='0' then
             if empty='0' then
-               q_r((scale_c-1)*width_c-1 downto 0) <= q_r(scale_c*width_c-1 downto width_c);
-               q_r(scale_c*width_c-1 downto (scale_c-1)*width_c) <= q;
                if(rpending_r=to_unsigned(scale_c-1,rpending_r'length)) then
                   q_avail_r <= '1';
                end if;

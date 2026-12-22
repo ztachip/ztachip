@@ -490,7 +490,7 @@ log_valid_out <= log_valid_r;
 -- Generate log entry
 ----
 
-process(instruction_bus_id_source_in,src_vector,src_scatter,instruction_source_in.double_precision,
+process(instruction_vm_in,instruction_bus_id_source_in,src_vector,src_scatter,instruction_source_in.double_precision,
         instruction_bus_id_dest_in,dst_vector,dst_scatter,instruction_dest_in.double_precision)
 variable pos_v:integer;
 begin

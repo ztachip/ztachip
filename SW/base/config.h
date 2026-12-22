@@ -60,13 +60,13 @@
 #define FPU_ENABLED TRUE
 
 //---------------------------------------------------------------
-// Enable hardware LOG for DP engine
-// When hardware log is enabled then all actitives of DP engines 
-// and PCORES are recorded between LOG_ON and LOG_OFF directives 
-// in .m programs
-// The traces are then printed by called to ztaLogPrint()
+// Include 16-bit source tags and the matching .zta.trace ELF map.
+// Hardware capture is configured separately in HW/src/config.vhd.
 //---------------------------------------------------------------
 
-#define LOG_ENABLED TRUE
+// Set to 0 for the original untagged command addresses and no ELF map.
+#ifndef LOG_ENABLED
+#define LOG_ENABLED 1
+#endif
 
 #endif

@@ -178,6 +178,9 @@ SIGNAL pcore_source_busy_r:STD_LOGIC_VECTOR(1 downto 0);
 SIGNAL sram_source_busy_r:STD_LOGIC_VECTOR(1 downto 0);
 SIGNAL ddr_source_busy_r:STD_LOGIC;
 SIGNAL log_enable_r:STD_LOGIC;
+-- GHRD keeps reset deasserted at configuration. A zero-initialized pause
+-- bit also starts recording on FPGA builds without a reset pulse.
+SIGNAL log_paused_r:STD_LOGIC:='0';
 SIGNAL print_indication_r:STD_LOGIC;
 SIGNAL print_indication_rr:STD_LOGIC;
 SIGNAL print_param_r:STD_LOGIC_VECTOR(2*host_width_c-1 downto 0);
@@ -190,7 +193,15 @@ SIGNAL sram_read_pending: STD_LOGIC_VECTOR(NUM_DP_DST_PORT-1 downto 0);
 SIGNAL ddr_read_pending: STD_LOGIC_VECTOR(NUM_DP_DST_PORT-1 downto 0);
 SIGNAL dp_fifo_empty:STD_LOGIC;
 
-subtype dp_fifo_record_t is std_logic_vector(dp_instruction_width_c-1 downto 0);
+subtype dp_fifo_record_t is std_logic_vector(dp_payload_width_c-1 downto 0);
+signal payload : dp_fifo_record_t;
+signal tag_slot0, tag_slot1, issue_tag : log_tag_t;
+signal transfer_tag_r, transfer_tag_rr, transfer_tag_rrr, pending_tag_r : log_tag_t;
+type engine_tags_t is array(0 to 1) of log_tag_t;
+constant vm_id : std_logic_vector(0 to 1) := "01";
+signal task_tag_r, fpu_tag_r, task_last_r, fpu_last_r : engine_tags_t;
+signal task_sample, fpu_sample : engine_tags_t;
+signal task_launch_r : std_logic_vector(1 downto 0);
 subtype dp_template_record_t is std_logic_vector(dp_template_width_c-1 downto 0);
 
 -- Indication signals...
@@ -218,13 +229,35 @@ SIGNAL instruction:dp_instruction_t;
 
 SIGNAL log_status_last_r:STD_LOGIC_VECTOR(2*host_width_c-1 downto 0);
 SIGNAL log_write:STD_LOGIC_VECTOR(2*host_width_c-1 downto 0);
-SIGNAL log_read:STD_LOGIC_VECTOR(2*host_width_c-1 downto 0);
-SIGNAL log_readtime_r:STD_LOGIC_VECTOR(host_width_c-1 downto 0);
-SIGNAL log_rdreq:STD_LOGIC;
-SIGNAL log_empty:STD_LOGIC;
-SIGNAL log_full:STD_LOGIC;
+-- Two 128-word pages cover the live history. A snapshot pins the two
+-- page numbers and the next write position, never the writer itself.
+subtype trace_record_t is std_logic_vector(143 downto 0);
+subtype trace_index_t is unsigned(log_depth_c-1 downto 0);
+subtype trace_page_t is unsigned(1 downto 0);
+constant trace_limit_c : trace_index_t := (others=>'1');
+signal trace_in, trace_out : trace_record_t;
+signal trace_latch_r, debug_latch_r : std_logic_vector(143 downto 32);
+signal trace_count_r, trace_unread_r, trace_write_r : trace_index_t;
+signal snap_count_r, snap_write_r : trace_index_t;
+signal trace_page_r, trace_prev_r, snap_page_r, snap_prev_r : trace_page_t;
+signal trace_raddr, trace_waddr : std_logic_vector(log_depth_c+1 downto 0);
+signal trace_wrapped_r, trace_busy_r, trace_valid_r : std_logic;
+signal trace_capture, trace_clear, trace_control, trace_pop : std_logic;
+signal trace_status : std_logic_vector(31 downto 0);
+
+-- The current write page and at most two snapshot pages are reserved.
+-- The old live previous page is expendable when the current page fills.
+function next_trace_page(curr, pinned, older : trace_page_t) return trace_page_t is
+begin
+    for page in 0 to 3 loop
+        if curr/=page and pinned/=page and older/=page then
+            return to_unsigned(page,trace_page_t'length);
+        end if;
+    end loop;
+    return (others=>'0'); -- unreachable with four pages
+end function;
+
 SIGNAL log_time_r:unsigned(host_width_c-1 downto 0);
-SIGNAL log_last_status_r:STD_LOGIC_VECTOR(log_status_max_c-1 downto 0);
 SIGNAL log_wrreq:STD_LOGIC;
 SIGNAL log_wrreq2:STD_LOGIC;
 
@@ -988,103 +1021,246 @@ bus_readwait_out <= '0';
 
 load <= '1' when bus_write_r='1' and wregno=register_dp_template_c and wregno2_r=to_unsigned(register2_dp_mode_c,wregno2_r'length) else '0';
 
-process(log_time_r,log1_valid_in,log1_in,log2_valid_in,log2_in,task_busy_in,pcore_source_busy_r,sram_source_busy_r,ddr_source_busy_r,
-        log_status_last_r,print_indication_rr,print_param_rr)
+-- Compute status from this sample, never the preceding delta cycle.
+-- The high word contains 17 timestamp bits and 15 status bits, except
+-- for PRINT, whose two original words are preserved verbatim.
+process(log_time_r,log1_valid_in,log1_in,log2_valid_in,log2_in,task_busy_in,
+        pcore_source_busy_r,sram_source_busy_r,ddr_source_busy_r,sink_pcore_busy_r,
+        sink_sram_busy_r,sink_ddr_busy_r,fpu_running_vm_in,
+        log_status_last_r,print_indication_rr,print_param_rr,task_launch_r)
+variable sample : std_logic_vector(2*host_width_c-1 downto 0);
 begin
-
--- Each log entries contain 2 words.
--- There are 3 types of log entries
--- 1) Tranfer entry: Begins of a DP transfer command
---       First word: DP transfer command + transfer information
---       Second word:  [24 bit timestamp][DDR_READ_BUSY][DDR_WRITE_BUSY][SRAM_READ_BUSY][SRAM_WRITE_BUSY][PCORE_READ_BUSY][PCORE_WRITE_BUSY][PCORE_PROC1_EXE_BUSY][PCORE_PROC0_EXE_BUSY]
--- 2) Debug print entry: Display debug string
---       First word: DP print command+pointer to formated string
---       Second word:  Additional parameter to be used with formated string
--- 3) Null entry: Carries status information. Sent whenever there is a change in status
---       First word: NULL command
---       Second word:  [24 bit timestamp][DDR_READ_BUSY][DDR_WRITE_BUSY][SRAM_READ_BUSY][SRAM_WRITE_BUSY][PCORE_READ_BUSY][PCORE_WRITE_BUSY][PCORE_PROC1_EXE_BUSY][PCORE_PROC0_EXE_BUSY]
-    
 if print_indication_rr='1' then
    -- There is a debug print message. Pointer to the formated string is appended to the command field
    -- Second parameter is additional parameter to the formated string
-   log_write(2*host_width_c-1 downto host_width_c) <= print_param_rr(2*host_width_c-1 downto host_width_c);
-   log_write(log_type_t'length-1 downto 0) <= log_type_print_c;
-   log_write(host_width_c-1 downto log_type_t'length) <= print_param_rr(host_width_c-log_type_t'length-1 downto 0);
+   sample(2*host_width_c-1 downto host_width_c) := print_param_rr(2*host_width_c-1 downto host_width_c);
+   sample(log_type_t'length-1 downto 0) := log_type_print_c;
+   sample(host_width_c-1 downto log_type_t'length) := print_param_rr(host_width_c-log_type_t'length-1 downto 0);
    log_wrreq <= '1';
 else
-   log_write(host_width_c+log_status_vm0_busy_c) <= task_busy_in(0); -- pcore execution status
-   log_write(host_width_c+log_status_vm1_busy_c) <= task_busy_in(1);
-   log_write(host_width_c+log_status_register_vm0_write_busy_c) <= sink_pcore_busy_r(0);
-   log_write(host_width_c+log_status_register_vm0_read_busy_c) <= pcore_source_busy_r(0);
-   log_write(host_width_c+log_status_sram_vm0_write_busy_c) <= sink_sram_busy_r(0);
-   log_write(host_width_c+log_status_sram_vm0_read_busy_c) <= sram_source_busy_r(0);
-   log_write(host_width_c+log_status_register_vm1_write_busy_c) <= sink_pcore_busy_r(1);
-   log_write(host_width_c+log_status_register_vm1_read_busy_c) <= pcore_source_busy_r(1);
-   log_write(host_width_c+log_status_sram_vm1_write_busy_c) <= sink_sram_busy_r(1);
-   log_write(host_width_c+log_status_sram_vm1_read_busy_c) <= sram_source_busy_r(1);
-   log_write(host_width_c+log_status_ddr_write_busy_c) <= sink_ddr_busy_r;
-   log_write(host_width_c+log_status_ddr_read_busy_c) <= ddr_source_busy_r;
-   log_write(host_width_c+log_status_fpu0_running_c) <= fpu_running_vm_in(0);
-   log_write(host_width_c+log_status_fpu1_running_c) <= fpu_running_vm_in(1);
-   log_write(host_width_c+log_status_empty_c) <= dp_fifo_empty;
+   sample(host_width_c+log_status_vm0_busy_c) := task_busy_in(0); -- pcore execution status
+   sample(host_width_c+log_status_vm1_busy_c) := task_busy_in(1);
+   sample(host_width_c+log_status_register_vm0_write_busy_c) := sink_pcore_busy_r(0);
+   sample(host_width_c+log_status_register_vm0_read_busy_c) := pcore_source_busy_r(0);
+   sample(host_width_c+log_status_sram_vm0_write_busy_c) := sink_sram_busy_r(0);
+   sample(host_width_c+log_status_sram_vm0_read_busy_c) := sram_source_busy_r(0);
+   sample(host_width_c+log_status_register_vm1_write_busy_c) := sink_pcore_busy_r(1);
+   sample(host_width_c+log_status_register_vm1_read_busy_c) := pcore_source_busy_r(1);
+   sample(host_width_c+log_status_sram_vm1_write_busy_c) := sink_sram_busy_r(1);
+   sample(host_width_c+log_status_sram_vm1_read_busy_c) := sram_source_busy_r(1);
+   sample(host_width_c+log_status_ddr_write_busy_c) := sink_ddr_busy_r;
+   sample(host_width_c+log_status_ddr_read_busy_c) := ddr_source_busy_r;
+   sample(host_width_c+log_status_fpu0_running_c) := fpu_running_vm_in(0);
+   sample(host_width_c+log_status_fpu1_running_c) := fpu_running_vm_in(1);
+   -- Bit 14 is reserved. Instruction FIFO level changes are not log events.
+   sample(host_width_c+log_status_reserved_c) := '0';
 
-   log_write(2*host_width_c-1 downto host_width_c+log_status_max_c) <= std_logic_vector(log_time_r(log_timestamp_c-1 downto 0));
+   sample(2*host_width_c-1 downto host_width_c+log_status_max_c) := std_logic_vector(log_time_r(log_timestamp_c-1 downto 0));
    if log1_valid_in='1' then
       -- Log entry for DP transfer initiated on first DP process
-      log_write(host_width_c-1 downto 0) <= log1_in;
+      sample(host_width_c-1 downto 0) := log1_in;
       log_wrreq <= '1';
    elsif log2_valid_in='1' then
       -- Log entry for DP transfer initiated on second DP process
-      log_write(host_width_c-1 downto 0) <= log2_in;
+      sample(host_width_c-1 downto 0) := log2_in;
       log_wrreq <= '1';
    else
-      log_write(host_width_c-1 downto 0) <= (others=>'0');
-      log_write(log_type_t'length-1 downto 0) <= log_type_status_c;
-      if(log_write(host_width_c+log_status_max_c-1 downto host_width_c) /= log_status_last_r(host_width_c+log_status_max_c-1 downto host_width_c)) then
+      sample(host_width_c-1 downto 0) := (others=>'0');
+      sample(log_type_t'length-1 downto 0) := log_type_status_c;
+      if task_launch_r/="00" or
+         sample(host_width_c+log_status_max_c-1 downto host_width_c) /=
+         log_status_last_r(host_width_c+log_status_max_c-1 downto host_width_c) then
          -- Log entry about change in status (transfer completion | pcore execution completion)
          log_wrreq <= '1';
       else
          log_wrreq <= '0';
       end if;
    end if;
+   -- A new task can be accepted while the same VM is still busy. Mark
+   -- each launch in two reserved bits of timed records, including transfers.
+   -- PRINT uses these bits for its format address and must stay unchanged.
+   sample(31 downto 30) := task_launch_r;
 end if;
+log_write <= sample;
 end process;
 
 
-----------
--- FIFO to store log entries
------------
+-- 0x80001c04 reports the live state. Reading 0x80001c08 returns
+-- the same state and takes an atomic snapshot at that edge. A write
+-- to 0x80001c0c controls the logger directly, outside the DP queue.
+log_enable_r <= not log_paused_r;
+log_wrreq2 <= log_wrreq and log_enable_r;
+trace_status <= x"5A33" & "00000" & trace_busy_r & '1' & log_enable_r &
+                trace_wrapped_r & std_logic_vector(trace_count_r)
+                when LOG_ENABLED else x"5A330000";
+trace_capture <= '1' when bus_read_r='1' and rregno=register_dp_instruction_fifo_avail_c
+                          and rregno2_r=2 else '0';
+trace_control <= '1' when bus_write_r='1' and wregno=register_dp_instruction_fifo_avail_c
+                          and wregno2_r=3 and bus_writedata_r(31 downto 16)=x"5A33" else '0';
+trace_clear <= '1' when trace_control='1' and bus_writedata_r(15 downto 0)=x"0001" else '0';
 
-log_wrreq2 <= log_wrreq and log_enable_r and (not log_full);
+GEN_LOG: IF LOG_ENABLED GENERATE
+    process(clock_in, reset_in)
+    begin
+        if reset_in='0' then
+            transfer_tag_r <= (others=>'0');
+            transfer_tag_rr <= (others=>'0');
+            transfer_tag_rrr <= (others=>'0');
+            pending_tag_r <= (others=>'0');
+            task_tag_r <= (others=>(others=>'0'));
+            task_launch_r <= (others=>'0');
+            fpu_tag_r <= (others=>(others=>'0'));
+            task_last_r <= (others=>(others=>'0'));
+            fpu_last_r <= (others=>(others=>'0'));
+        elsif rising_edge(clock_in) then
+            -- Follow instruction_r, instruction_rr, then dp_gen.log_r.
+            -- Only one transfer can be dispatched per clock.
+            transfer_tag_r <= issue_tag;
+            transfer_tag_rr <= transfer_tag_r;
+            transfer_tag_rrr <= transfer_tag_rr;
+            -- An EXEC can wait for task_ready and register traffic. Do not
+            -- overwrite the active VM's tag until its next launch.
+            if task_issue='1' then
+                pending_tag_r <= tag_slot0;
+            end if;
+            for i in 0 to 1 loop
+                if task2='1' and task_vm_r=vm_id(i) then
+                    task_tag_r(i) <= pending_tag_r;
+                    task_launch_r(i) <= '1';
+                elsif print_indication_rr='0' then
+                    -- A PRINT takes the entire record. Retain a simultaneous
+                    -- launch until the next timed sample.
+                    task_launch_r(i) <= '0';
+                end if;
+                if rdreq='1' and orec.opcode=dp_opcode_fpu_exe_c and orec.vm=vm_id(i) then
+                    fpu_tag_r(i) <= issue_tag;
+                end if;
+                -- A falling edge belongs to the preceding busy interval.
+                if task_busy_in(i)='1' then
+                    task_last_r(i) <= task_tag_r(i);
+                end if;
+                if fpu_running_vm_in(i)='1' then
+                    fpu_last_r(i) <= fpu_tag_r(i);
+                end if;
+            end loop;
+        end if;
+    end process;
 
-GEN_LOG: IF(LOG_ENABLED = TRUE) GENERATE
-log_fifo_i:scfifo
-	generic map 
-	(
-		DATA_WIDTH=>2*host_width_c,
-		FIFO_DEPTH=>log_depth_c,
-      LOOKAHEAD=>TRUE
-	)
-	port map 
-	(
-      clock_in=>clock_in,
-      reset_in=>reset_in,
-      data_in=>log_write,
-      write_in=>log_wrreq2,
-      read_in=>log_rdreq,
-      q_out=>log_read,
-      ravail_out=>open,
-      wused_out=>open,
-      empty_out=>log_empty,
-      full_out=>log_full,
-      almost_full_out=>open
-	);
+    gen_engine: for i in 0 to 1 generate
+        task_sample(i) <= task_tag_r(i) when task_busy_in(i)='1' else task_last_r(i);
+        fpu_sample(i) <= fpu_tag_r(i) when fpu_running_vm_in(i)='1' else fpu_last_r(i);
+    end generate;
+    trace_in <= fpu_sample(1) & fpu_sample(0) & task_sample(1) & task_sample(0) &
+                transfer_tag_rrr & log_write;
+    -- Read port B is synchronous. Select the address from the incoming
+    -- bus request, one clock before dp_fetch returns the registered data.
+    -- Age 1 is the newest frozen record. Age 0 keeps the old firmware
+    -- reader, whose own cursor cannot consume the live or frozen history.
+    trace_pop <= '1' when bus_read_in='1' and
+        unsigned(bus_raddr_in(11 downto 7))=register_dp_read_log_c and
+        rregno2=0 and trace_unread_r/=0 else '0';
+
+    process(rregno2,trace_write_r,trace_page_r,trace_prev_r,trace_unread_r,
+            snap_write_r,snap_page_r,snap_prev_r)
+        variable head, age : trace_index_t;
+        variable curr, prev, selected : trace_page_t;
+    begin
+        if rregno2=0 then
+            head := trace_write_r; age := trace_unread_r;
+            curr := trace_page_r; prev := trace_prev_r;
+        else
+            head := snap_write_r; age := rregno2;
+            curr := snap_page_r; prev := snap_prev_r;
+        end if;
+        if age>head then selected := prev; else selected := curr; end if;
+        trace_raddr <= std_logic_vector(selected) & std_logic_vector(head-age);
+    end process;
+    trace_waddr <= std_logic_vector(trace_page_r) & std_logic_vector(trace_write_r);
+
+    trace_ram_i: DPRAM
+        generic map (
+            numwords_a=>4*log_max_c, numwords_b=>4*log_max_c,
+            widthad_a=>trace_waddr'length, widthad_b=>trace_raddr'length,
+            width_a=>trace_record_t'length, width_b=>trace_record_t'length)
+        port map (
+            clock=>clock_in, address_a=>trace_waddr, data_a=>trace_in,
+            wren_a=>log_wrreq2, address_b=>trace_raddr, q_b=>trace_out);
+
+    process(clock_in,reset_in)
+    begin
+        if reset_in='0' then
+            trace_write_r <= (others=>'0');
+            trace_page_r <= "00";
+            trace_prev_r <= "01";
+            trace_count_r <= (others=>'0');
+            trace_unread_r <= (others=>'0');
+            trace_wrapped_r <= '0';
+            trace_busy_r <= '0';
+            trace_valid_r <= '0';
+            snap_page_r <= "00";
+            snap_prev_r <= "01";
+            snap_write_r <= (others=>'0');
+            snap_count_r <= (others=>'0');
+        elsif rising_edge(clock_in) then
+            -- Activity hint for bounded polling at a breakpoint. A stuck
+            -- engine must never prevent a snapshot from being inspected.
+            if dp_fifo_empty='0' or valids/="00" or task_r='1' or
+               instruction_valid_r/="00" or instruction_valid_rr/="00" or
+               fpu_busy_vm/="00" or print_indication_rr='1' or
+               log_write(45 downto 32)/="00000000000000" then
+                trace_busy_r <= '1';
+            else
+                trace_busy_r <= '0';
+            end if;
+            trace_valid_r <= '0';
+            if trace_pop='1' or (rregno2/=0 and rregno2<=snap_count_r) then
+                trace_valid_r <= '1';
+            end if;
+            if trace_capture='1' then
+                snap_write_r <= trace_write_r;
+                snap_count_r <= trace_count_r;
+                snap_page_r <= trace_page_r;
+                snap_prev_r <= trace_prev_r;
+            end if;
+
+            -- Snapshot and live writes can coincide. The incoming record
+            -- is outside the captured interval. On page rollover all 127
+            -- captured entries fit on the page we are leaving.
+            if log_wrreq2='1' then
+                trace_write_r <= trace_write_r+1;
+                if trace_write_r=trace_limit_c then
+                    trace_prev_r <= trace_page_r;
+                    trace_page_r <= next_trace_page(trace_page_r,snap_page_r,snap_prev_r);
+                end if;
+            end if;
+            if trace_clear='1' then
+                -- A simultaneous new event belongs to the next interval.
+                trace_count_r <= (0=>log_wrreq2,others=>'0');
+                trace_unread_r <= (0=>log_wrreq2,others=>'0');
+                trace_wrapped_r <= '0';
+                snap_count_r <= (others=>'0');
+            else
+                if log_wrreq2='1' then
+                    if trace_count_r=trace_limit_c then
+                        trace_wrapped_r <= '1';
+                    else
+                        trace_count_r <= trace_count_r+1;
+                    end if;
+                    if trace_pop='0' and trace_unread_r/=trace_limit_c then
+                        trace_unread_r <= trace_unread_r+1;
+                    end if;
+                elsif trace_pop='1' then
+                    trace_unread_r <= trace_unread_r-1;
+                end if;
+            end if;
+        end if;
+    end process;
 END GENERATE GEN_LOG;
 
-GEN_NO_LOG: IF(LOG_ENABLED = FALSE) GENERATE
-log_empty <= '1';
-log_full <= '0';
-log_read <= (others=>'0');
+GEN_NO_LOG: IF NOT LOG_ENABLED GENERATE
+    trace_out <= (others=>'0');
+    trace_valid_r <= '0';
+    task_launch_r <= (others=>'0');
 END GENERATE GEN_NO_LOG;
 
 ----------
@@ -1221,17 +1397,26 @@ match <= '1';
 
 -- Pack instruction to put into FIFO 
 
-data <= pack_fifo(irec) when (irec.opcode=dp_opcode_transfer_c) else pack_generic_fifo(irec_generic);
+payload <= pack_fifo(irec) when irec.opcode=dp_opcode_transfer_c else pack_generic_fifo(irec_generic);
+data(payload'range) <= payload;
+gen_tag_addr: if LOG_ENABLED generate
+    -- Aligned REG_DP_RUN byte address bits 22:14 and 8:2, sampled
+    -- atomically with bus_writedata_r. See ZTA_TRACE_RUN in base/zta.h.
+    data(data'high downto data'high-15) <= bus_waddr_r(20 downto 12) & bus_waddr_r(6 downto 0);
+end generate;
+tag_slot0 <= q1(q1'high downto q1'high-15) when LOG_ENABLED else (others=>'0');
+tag_slot1 <= q2(q2'high downto q2'high-15) when LOG_ENABLED else (others=>'0');
+issue_tag <= tag_slot1 when use_slot1='1' else tag_slot0;
 
 --------------------
 -- Unpack instruction from FIFO
 ---------------------
 
-orecs(0) <= unpack_fifo(q1);
-pre_orecs(0) <= unpack_fifo(pre_q1);
-orecs(1) <= unpack_fifo(q2);
-pre_orecs(1) <= unpack_fifo(pre_q2);
-orec_generic <= unpack_generic_fifo(q1);
+orecs(0) <= unpack_fifo(q1(payload'range));
+pre_orecs(0) <= unpack_fifo(pre_q1(payload'range));
+orecs(1) <= unpack_fifo(q2(payload'range));
+pre_orecs(1) <= unpack_fifo(pre_q2(payload'range));
+orec_generic <= unpack_generic_fifo(q1(payload'range));
 
 --------------------
 -- Build record to be put into fifo
@@ -1283,8 +1468,6 @@ ready_which <= slot_second(1) when use_slot1='1' else slot_second(0);
 
 indication_rdreq <= '1' when bus_read_r='1' and rregno=(register_dp_read_indication_c) and match='1' else '0';
 
-log_rdreq <= '1' when bus_read_r='1' and rregno=(register_dp_read_log_c) and match='1' and (log_empty='0') else '0';
-
 -------------------
 -- Latch in incoming register access from mcore
 -------------------
@@ -1325,7 +1508,8 @@ begin
         rden_r <= '0';
         indication_r <= (others=>'0');
         indication_sync_r <= '0';
-        log_readtime_r <= (others=>'0');
+        debug_latch_r <= (others=>'0');
+        trace_latch_r <= (others=>'0');
     else
         if clock_in'event and clock_in='1' then
             temp_v(dp_indication_depth_c-1 downto 0) := indication_rdusedw;
@@ -1353,19 +1537,37 @@ begin
                     rden_r <= '1';
                 elsif rregno=register_dp_instruction_fifo_avail_c then
                     -- Read number of FIFO slots available to accept new DP instructions
-                    bus_readdata_r(fifo_avail'length-1 downto 0) <= fifo_avail;
-                    bus_readdata_r(bus_readdata_r'length-1 downto fifo_avail'length) <= (others=>'0');
+                    if rregno2_r=1 or rregno2_r=2 then
+                        bus_readdata_r <= trace_status;
+                    else
+                        bus_readdata_r <= std_logic_vector(resize(unsigned(fifo_avail), host_width_c));
+                    end if;
                     rden_r <= '1';
                 elsif rregno=register_dp_read_log_c  then
-                    if log_empty='0' then
-                       bus_readdata_r <= log_read(host_width_c-1 downto 0);
+                    if trace_valid_r='1' then
+                        bus_readdata_r <= trace_out(31 downto 0);
+                        if rregno2_r=0 then
+                            trace_latch_r <= trace_out(143 downto 32);
+                        else
+                            debug_latch_r <= trace_out(143 downto 32);
+                        end if;
                     else
-                       bus_readdata_r <= (others=>'0');
+                        bus_readdata_r <= (others=>'0');
                     end if;
-                    log_readtime_r <= log_read(2*host_width_c-1 downto host_width_c);
                     rden_r <= '1';
-                elsif rregno=register_dp_read_log_time_c  then
-                    bus_readdata_r <= log_readtime_r;
+                elsif rregno=register_dp_read_log_time_c then
+                    -- Separate latches allow a breakpoint between two
+                    -- firmware reads without the debugger corrupting either.
+                    case to_integer(rregno2_r) is
+                        when 1 => bus_readdata_r <= x"0000" & trace_latch_r(79 downto 64);
+                        when 2 => bus_readdata_r <= trace_latch_r(111 downto 80);
+                        when 3 => bus_readdata_r <= trace_latch_r(143 downto 112);
+                        when 4 => bus_readdata_r <= debug_latch_r(63 downto 32);
+                        when 5 => bus_readdata_r <= x"0000" & debug_latch_r(79 downto 64);
+                        when 6 => bus_readdata_r <= debug_latch_r(111 downto 80);
+                        when 7 => bus_readdata_r <= debug_latch_r(143 downto 112);
+                        when others => bus_readdata_r <= trace_latch_r(63 downto 32);
+                    end case;
                     rden_r <= '1';
                 else
                     bus_readdata_r <= (others=>'0');
@@ -1773,7 +1975,7 @@ variable fpu_exe_v:std_logic;
 variable fpu_exe_vm_v:std_logic;
 begin
    if reset_in = '0' then
-      log_enable_r <= '0';
+      log_paused_r <= '0';
       fpu_exe_r <= '0';
       fpu_exe_rr <= '0';
       fpu_exe_rrr <= '0';
@@ -1796,11 +1998,15 @@ begin
             fpu_exe_rrr <= fpu_exe_rr;
             fpu_exe_vm_rr <= fpu_exe_vm_r;
             fpu_exe_vm_rrr <= fpu_exe_vm_rr;
-            if ready='1' and pause='0' then
+            if trace_control='1' and bus_writedata_r(15 downto 0)=x"0002" then
+               log_paused_r <= '0';
+            elsif trace_control='1' and bus_writedata_r(15 downto 0)=x"0003" then
+               log_paused_r <= '1';
+            elsif ready='1' and pause='0' then
                if orec.opcode = dp_opcode_log_on_c then
-                  log_enable_r <= '1';
+                  log_paused_r <= '0';
                elsif orec.opcode = dp_opcode_log_off_c then
-                  log_enable_r <= '0';
+                  log_paused_r <= '1';
                end if;
             end if;
             fpu_busy_vm_r(0) <= ((not fpu_exe_vm_v) and fpu_exe_v) or ((not fpu_exe_vm_r) and fpu_exe_r) or ((not fpu_exe_vm_rr) and fpu_exe_rr);
@@ -2158,7 +2364,9 @@ begin
    else
       if clock_in'event and clock_in='1' then
          log_time_r <= log_time_r+1;
-         if log_wrreq='1' and log_write(log_type_t'length-1 downto 0) /= log_type_print_c then
+         if log_enable_r='0' then
+            log_status_last_r <= (others=>'0');
+         elsif log_wrreq2='1' and log_write(log_type_t'length-1 downto 0) /= log_type_print_c then
             log_status_last_r <= log_write;
          end if;
       end if;

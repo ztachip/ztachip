@@ -1,4 +1,4 @@
-SRCS = \
+KERNEL_SRCS := \
 	apps/main/kernels/main.m \
 	apps/canny/kernels/canny.m \
 	apps/color/kernels/color.m \
@@ -15,23 +15,60 @@ SRCS = \
 	apps/test/kernels/test.m \
 	apps/test/kernels/test_dma.m
 
-KOBJS := $(SRCS)
-KOBJS := $(KOBJS:.m=.m.c)
+# The host compiler writes these three files together. A multi-target
+# pattern rule keeps one recipe per kernel, even with parallel make.
+kernel_outputs = $(1).c $(1).h $(1:.m=.p.img)
+KERNEL_OUTPUTS := $(foreach m,$(KERNEL_SRCS),$(call kernel_outputs,$(m)))
+KERNEL_LISTINGS := $(addsuffix .expanded.c,$(KERNEL_SRCS))
 
-all: $(KOBJS)
+.PHONY: all kernels expanded clean clean-all clean-kernels
+all: kernels
+kernels: $(KERNEL_OUTPUTS)
 
-%.m.c: %.m %.p
-	mkdir -p $(dir $@)
-	gcc -E -x c $(subst .m,.p,$<) > $(subst .m,.x.p,$<) 
-	./compiler/compiler $(VERBOSE) $< $(subst .m,.x.p,$<) 
-	rm $(subst .m,.x.p,$<) $(subst .m,.hex,$<)
+# A request for foo.m.c alone must also repair a missing header or image.
+# Make's multi-target pattern rules normally check only requested outputs.
+.PHONY: force-kernel
+# LOG_ID uses a 7-bit module and a 9-bit command number, both one-based.
+# Reject overflow before parallel builds can produce a partially updated tree.
+ifneq ($(word 128,$(KERNEL_SRCS)),)
+$(error LOG_ID overflow at $(word 128,$(KERNEL_SRCS)): $(words $(KERNEL_SRCS)) modules, limit 127)
+endif
+ifneq ($(words $(sort $(KERNEL_SRCS))),$(words $(KERNEL_SRCS)))
+$(error Duplicate entry in KERNEL_SRCS would make LOG_ID allocation ambiguous)
+endif
+# A parallel build assigns the same module ID to every output of a kernel.
+trace_modules :=
+define check_kernel
+trace_modules += $(1)
+$(call kernel_outputs,$(1)) $(1).expanded.c: private trace_module := $$(words $$(trace_modules))
+ifneq ($$(words $$(wildcard $(call kernel_outputs,$(1)))),3)
+$(call kernel_outputs,$(1)): force-kernel
+endif
+endef
+$(foreach m,$(KERNEL_SRCS),$(eval $(call check_kernel,$(m))))
 
-.PHONY: clean
-clean:
-	find . -type f -name '*.m.c' -print0 | xargs -0 -r rm
-	find . -type f -name '*.p.img' -print0 | xargs -0 -r rm
-	find . -type f -name '*.x.p' -print0 | xargs -0 -r rm
+# Optional human-readable listing with every register write expanded.
+expanded: kernels $(KERNEL_LISTINGS)
+ifneq ($(filter expanded %.m.expanded.c,$(MAKECMDGOALS)),)
+KERNEL_LISTING_PATTERN := %.m.expanded.c
+KERNEL_FLAGS := --expanded
+endif
 
-clean-all : clean 
+# Support an initial kernel build directly from SW as well as the
+# existing workflow where the host compiler is built separately.
+compiler/compiler: $(wildcard compiler/*.cpp) compiler/mcore.h compiler/Lexer.l compiler/Parser.y
+	$(MAKE) -C compiler all
 
-.SECONDARY: $(KOBJS)
+%.m.c %.m.h %.p.img $(KERNEL_LISTING_PATTERN): %.m %.p compiler/compiler makefile.kernels base/zta.h base/config.h
+	@set -e; \
+	trap 'rm -f "$*.x.p" "$*.hex"' EXIT; \
+	gcc -E -x c "$*.p" > "$*.x.p"; \
+	rm -f "$*.m.expanded.c"; \
+	./compiler/compiler $(VERBOSE) $(KERNEL_FLAGS) $(if $(trace_module),--trace-module=$(trace_module)) "$*.m" "$*.x.p" || { \
+	   rm -f "$*.m.c" "$*.m.h" "$*.p.img" "$*.m.expanded.c"; exit 1; \
+	}
+
+clean: clean-kernels
+clean-all: clean
+clean-kernels:
+	@rm -f $(KERNEL_OUTPUTS) $(KERNEL_LISTINGS) $(KERNEL_SRCS:.m=.x.p) $(KERNEL_SRCS:.m=.hex)
