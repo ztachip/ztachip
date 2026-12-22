@@ -14,7 +14,7 @@ PROJ_NAME=ztachip
 ###
 #######
 
-UNIT_TEST=yes
+UNIT_TEST=no
 
 LLM_TEST=no
 
