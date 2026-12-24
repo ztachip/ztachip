@@ -182,7 +182,7 @@ void trim(char *token)
          break;
       p2++;
    }
-   memcpy(token,p2,strlen(token)+1);
+   memmove(token,p2,strlen(p2)+1);
 
    // Trim at the back
 
