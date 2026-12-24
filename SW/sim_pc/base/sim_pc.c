@@ -13,16 +13,22 @@
 // CPU kernels finish before returning, so there is no DMA wait on the PC.
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
+#ifdef ZTA_DEMO_FS
+#ifdef _WIN32
+#include <direct.h>
+#define zta_chdir _chdir
+#else
+#include <unistd.h>
+#define zta_chdir chdir
+#endif
+#endif
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "sim_pc.h"
-#include "src/soc.h"
 #include "base/ztalib.h"
 #include "base/net.h"
-#include "apps/color/reference/color_ref.h"
-#include "apps/equalize/kernels/equalize.h"
 
 static SDL_Window *window;
 static struct {
@@ -36,6 +42,19 @@ static SDL_Surface *canvas;
 static char *modelDirectory;
 static uint32_t jobs[MAX_JOB_QUEUE];
 
+ZtaStatus HalInit(void) {
+    // PC jobs finish synchronously. No SDL window or filesystem is needed.
+#ifdef ZTA_DEMO_FS
+    // The shared board entry point opens files by name before video startup.
+    if (zta_chdir(ZTA_DEMO_FS) != 0) {
+        perror(ZTA_DEMO_FS);
+        return ZtaStatusFail;
+    }
+#endif
+    memset(jobs, 0, sizeof(jobs));
+    return ZtaStatusOk;
+}
+
 // PC-only cleanup registered by SimPcInit. The surfaces own the pixels that
 // TENSOR::Alias borrows. Release them here after the demo has stopped.
 static void shutdownPc(void) {
@@ -45,6 +64,10 @@ static void shutdownPc(void) {
         SDL_FreeSurface(camera.frames[i]);
     SDL_DestroyWindow(window);
     SDL_free(modelDirectory);
+    canvas = NULL;
+    window = NULL;
+    modelDirectory = NULL;
+    memset(&camera, 0, sizeof(camera));
     SDL_Quit();
 }
 
@@ -53,6 +76,8 @@ static void shutdownPc(void) {
 // video output. The PC creates one drawing surface and a resizable window.
 // Reject row padding because the graph indexes pixels as (y*w + x)*3.
 ZtaStatus DisplayInit(int w, int h) {
+    if (canvas)
+        return canvas->w == w && canvas->h == h ? ZtaStatusOk : ZtaStatusFail;
     const char *title = camera.count > 1
         ? "ztachip PC Simulator  |  F1  Next demo   F2  Switch image   Esc  Quit"
         : "ztachip PC Simulator  |  F1  Next demo   Esc  Quit";
@@ -65,16 +90,17 @@ ZtaStatus DisplayInit(int w, int h) {
     return canvas && canvas->pitch == 3*w ? ZtaStatusOk : ZtaStatusFail;
 }
 
-// The inline DisplayGetBuffer in src/soc.h returns the current DisplayCanvas.
+// The FPGA display driver returns the current DisplayCanvas.
 // On the PC the address stays valid after display updates and window resizes.
 uint8_t *DisplayGetBuffer(void) {
-    return (uint8_t *)canvas->pixels;
+    return canvas ? (uint8_t *)canvas->pixels : NULL;
 }
 
 // The board publishes the completed buffer and advances DisplayCanvas.
 // Here SDL copies the canvas to the window, scaling only the displayed image.
 ZtaStatus DisplayUpdateBuffer(void) {
     // SDL can replace the window surface on resize. Reacquire it each time.
+    if (!window || !canvas) return ZtaStatusFail;
     SDL_Surface *screen = SDL_GetWindowSurface(window);
     if (!screen || SDL_BlitScaled(canvas, NULL, screen, NULL) < 0 ||
         SDL_UpdateWindowSurface(window) < 0) {
@@ -88,6 +114,10 @@ ZtaStatus DisplayUpdateBuffer(void) {
 // driver in src/soc.cpp. The board arms four capture buffers for camera DMA.
 // SimPcInit selects one or two frames and fills each RGB24 surface once.
 ZtaStatus CameraInit(int w, int h) {
+    if (!camera.count)
+        return ZtaStatusFail;
+    if (camera.frames[0])
+        return camera.frames[0]->w == w && camera.frames[0]->h == h ? ZtaStatusOk : ZtaStatusFail;
     for (unsigned i = 0; i < camera.count; ++i) {
         camera.frames[i] = SDL_CreateRGBSurfaceWithFormat(0, w, h, 24, SDL_PIXELFORMAT_RGB24);
         if (!camera.frames[i] || camera.frames[i]->pitch != 3*w)
@@ -102,7 +132,7 @@ ZtaStatus CameraInit(int w, int h) {
 // Reading the pointer never advances the camera. All consumers of a given
 // capture see the same frame, and both buffers remain valid until shutdown.
 uint8_t *CameraGetCapture(void) {
-    return (uint8_t *)camera.frames[camera.current]->pixels;
+    return camera.count ? (uint8_t *)camera.frames[camera.current]->pixels : NULL;
 }
 
 // The board checks APB_CAMERA_CURR_FRAME and swaps out the completed buffer.
@@ -110,6 +140,7 @@ uint8_t *CameraGetCapture(void) {
 // refreshing. Publish an F2 change on the next poll, before the demo reads
 // any pending chatbot command such as $IMAGE.
 bool CameraCaptureReady(void) {
+    if (!camera.count) return false;
     uint32_t now = TimeGet();
     if (camera.current == camera.selected && (int32_t)(now - camera.deadline) < 0) {
         SDL_Delay(1);
@@ -120,32 +151,21 @@ bool CameraCaptureReady(void) {
     return true;
 }
 
-// PC-only startup called by sim_pc/main.cpp. On the board src/main.cpp
-// calls DisplayInit and CameraInit directly. Here SDL must be ready first.
+// The PC HAL initializes SDL before opening the display and camera.
 ZtaStatus SimPcInit(const char *bitmap, const char *bitmap2, const char *modelDir) {
-    // These are ordinary fopen calls in the board application. Catch missing
-    // assets before entering it, including in builds with assertions disabled.
-    const char *files[] = {"detect.tflite", "labelmap.txt"};
-    for (size_t i = 0; i < sizeof(files)/sizeof(files[0]); ++i) {
-        FILE *fp = fopen(files[i], "rb");
-        if (!fp) {
-            fprintf(stderr, "Missing board asset: %s\n", files[i]);
-            return ZtaStatusFail;
-        }
-        fclose(fp);
-    }
-
+    if (!bitmap || !modelDir || window)
+        return ZtaStatusFail;
     SDL_SetMainReady();
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0) {
         fprintf(stderr, "Cannot initialize SDL: %s\n", SDL_GetError());
         return ZtaStatusFail;
     }
-    atexit(shutdownPc);
     modelDirectory = SDL_strdup(modelDir);
     camera.count = bitmap2 ? 2 : 1;
     if (!modelDirectory || DisplayInit(DISPLAY_WIDTH, DISPLAY_HEIGHT) != ZtaStatusOk ||
         CameraInit(WEBCAM_WIDTH, WEBCAM_HEIGHT) != ZtaStatusOk) {
         fprintf(stderr, "Cannot initialize PC devices: %s\n", SDL_GetError());
+        shutdownPc();
         return ZtaStatusFail;
     }
 
@@ -157,14 +177,23 @@ ZtaStatus SimPcInit(const char *bitmap, const char *bitmap2, const char *modelDi
         if (!source || SDL_BlitScaled(source, NULL, camera.frames[i], NULL) < 0) {
             fprintf(stderr, "Cannot load camera bitmap %s: %s\n", paths[i], SDL_GetError());
             SDL_FreeSurface(source);
+            shutdownPc();
             return ZtaStatusFail;
         }
         SDL_FreeSurface(source);
         printf("Camera frame %u: %s\n", i + 1, paths[i]);
     }
+    if (atexit(shutdownPc) != 0) {
+        shutdownPc();
+        return ZtaStatusFail;
+    }
     SDL_StartTextInput();
     camera.deadline = TimeGet();
+#ifdef ZTA_PC_REPL
+    puts("MicroPython console ready in this terminal. Press Ctrl+D to exit.");
+#else
     printf("%s\nType in the display window.\n", SDL_GetWindowTitle(window));
+#endif
     return ZtaStatusOk;
 }
 
@@ -315,6 +344,7 @@ size_t NetTftpDownload(uint32_t server, char *name, uint8_t *buf, size_t size, b
 
     char *path = NULL;
     if (local != name) {
+        if (!modelDirectory) return 0;
         if (SDL_asprintf(&path, "%s/%s", modelDirectory, local) < 0)
             return 0;
         local = path;

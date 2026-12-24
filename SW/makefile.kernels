@@ -12,8 +12,11 @@ KERNEL_SRCS := \
 	apps/nn/kernels/objdet.m \
 	apps/llm/kernels/llm.m \
 	apps/llm/kernels/vlm.m \
-	apps/test/kernels/test.m \
-	apps/test/kernels/test_dma.m
+	apps/simple/kernels/vector_add.m \
+	apps/dma/kernels/test_dma.m
+
+# Give new modules a stable tag across single-suite and full-suite builds.
+KERNEL_SRCS += $(filter-out $(KERNEL_SRCS) apps/test/kernels/%,$(sort $(wildcard apps/*/kernels/*.m)))
 
 # The host compiler writes these three files together. A multi-target
 # pattern rule keeps one recipe per kernel, even with parallel make.
@@ -22,7 +25,9 @@ KERNEL_OUTPUTS := $(foreach m,$(KERNEL_SRCS),$(call kernel_outputs,$(m)))
 KERNEL_LISTINGS := $(addsuffix .expanded.c,$(KERNEL_SRCS))
 
 .PHONY: all kernels expanded clean clean-all clean-kernels
+ifeq ($(strip $(TEST_KERNEL)),)
 all: kernels
+endif
 kernels: $(KERNEL_OUTPUTS)
 
 # A request for foo.m.c alone must also repair a missing header or image.
@@ -51,7 +56,7 @@ $(foreach m,$(KERNEL_SRCS),$(eval $(call check_kernel,$(m))))
 expanded: kernels $(KERNEL_LISTINGS)
 ifneq ($(filter expanded %.m.expanded.c,$(MAKECMDGOALS)),)
 KERNEL_LISTING_PATTERN := %.m.expanded.c
-KERNEL_FLAGS := --expanded
+LISTING_FLAGS := --expanded
 endif
 
 # Support an initial kernel build directly from SW as well as the
@@ -59,12 +64,13 @@ endif
 compiler/compiler: $(wildcard compiler/*.cpp) compiler/mcore.h compiler/Lexer.l compiler/Parser.y
 	$(MAKE) -C compiler all
 
-%.m.c %.m.h %.p.img $(KERNEL_LISTING_PATTERN): %.m %.p compiler/compiler makefile.kernels base/zta.h base/config.h
+KERNEL_COMPILER ?= ./compiler/compiler
+%.m.c %.m.h %.p.img $(KERNEL_LISTING_PATTERN): %.m %.p $(KERNEL_COMPILER) makefile.kernels base/zta.h base/config.h
 	@set -e; \
 	trap 'rm -f "$*.x.p" "$*.hex"' EXIT; \
 	gcc -E -x c "$*.p" > "$*.x.p"; \
 	rm -f "$*.m.expanded.c"; \
-	./compiler/compiler $(VERBOSE) $(KERNEL_FLAGS) $(if $(trace_module),--trace-module=$(trace_module)) "$*.m" "$*.x.p" || { \
+	"$(KERNEL_COMPILER)" $(VERBOSE) $(LISTING_FLAGS) $(if $(trace_module),--trace-module=$(trace_module)) "$*.m" "$*.x.p" || { \
 	   rm -f "$*.m.c" "$*.m.h" "$*.p.img" "$*.m.expanded.c"; exit 1; \
 	}
 

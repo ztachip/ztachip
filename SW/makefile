@@ -1,34 +1,25 @@
 PROJ_NAME=ztachip
+.DEFAULT_GOAL := all
 
-#########################################################
-###
-### Choose which test to run 
-###
-### Set to yes for one of the option below, and no to others
-###
-### UNIT_TEST: Verify against some test vectors
-###
-### LLM_TEST: run chat bot using smollm2-135M
-###
-### VISION_TEST: run various vision tests with
-###
-#######
-
-UNIT_TEST=no
-
+HAL ?= fpga
 LLM_TEST=no
 
 
 ########################################################
 
-#DEBUG=yes
-DEBUG=no
+DEBUG ?= no
+ifneq ($(DEBUG),yes)
+ifneq ($(DEBUG),no)
+$(error DEBUG must be yes or no)
+endif
+endif
 BENCH=no
 MULDIV=yes
 
-MAIN = src/main.cpp
+# PC builds continue to use sim_pc/CMakeLists.txt. The FPGA application
+# remains the default. Each RV32 platform gets its own object directory.
 
-SRCS = 	base/newlib.c \
+APP_SRCS = base/newlib.c \
 	base/ztalib.c \
 	base/ztalog.c \
 	base/tensor.cpp \
@@ -37,9 +28,6 @@ SRCS = 	base/newlib.c \
 	base/crt.S \
 	base/task.S \
 	base/net.cpp \
-	src/test.cpp \
-	src/test_llm.cpp \
-	src/test_cnn.cpp \
 	src/vision_ai.cpp \
 	src/mpy.cpp \
 	apps/main/kernels/main.m.c \
@@ -88,14 +76,36 @@ SRCS = 	base/newlib.c \
 	apps/llm/gguf/gguf.cpp \
 	apps/llm/gguf/zuf.cpp \
 	apps/gdi/gdi.cpp \
-	apps/test/kernels/test.m.c \
-	apps/test/kernels/test_dma.m.c \
 	thirdparty/FatFs/ff.c \
 	src/sdmm.c \
-	src/chat.cpp \
-	src/soc.cpp
+	src/chat.cpp
 
+ifeq ($(HAL),fpga)
+HAL_DRIVERS := src/soc.cpp hal/fpga/hal.c
+CFLAGS += -DZTA_FPGA
+SRCS = $(APP_SRCS)
 OBJDIR = build
+else ifeq ($(HAL),verilator)
+ifeq ($(strip $(PROBE_SRCS) $(TEST_KERNEL)),)
+$(error Verilator requires a standalone kernel. Use make sim TEST_KERNEL=simple from the repository root)
+endif
+HAL_DRIVERS := hal/verilator/hal.c hal/no_board_io.c
+CFLAGS += -DZTA_VERILATOR -DSIMULATION -ffunction-sections -fdata-sections
+LDFLAGS += -Wl,--no-relax
+OBJDIR = build/verilator
+else
+$(error Unknown RV32 HAL "$(HAL)". Choose fpga or verilator. Use CMake for PC)
+endif
+
+ifneq ($(strip $(PROBE_SRCS)),)
+# A standalone main owns the fixtures and does not use the application filesystem.
+CFLAGS += -DZTA_STANDALONE_PROBE -ffunction-sections -fdata-sections
+LDFLAGS += -Wl,--gc-sections
+SRCS = $(PROBE_SRCS)
+ifeq ($(HAL),fpga)
+LDFLAGS += -Wl,--no-relax
+endif
+endif
 
 INC  =
 LIBS = 
@@ -140,10 +150,6 @@ ifeq ($(BENCH),yes)
 	CFLAGS += -fno-inline
 endif
 
-ifeq ($(UNIT_TEST),yes)
-	CFLAGS += -DZTACHIP_UNIT_TEST
-endif
-
 ifeq ($(LLM_TEST),yes)
 	CFLAGS += -DZTACHIP_LLM_TEST
 endif
@@ -161,28 +167,58 @@ RISCV_OBJDUMP = $(RISCV_PATH)/bin/$(RISCV_NAME)-objdump
 RISCV_CC=$(RISCV_PATH)/bin/$(RISCV_NAME)-gcc
 RISCV_AR=$(RISCV_PATH)/bin/$(RISCV_NAME)-ar
 
-CFLAGS += -MD -fstrict-volatile-bitfields -fno-strict-aliasing
+CFLAGS += $(EXTRA_CFLAGS) -MD -fstrict-volatile-bitfields -fno-strict-aliasing
 LDFLAGS +=  -nostdlib -lgcc -lc -lm -lstdc++ -lgcc -lc -lgcc -mcmodel=medany -nostartfiles -ffreestanding -Wl,-Bstatic,-T,$(LDSCRIPT),-Map,$(OBJDIR)/$(PROJ_NAME).map,--print-memory-usage
 
-OBJS := $(SRCS)
+ifneq ($(strip $(TEST_KERNEL)),)
+include tests/standalone.mk
+endif
+
+OBJS := $(SRCS) $(filter-out $(SRCS),$(HAL_DRIVERS))
 OBJS := $(OBJS:.c=.o)
 OBJS := $(OBJS:.cpp=.o)
 OBJS := $(OBJS:.S=.o)
 OBJS := $(OBJS:..=miaou)
 OBJS := $(addprefix $(OBJDIR)/,$(OBJS))
 
+ifeq ($(LIBRARY_ONLY),yes)
+# The MicroPython port owns startup and main. No application entry object.
+MAIN_OBJ :=
+else ifneq ($(strip $(PROJECT_MAIN)),)
+MAIN_OBJ := $(OBJDIR)/project_main.o
+ifneq ($(abspath $(PROJECT_MAIN)),$(abspath src/main.cpp))
+ENTRY_SUPPORT := $(OBJDIR)/hal/riscv/entry.o
+endif
+else
+MAIN ?= src/main.cpp
 MAIN_OBJ := $(MAIN)
 MAIN_OBJ := $(MAIN_OBJ:.c=.o)
 MAIN_OBJ := $(MAIN_OBJ:.cpp=.o)
 MAIN_OBJ := $(addprefix $(OBJDIR)/,$(MAIN_OBJ))
+endif
 
+ifneq ($(strip $(TEST_KERNEL)),)
+all: $(OBJDIR)/$(TEST_KERNEL).elf
+else ifeq ($(LIBRARY_ONLY),yes)
+all: $(OBJDIR)/libzta.a
+else
 all: $(OBJDIR)/$(PROJ_NAME).elf $(OBJDIR)/$(PROJ_NAME).hex $(OBJDIR)/$(PROJ_NAME).asm $(OBJDIR)/$(PROJ_NAME).v $(OBJDIR)/libzta.a
+endif
+
+ifneq ($(strip $(PROJECT_MAIN)),)
+# Compile the selected application in place, including a main outside the SDK.
+# Always recompile this single unit so a different, older file also takes effect.
+.PHONY: force-project-main
+$(MAIN_OBJ): $(PROJECT_MAIN) force-project-main | $(OBJDIR)
+	$(RISCV_CC) -c $(CFLAGS) $(INC) -I. -Isrc -o $@ "$<"
+endif
 
 $(OBJDIR)/libzta.a: $(OBJS) | $(OBJDIR)
+	rm -f $@
 	$(RISCV_AR) rcs $@ $^
 
-$(OBJDIR)/%.elf: $(OBJS) $(MAIN_OBJ) | $(OBJDIR)
-	$(RISCV_CC) $(CFLAGS) -o $@ $^ $(LDFLAGS) $(LIBSINC) $(LIBS)
+$(OBJDIR)/%.elf: $(OBJS) $(MAIN_OBJ) $(ENTRY_SUPPORT) $(REF_LIB) | $(OBJDIR)
+	$(RISCV_CC) $(CFLAGS) -o $@ $(filter-out $(REF_LIB),$^) $(LINK_START) $(LDFLAGS) $(LIBSINC) $(LIBS) $(LINK_END)
 
 %.hex: %.elf
 	$(RISCV_OBJCOPY) -O ihex $^ $@
@@ -199,15 +235,18 @@ $(OBJDIR)/%.elf: $(OBJS) $(MAIN_OBJ) | $(OBJDIR)
 $(OBJDIR)/%.o: %.c
 	mkdir -p $(dir $@)
 	$(RISCV_CC) -c $(CFLAGS)  $(INC) -o $@ $<
+# Only legacy SW builds request separate assembly listings.
+ifeq ($(strip $(PROJECT_MAIN) $(LIBRARY_ONLY) $(TEST_KERNEL)),)
 	$(RISCV_CC) -S $(CFLAGS)  $(INC) -o $@.disasm $<
+endif
 
 $(OBJDIR)/%.o: %.cpp
 	mkdir -p $(dir $@)
-	$(RISCV_CC) -c $(CFLAGS)  $(INC) -o $@ $^
+	$(RISCV_CC) -c $(CFLAGS)  $(INC) -o $@ $<
 
 $(OBJDIR)/%.o: %.S
 	mkdir -p $(dir $@)
-	$(RISCV_CC) -c $(CFLAGS) -o $@ $^ -D__ASSEMBLY__=1
+	$(RISCV_CC) -c $(CFLAGS) -o $@ $< -D__ASSEMBLY__=1
 
 $(OBJDIR):
 	mkdir -p $@
@@ -219,7 +258,20 @@ include makefile.kernels
 # generated C file is passed to gcc, via $< in the C rule above.
 $(addprefix $(OBJDIR)/,$(addsuffix .o,$(KERNEL_SRCS))): $(OBJDIR)/%.m.o: %.m.c %.m.h %.p.img
 
+# Rebuild existing objects when moving to the HAL or editing its interfaces.
+ifneq ($(strip $(TEST_KERNEL)),)
+$(OBJS) $(MAIN_OBJ): tests/standalone.mk tests/modules.mk $(TEST_MANIFEST) $(wildcard $(addsuffix /test.mk,$(TEST_DIRS)))
+endif
+$(OBJS) $(MAIN_OBJ): makefile hal/hal.h hal/riscv/runtime.h base/types.h
+ifeq ($(HAL),fpga)
+$(OBJS) $(MAIN_OBJ): hal/fpga/registers.h
+endif
+
 clean:
 	rm -rf $(OBJDIR)
 
 .SECONDARY: $(OBJS)
+
+ifneq ($(strip $(PROJECT_MAIN) $(LIBRARY_ONLY) $(TEST_KERNEL)),)
+-include $(OBJS:.o=.d)
+endif

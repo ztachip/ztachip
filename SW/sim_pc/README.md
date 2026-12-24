@@ -8,6 +8,13 @@ The included [board application](../src/vision_ai.cpp) demonstrates object
 detection, edge detection, Harris corners, optical flow and a four-panel
 view. Only the chatbot needs the optional PC ZUF model files.
 
+## Choose an entry point
+
+From the repository root on Linux run `make run TARGET=pc-sim MODE=bare-metal`
+for the [vision demo](../src/main.cpp) or
+`make run TARGET=pc-sim MODE=micro-python` for a REPL with `import zta`.
+See [the platform guide](../hal/README.md) for dependencies and RV32 targets.
+
 ## Build and run
 
 Use CMake 3.21 or later. Open this directory in VS Code or run the commands
@@ -37,10 +44,14 @@ With no arguments, the simulator loads [camera.bmp](camera.bmp) and
 [camera2.bmp](camera2.bmp) at startup. It shows the first picture until
 you press **F2**. To try a different pair, replace the two BMPs and restart.
 
-For a fixed camera, pass a single BMP. The optional second argument
-selects the directory containing the two PC models.
+For a fixed camera or another model directory, set `ZTA_CAMERA` and
+`ZTA_MODELS` to absolute paths. For example, from `SW/sim_pc` on Linux run
 
-    ./build/linux/sim_pc camera.bmp ../apps/llm/models/generated_pc
+    ZTA_CAMERA="$PWD/camera.bmp" ZTA_MODELS="$PWD/../apps/llm/models/generated_pc" ./build/linux/sim_pc
+
+The previous [desktop launcher](main.cpp) remains available with positional
+arguments. Select it explicitly using `make build TARGET=pc-sim MAIN=SW/sim_pc/main.cpp`
+from the repository root, then run `build/pc-sim/bare-metal-release/sim_pc [image.bmp [model_directory]]`.
 
 The executable resolves the camera files under `SW/sim_pc` and board assets
 under [SW/fs](../fs) in the configured checkout. Reconfigure and rebuild
@@ -74,8 +85,11 @@ $CLEAR and $QUIT are not commands in the board application.
 
 ## Platform boundary
 
-- [main.cpp](main.cpp) resolves paths, initializes the simulator and GDI,
-  then calls the board entry point. It does not select or schedule demos.
+The [HAL guide](../hal/README.md) describes the shared interface and device capabilities. `HalInit()` is sufficient for computation.
+`HalVideoInit()` loads the BMPs and opens the display for the vision demo.
+
+- [The shared entry point](../src/main.cpp) initializes the runtime and
+  starts the vision demo. The PC HAL resolves device paths.
 - [sim_pc.c](base/sim_pc.c) implements the host devices and job, timing and
   memory services. The simulated TFTP service translates the board's ZUF
   filenames to the two PC filenames. The board still opens the original

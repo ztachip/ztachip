@@ -11,7 +11,9 @@
 #include "shared/runtime/pyexec.h"
 #include "mpy.h"
 
+#ifndef ZTA_SIM
 void *__dso_handle=0;
+#endif
 
 #if MICROPY_ENABLE_COMPILER
 void do_str(const char *src, mp_parse_input_kind_t input_kind) {
@@ -74,7 +76,7 @@ void gc_collect(void) {
     gc_collect_start();
     gc_collect_root(&dummy, ((mp_uint_t)stack_top - (mp_uint_t)&dummy) / sizeof(mp_uint_t));
     gc_collect_end();
-    gc_dump_info(&mp_plat_print);
+
 }
 #endif
 

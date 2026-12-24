@@ -24,7 +24,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-typedef uint32_t MPY_HANDLE;
+typedef uintptr_t MPY_HANDLE;
 
 typedef enum {
    eMPY_TensorDataTypeInt8,

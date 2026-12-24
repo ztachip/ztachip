@@ -16,8 +16,14 @@ typedef struct {
 
 // Receive single character
 int mp_hal_stdin_rx_chr(void) {
-    while(MPY_UartReadAvail()==0);
+#ifdef ZTA_SIM
+    unsigned char byte;
+    if (read(STDIN_FILENO, &byte, 1) != 1) return 4;
+    return byte == '\n' ? '\r' : byte;
+#else
+    while (MPY_UartReadAvail() == 0) {}
     return MPY_UartRead();
+#endif
 }
 
 // Send string of given length

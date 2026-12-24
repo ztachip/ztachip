@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 364" role="img" aria-labelledby="title desc">
   <title id="title">One Canny input and two implementations</title>
-  <desc id="desc">Feed the same pixels to a CPU reference and an FPGA kernel. Check both edge maps against the saved file. Investigate any difference before timing the kernel.</desc>
+  <desc id="desc">Feed the same pixels to a CPU reference and an FPGA kernel. Compare the two edge maps. Investigate any difference before timing the kernel.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#43667d"/></marker>
     <style>
@@ -19,6 +19,6 @@
   <text x="596" y="151" class="heading">FPGA kernel</text><text x="596" y="181">C++ graph → canny.m + canny.p</text>
   <path class="line" d="M204 206v20h196v20"/><path fill="none" stroke="#43667d" stroke-width="2.4" d="M596 206v20H400"/>
   <rect x="86" y="250" width="628" height="55" rx="9" fill="#0b2545"/>
-  <text x="400" y="284" class="light">Compare all 40,000 bytes with canny_200_out.bin</text>
+  <text x="400" y="284" class="light">Compare all 40,000 bytes of the two edge maps</text>
   <text x="400" y="340" style="font-weight:bold;fill:#00645b">Match → time the kernel   ·   Mismatch → find the first difference</text>
 </svg>

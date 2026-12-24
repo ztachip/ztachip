@@ -38,3 +38,6 @@ Documentation/html
 /SW/apps/llm/models/.venv/
 /SW/apps/llm/models/__pycache__/
 /SW/apps/llm/models/generated_pc/
+
+# Shared application builds
+/build/

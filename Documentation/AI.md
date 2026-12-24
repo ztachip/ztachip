@@ -46,14 +46,14 @@ Build a working C++ application on your PC with an AI agent. Use it as a referen
 
 Suppose you want to see the outlines of two cats without picking up every thread in the sofa. Ask the agent to adjust the edge detector on the PC. Inspect the changes in VS Code and compare the [before and after images](#31-follow-a-frame-through-the-graph) in the simulator. Once you agree on the behavior, the agent can test each change against a saved result.
 
-![The same Canny image feeds the CPU reference and the FPGA kernel. Compare the two outputs against a saved image before measuring speed.](images/ai_workflow.svg)
+![The same Canny image feeds the CPU reference and the FPGA kernel. Compare the two edge maps before measuring speed.](images/ai_workflow.svg)
 
 The **interactive demo** helps you decide which edges matter. For repeatable checks, the **Canny unit test** uses a separate 200 × 200 image with fixed thresholds. The agent can compare each of the 40,000 pixels automatically.
 
 | Step | Ask the AI agent to | What you check in VS Code |
 | --- | --- | --- |
 | Define the result | Describe the input, output and success criteria. Reuse existing graph nodes where possible. | Does the example represent the application you want? |
-| Build on the PC | Run the whole C++ graph with CPU reference kernels. Save a fixed input, parameters and expected output. | Review the image and the values at each node. |
+| Build on the PC | Run the whole C++ graph with CPU reference kernels. Save a fixed input and parameters for the reference. | Review the image and the values at each node. |
 | Accelerate one kernel | Implement transfers in `.m` and parallel arithmetic in `.p`. Keep the working CPU version. | Check the changes, especially tile boundaries, rounding and data types. |
 | Verify on the FPGA | Run the same input and compare the outputs. Report the first difference and its source location. | Inspect the trace and the relevant values with GDB. |
 | Measure and repeat | Profile a correct kernel, change one thing and rerun the test. | Accept the change only when the output still agrees and the measurement improves. |
@@ -62,7 +62,7 @@ The **interactive demo** helps you decide which edges matter. For repeatable che
 
 “Run the ztachip PC vision demo with the supplied camera images. Reduce fine texture in EdgeDetect while keeping the outlines of both cats. Leave MultiTasking and the test data unchanged. Tell me which thresholds you changed, what you ran, and what I should inspect.”
 
-You can start without an FPGA or any chatbot models. The coding agent runs in your development environment. The optional chatbot inside the demo is a separate application. Today, you can use the PC simulator and debug on the board. The [Verilator workflow and dedicated VS Code views](#7-work-in-progress) are still in development.
+You can start without an FPGA or any chatbot models. The coding agent runs in your development environment. The optional chatbot inside the demo is a separate application. Use the PC simulator for applications, [Verilator](../tools/verilator/README.md) for standalone kernels and the board for hardware debugging. [Dedicated VS Code views](#7-work-in-progress) are still in development.
 
 ## 2. Run the PC simulator
 
@@ -395,13 +395,13 @@ Add the node and its reference to the [simulator build](../SW/sim_pc/CMakeLists.
 
 <a id="473-save-a-repeatable-test"></a>
 
-Run the full application on the PC. Set breakpoints in `GraphNodeCanny::Execute()` and `kernel_ref_canny_exe()` to see how a graph call reaches the CPU code. For a new kernel, save a fixed input, the parameters and the expected output. Include zero input, border pixels and a size that leaves a partial tile.
+Run the full application on the PC. Set breakpoints in `GraphNodeCanny::Execute()` and `kernel_ref_canny_exe()` to see how a graph call reaches the CPU code. For a new kernel, save a fixed input and its parameters. Compute the expected output with the CPU reference. Include zero input, border pixels and a size that leaves a partial tile.
 
-For example, [test_canny()](../SW/src/test.cpp) uses [canny_200_in.bin](../SW/fs/canny_200_in.bin) and [canny_200_out.bin](../SW/fs/canny_200_out.bin). Each holds 40,000 bytes for a 200 × 200 grayscale image. This test uses the node defaults **81 and 163**, whereas the interactive demo uses **81 and 100**. Use the same thresholds on both sides of a comparison.
+For example, [test_canny()](../SW/apps/canny/test/test.cpp) reads [canny_200_in.bin](../SW/fs/canny_200_in.bin), a 200 × 200 grayscale image. The FPGA and CPU reference process the same 40,000 input bytes. This test uses the node defaults **81 and 163**, whereas the interactive demo uses **81 and 100**. Use the same thresholds on both sides of a comparison.
 
 On the PC, the graph and the reference call resolve to the same CPU function. A stored result or an independently calculated example can detect an error that comparing those two calls would miss.
 
-**What to record.** For the supplied Canny test at 81 and 163, the CPU reference matches all 40,000 saved bytes, with 4,518 edge pixels. The count is a quick check. Only a pixel-by-pixel comparison shows that all the edges are in the right places. Record the first mismatch with its coordinates, expected value and actual value.
+**What to record.** For the supplied Canny test at 81 and 163, the CPU reference finds 4,518 edge pixels. The count is a quick check. Only a pixel-by-pixel comparison shows that all the edges are in the right places. Record the first mismatch with its coordinates, expected value and actual value.
 
 ## 4. Accelerate one kernel
 
@@ -423,39 +423,34 @@ For Canny, [canny_ref.c](../SW/apps/canny/reference/canny_ref.c) defines the exp
 
 In the `.p` file, implement the per-pixel arithmetic with the same integer widths and rounding as the reference. In the `.m` file, divide the image into tiles, load the neighboring pixels required by each tile, launch the PCORE operations and store the valid output region. For example, the Canny gradient uses a 3 × 3 neighborhood. A tile boundary inside the image needs real neighboring pixels. Only the outer image boundary uses zero padding.
 
-**Review one border pixel with the agent.** Follow its neighbors through the three passes. Check where each intermediate result is stored, how the next tile picks it up and how a partial tile writes only valid pixels. Leave the reference and saved output unchanged throughout this review.
+**Review one border pixel with the agent.** Follow its neighbors through the three passes. Check where each intermediate result is stored, how the next tile picks it up and how a partial tile writes only valid pixels. Leave the reference and input unchanged throughout this review.
 
 ### 4.2 Build the debug firmware
 
 <a id="482-build-and-check-the-target-version"></a>
 
-Install the [target software tools](GettingStarted.md#1-software-build-procedure). For a new node, register the kernel pair in [the kernel build](../SW/makefile.kernels) and include the graph node, generated kernel and CPU reference in [the firmware build](../SW/makefile).
-
-For the existing Canny example, all files are already registered. From the repository root on Linux, use a shell with the RISC-V toolchain, the Ubuntu build prerequisites and NumPy. Keep `LOG_ENABLED` set to `1` in [config.h](../SW/base/config.h) for source tags. Run these commands in a checkout where you can replace the generated build outputs.
+Install the [target software tools](GettingStarted.md#1-software-build-procedure). Keep `LOG_ENABLED` set to `1` in [config.h](../SW/base/config.h) for source tags. Run the following from the repository root.
 
 ```bash
-export PATH=/opt/riscv/bin:$PATH
-make -C SW/compiler clean all
-(cd SW/fs && python3 bin2c.py)
-make -C SW clean
-make -C SW -j4 UNIT_TEST=yes DEBUG=yes all
-readelf -SW SW/build/ztachip.elf | grep -F .zta.
+make list-kernels
+make build TARGET=fpga TEST_KERNEL=canny
+readelf -SW tools/verilator/build/fpga/canny/firmware/canny.elf | grep -F .zta.
 ```
 
-**The normal build uses `UNIT_TEST=no`.** The test build overrides the default for one build, and `DEBUG=yes` keeps source locations and variables easier to inspect. Clean the firmware build when changing either flag. The build automatically generates the C file, header and PCORE image for each kernel pair.
+Make discovers modules with [test/test.cpp](../SW/apps/canny/test/test.cpp) and builds a separate ELF for each selection. The compiler retains debug information with optimization enabled. See the [test guide](../SW/tests/README.md) to register a new module or build the full set.
 
 Check the ELF for `.zta.trace` (source tags), `.zta.symbols` (PCORE memory and accumulator names) and `.zta.iregs` (integer and pointer registers). Keep the debug ELF, generated C and source together. The maps live on the host. The board runs the matching firmware.
 
 ### 4.3 Compare the target with the reference
 
-With `UNIT_TEST=yes`, [main.cpp](../SW/src/main.cpp) repeatedly runs the tests. Follow `test_canny()` in [test.cpp](../SW/src/test.cpp) when adding your own test to `test()`.
+The [runner](../SW/tests/runner.cpp) repeatedly calls `run_canny()`. Follow [test_canny()](../SW/apps/canny/test/test.cpp) for a complete comparison.
 
 - Give the graph and the reference identical input and parameters. Use separate output buffers.
 - Follow the test's `FLUSH_DATA_CACHE()` calls before and after the accelerator run. Wait for `RunUntilCompletion()` before reading the result.
-- Compare the accelerator output with the stored result and the CPU reference. For Canny, all 40,000 output bytes must match. If they differ, check magnitude, direction and maxima in stage order to locate the first mismatch.
+- Compare the accelerator output with the CPU reference. For Canny, all 40,000 output bytes must match. If they differ, check magnitude, direction and maxima in stage order to locate the first mismatch.
 - Once the results agree, measure the kernel on the target, then select the next kernel. Keep the test so later optimizations can be checked against it.
 
-The test compares the FPGA output with the saved image first. It then reuses that buffer for the CPU reference. [Check the result in GDB](#53-verify-the-canny-result) to distinguish the two failure paths from a pass.
+The test computes the CPU reference in a separate buffer, then compares the two edge maps. [Check the result in GDB](#53-verify-the-canny-result) to investigate a mismatch.
 
 For implementation details, see the [VisionAI application guide](visionai_programmer_guide.md) and the [ztachip programming guide](ztachip_programmer_guide.md).
 
@@ -473,8 +468,7 @@ For implementation details, see the [VisionAI application guide](visionai_progra
 - Start a Python-enabled GDB with RV32 support. The following command uses Ubuntu’s `gdb-multiarch` package. You can also use the RISC-V toolchain’s GDB if its Python support works on your host.
 
 ```bash
-cd SW/build
-gdb-multiarch -nx ztachip.elf
+gdb-multiarch -nx tools/verilator/build/fpga/canny/firmware/canny.elf
 ```
 
 If you already have a C/C++ GDB session connected to the FPGA through VS Code, use its [Debug Console](https://code.visualstudio.com/docs/cpp/cpp-debug) for individual GDB commands with the `-exec` prefix. Skip the second connection. The integrated terminal takes plain GDB commands exactly as shown below.
@@ -494,7 +488,7 @@ set arch riscv:rv32
 target remote localhost:3333
 monitor reset halt
 load
-source ../../tools/gdb/zta.py
+source tools/gdb/zta.py
 zta status
 zta break canny.m:328
 continue
@@ -526,21 +520,18 @@ zta print canny2::output[0] x16
 | --- | --- | --- |
 | Thresholds | **81 and 163** for the unit test | Verify the test image, VM and graph parameters. The demo uses 81 and 100. |
 | First output vector | Each valid lane holds `0x0000` or `0x00ff`. | Confirm this tile still occupies the selected core. Check the threshold stage and its input. |
-| Full image | All 40,000 bytes agree with the stored image and the CPU reference. | Identify the first differing pixel. Compare the gradient, direction and suppressed maxima in order. |
+| Full image | All 40,000 bytes agree with the CPU reference. | Identify the first differing pixel. Compare the gradient, direction and suppressed maxima in order. |
 
-Use `info breakpoints` to find the transfer breakpoint. Disable it to avoid stopping at every tile. In [test_canny](../SW/src/test.cpp#L789), catch the two mismatch exits and the successful path. This session assumes the transfer breakpoint is number 1. Substitute the number GDB reported.
+Use `info breakpoints` to find the transfer breakpoint. Disable it to avoid stopping at every tile. Substitute its number for 1 below.
 
 ```gdb
 disable 1
-tbreak test.cpp:790
-tbreak test.cpp:803
-tbreak test.cpp:805
+tbreak *kernel_failed
+tbreak *kernel_passed
 continue
 ```
 
-At this revision, line 790 means the saved image differs and line 803 means the CPU reference differs. Reaching `free(buf)` at line 805 confirms both comparisons passed. One mismatch branch calls `exit(0)`, so a zero exit status alone cannot establish success. If line numbers move, use the same statements in your checkout.
-
-If a comparison fails, ask the agent to find the first difference between `buf` and `output` while both buffers are valid. Record the coordinates, expected and actual values, selected VM and trace. Keep the reference and test data fixed while it investigates.
+At `kernel_passed`, the complete edge maps matched. At `kernel_failed`, inspect `kernel_current`, `kernel_error_index`, `kernel_expected` and `kernel_actual`. For a legacy check with index −2, `kernel_expected` is the source line of the failing `TEST_FAIL()`. Set a breakpoint at that line in [test.cpp](../SW/apps/canny/test/test.cpp) to inspect the buffers during another run.
 
 ## 6. Measure, improve and deploy
 
@@ -552,11 +543,10 @@ Capture a continuous run of the workload between stops. Start with `zta profile`
 
 Ask the agent to change one operation at a time. Compare the output again before accepting the timing result. Measure the full application on the target too. A short trace covers only the captured interval, and the PC simulator measures the host CPU.
 
-**Return to the normal application.** From the repository root, clean the test build and rebuild with the defaults `UNIT_TEST=no` and `DEBUG=no`.
+**Return to the normal application.** Build the normal firmware separately.
 
 ```bash
-make -C SW clean
-make -C SW -j4 all
+make build TARGET=fpga MODE=bare-metal
 ```
 
 [Load the new application ELF](GettingStarted.md#36-upload-the-software-image-with-gdb) and [run the demos](GettingStarted.md#38-run-the-program). For the chatbot, use the [packed FPGA models](GettingStarted.md#35-demo-preparation). Keep the PC reference and regression test for the next kernel.
@@ -565,7 +555,6 @@ make -C SW -j4 all
 
 | Feature | Planned workflow | What you can use today |
 | --- | --- | --- |
-| **Verilator — Work in progress** | Run accelerator RTL with a simulated memory system and connect GDB on a PC. This would let an agent exercise accelerated kernels before a board is available. | Run CPU references in [the PC simulator](#2-run-the-pc-simulator). The [existing RTL simulation](GettingStarted.md#6-running-ztachip-in-rtl-simulation) exercises separate hardware tests. Use an FPGA for the GDB walkthrough. |
 | **Dedicated ztachip VS Code extension — Work in progress** | Inspect the execution timeline, PCORE registers, tensors and differences between reference and target output in graphical views. | Use the supplied PC launch profiles and a VS Code terminal for the target GDB session. |
 | **Automated optimization — Work in progress** | Let an agent repeatedly build, run, compare and profile a kernel under developer review. | Give an agent with shell access the procedure and expected result. Ask it to report which checks actually ran and leave hardware results unconfirmed when no board is available. |
 

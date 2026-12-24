@@ -22,7 +22,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <memory>
-#include "soc.h"
+#include "../hal/hal.h"
 #include "../base/zta.h"
 #include "../base/ztalib.h"
 #include "../base/util.h"

@@ -20,13 +20,23 @@ endif()
 
 get_filename_component(SW "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(APPS "${SW}/apps")
+if(NOT ZTA_MICROPY_LIB)
+    set(ZTA_MAIN "${SW}/src/main.cpp" CACHE FILEPATH "Bare-metal application entry point")
+    get_filename_component(ZTA_MAIN "${ZTA_MAIN}" ABSOLUTE)
+    if(NOT EXISTS "${ZTA_MAIN}")
+        message(FATAL_ERROR "Application entry point does not exist: ${ZTA_MAIN}")
+    endif()
+endif()
+option(ZTA_HAL_TESTS "Build the headless HAL and SDL device checks" OFF)
+if(ZTA_HAL_TESTS)
+    enable_testing()
+endif()
 add_subdirectory(base)
 
 # The application entry point, graph nodes, tensor math and SSD interpreter
 # are the same sources used by the board. Only the kernel dispatch changes.
 set_source_files_properties("${APPS}/llm/reference/llm_ref.c" PROPERTIES LANGUAGE CXX)
 add_executable(sim_pc
-    main.cpp "${SW}/src/vision_ai.cpp"
     ../apps/gdi/gdi.cpp
     ../apps/equalize/equalize.cpp
     ../apps/nn/nn.cpp
@@ -51,7 +61,25 @@ foreach(node canny color gaussian harris of resize)
     target_sources(sim_pc PRIVATE "${APPS}/${node}/${node}.cpp"
         "${APPS}/${node}/reference/${node}_ref.c")
 endforeach()
-target_include_directories(sim_pc PRIVATE "${APPS}/nn/flatbuffer")
+target_include_directories(sim_pc PRIVATE "${APPS}/nn/flatbuffer" "${SW}/src")
+if(ZTA_MICROPY_LIB)
+    # The port archive provides main() and the native zta module.
+    target_sources(sim_pc PRIVATE "${SW}/src/mpy.cpp")
+    target_link_libraries(sim_pc PRIVATE "${ZTA_MICROPY_LIB}")
+    target_compile_definitions(zta_sim_pc PRIVATE ZTA_PC_REPL)
+else()
+    target_sources(sim_pc PRIVATE "${ZTA_MAIN}" "${SW}/src/vision_ai.cpp")
+    if(ZTA_MAIN STREQUAL "${SW}/src/main.cpp")
+        # The host CRT already owns __dso_handle.
+        set_property(SOURCE "${ZTA_MAIN}" APPEND PROPERTY COMPILE_DEFINITIONS
+            __dso_handle=zta_unused_board_dso_handle)
+    endif()
+endif()
+if(ZTA_MICROPY_LIB OR ZTA_MAIN STREQUAL "${SW}/src/main.cpp")
+    target_compile_definitions(zta_sim_pc PRIVATE
+        ZTA_DEMO_FS="${SW}/fs" ZTA_CAMERA_DIR="${SW}/sim_pc"
+        ZTA_MODEL_DIR="${APPS}/llm/models/generated_pc")
+endif()
 target_link_libraries(sim_pc PRIVATE zta_sim_pc)
 target_compile_definitions(sim_pc PRIVATE SIM_PC_FS_DIR="${SW}/fs")
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT sim_pc)

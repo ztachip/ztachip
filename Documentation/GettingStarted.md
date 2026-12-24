@@ -492,11 +492,11 @@ a simulated LED.
 
 First, build the example test program used for simulation.
 
-The example test applications are located under:
+The 128 KiB VHDL simulation uses a smaller vector addition with one block per HART. The example and runner live in these directories.
 
 ```text
-SW/apps/test
-SW/sim
+SW/apps/simple
+SW/tests
 ```
 
 Build the simulation image:

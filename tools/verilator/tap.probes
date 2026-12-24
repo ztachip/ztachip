@@ -1,0 +1,4 @@
+# Optional extra simulation probes. Use a unique alias, width (1..128), and
+# exact hierarchical name in build/soc_sim.v starting at the dut instance.
+# Rebuild by repeating make sim after changing this file.
+# example.dp_promote 1 dut.ztachip_inst.dp_1_i.dp0_i.dp_fetch_1_i.fifo_i.promote_r

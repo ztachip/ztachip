@@ -2,7 +2,7 @@
 // drawing and chatbot commands. The simulator has no copy of that logic.
 #include <cstdio>
 #include <filesystem>
-#include "base/sim_pc.h"
+#include "hal/hal.h"
 #include "apps/gdi/gdi.h"
 
 extern void ztachip_demo();
@@ -28,8 +28,21 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "Cannot open board assets in %s\n", SIM_PC_FS_DIR);
         return 1;
     }
-    if (SimPcInit(first.u8string().c_str(), argc > 1 ? nullptr : second.u8string().c_str(),
-                  models.u8string().c_str()) != ZtaStatusOk)
+    // These assets belong to the vision demo, not to the camera driver.
+    for (const char *asset : {"detect.tflite", "labelmap.txt"}) {
+        FILE *file = std::fopen(asset, "rb");
+        if (!file) {
+            std::fprintf(stderr, "Missing board asset: %s\n", asset);
+            return 1;
+        }
+        std::fclose(file);
+    }
+    const auto firstPath = first.u8string();
+    const auto secondPath = second.u8string();
+    const auto modelPath = models.u8string();
+    const HalVideoConfig video = {firstPath.c_str(), argc > 1 ? nullptr : secondPath.c_str(),
+                                  modelPath.c_str()};
+    if (HalInit() != ZtaStatusOk || HalVideoInit(&video) != ZtaStatusOk)
         return 1;
     if (!GdiInit()) {
         std::fprintf(stderr, "Cannot load alphabet2.bmp\n");

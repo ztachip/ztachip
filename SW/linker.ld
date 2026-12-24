@@ -54,6 +54,13 @@ SECTIONS {
     _bss_end = .;
   } > RAM 
 
+  /* Standalone builds use -fdata-sections. Keep each PCORE image on its
+     own page so reference library data cannot shift the program transfer
+     across a 4 KiB AXI boundary. Empty sections allocate no space. */
+  .pcore_images : ALIGN(4096) SUBALIGN(4096) {
+    *(.data.zta_pcore_img)
+  } > RAM
+
   .data :
   {
     *(.rdata)

@@ -22,13 +22,9 @@
 #include <string.h>
 #include "../../../base/zta.h"
 #include "../kernels/equalize.h"
-#include "../../color/kernels/color.h"
+#include "../../color/reference/color_ref.h"
 #include "equalize_ref.h"
 
-// kernel_equalize_exe replaces apps/equalize/kernels/equalize.m. There is
-// no standalone reference kernel. vision_ai.cpp constructs GraphNodeEqualize
-// so the linker needs this entry point even when the graph skips that node.
-//
 // Count each input plane before applying the optional stream processor (SPU)
 // table. GraphNodeEqualize expects two consecutive arrays per plane, high
 // bins followed by low bins. Each count is high * HISTOGRAM_HI_FACTOR + low.

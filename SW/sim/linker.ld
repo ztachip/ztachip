@@ -92,7 +92,7 @@ SECTIONS {
   } > RAM
 
   .memory : {
-    *(.text);
+    *(.text .text.*);
     end = .;
   } > RAM
 

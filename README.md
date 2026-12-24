@@ -1,50 +1,127 @@
-# ztachip GHRD timing candidate
+# Run two HARTs on one AXI bus
 
-For the routed Vivado 2020.2 report of 17 December 2026, XC7A100T-CSG324-1, main clock 125 MHz, double clock 250 MHz. Source baseline is ztachip/ztachip master at ed2f2d2e80dbbcdf0b836eece77241a3a34da4af. This is a proposed RTL and constraint change. It has not been placed, routed or tested on the board.
+The example runs an INT16 vector addition on the simulated RISC-V and four PCOREs.
+It checks every output and plots the actual AXI handshakes alongside PCORE execution.
+Both profiles use the same firmware. The stress profile gives the simulated memory
+interface more bandwidth so that you can see what the two 128-bit AXI data channels can sustain.
 
-## Apply and measure
+## 1. Choose your installation
 
-1. Start with the working GHDL-compatible tree that produced your current design. Keep your existing package, DDR and FPU fixes. The GitHub baseline alone gave a locally static choice error in alu.vhd with GHDL 5.0.1. Those earlier compatibility changes are outside this timing patch.
-2. From the ztachip root apply the patch, or copy the six files under HW into their corresponding folders. Use one method. If you have other local edits, use the patch so a conflict is visible. The three files in HW/src/pcore must be applied together because the internal PACK32 page bits changed. The RAM phase change in HW/src/util/ram2r1w.vhd is independent. You can leave it out for a comparison run.
-3. Regenerate soc.v with your usual GHDL flow. The GHRD Verilog project reads tools/ghdl/soc.v. Check that Vivado uses the updated file and main.xdc. The repository conversion script deletes existing .v files in its working folder. Preserve any unrelated files first.
-4. Run synthesis and implementation through routing with the same settings as the baseline. Open the new implemented design. In the Vivado Tcl console, source the included report script using its actual path. It creates a time-stamped directory under the Vivado working directory.
-5. Check the clock report, setup and hold for each direction, unconstrained endpoints, and resource use. Compare setup_to_fpu.rpt even if the worst path has moved. On hardware, exercise scalar and vector arithmetic, both VM pages, PACK32 transfers, template save/restore, TCM and FPU regressions.
-
-Example commands for a folder named zta-timing next to the repository
+From the ztachip repository root in your Ubuntu VM, extract the ZIP into a separate folder.
+Adjust the path to the download if you saved it in the VirtualBox shared folder.
 
 ```sh
-git apply --check ../zta-timing/ztachip-timing.patch
-git apply ../zta-timing/ztachip-timing.patch
+cd /media/sf_VM/ztachip
+unzip -o "$HOME/Downloads/ztachip-vector-add-axi.zip" -d /tmp/zta-add
 ```
 
-Example Tcl command after opening the routed design
+**Existing setup with the standalone resize test.** If you already use
+`make verify KERNEL=resize`, run the following command. It copies only the
+`update/` tree into the checkout, replacing matching files. Keep a copy of any
+local simulator edits first. Your FPGA RTL, application, HAL sources and
+project Makefiles stay in place.
 
-```tcl
-source {C:/work/zta-timing/report_ztachip.tcl}
+```sh
+bash /tmp/zta-add/install.sh
 ```
 
-The script expects the Clocking Wizard pin names in the supplied GHRD run. It writes the global reports before checking for one 100 MHz root and one aligned 125 MHz and 250 MHz output each. If that check fails, inspect clocks.rpt and the XDC processing order. For a changed hierarchy, update the two BUFG pin names in the script. Keep the 125 and 250 MHz clocks timed together.
+**Fresh GitHub checkout or isolated trial.** From ztachip revision `bb7347f1`,
+choose a new directory and run these commands instead. The installer copies just
+the required checkout sources and adds the earlier Verilator build support inside
+the new directory. Use that directory as your working directory for the remaining steps.
+This private tree is for the vector-add example only. Leave `support/` out of your project.
 
-## What the reports show
+```sh
+bash /tmp/zta-add/install.sh --standalone "$HOME/zta-add-test"
+cd "$HOME/zta-add-test"
+```
 
-| Check | Reported result | Change or follow-up |
-| --- | --- | --- |
-| Setup | WNS −1.853 ns, TNS −2698.287 ns, 8,185 endpoints | Worst same-clock PCORE path took 9.620 ns with 7.832 ns of routing. The scalar lane selection now uses registered one-hot control at the same pipeline stage. |
-| 125 to 250 MHz setup | −1.288 ns | PCORE now qualifies the low-pair PACK32 read by VM before the address register. ALU reads still have priority. This encoding uses the present eight-lane, three-bit vector index. |
-| 125 to 250 MHz hold | WHS −0.242 ns, THS −0.978 ns, 9 endpoints | The reported worst address path uses the raw main clock as data. Two toggle registers now select the RAM slot for address and write enable. The existing read latch remains. Recheck both setup and hold on the new 1x-to-2x paths, including the toggle registers. The shared RAM also serves TCM. |
-| 250 to 125 MHz setup | −0.927 ns | The 16 by 834-bit DP template RAM now uses a registered address and asynchronous distributed read at 125 MHz. The original split-word instance used 1,259 LUTs and six RAMB36 blocks. Check actual mapping and fanout after synthesis. |
-| FPU read hazard | −1.507 ns | The instruction to conflict_r path through the address selection and hazard comparators still needs to be checked. FPU control, SRAM scheduling and stall latency are unchanged. |
-| Clocks | 71,501 pins with multiple clocks | Use the same primary name sys_clock on E3 without -add. The duplicate names explain repeated paths. Same-clock setup violations were also present. |
+Both options use Linux x86-64, GNU Make, a C++17 compiler, Flex, Bison, Python 3,
+Verilator, Python-enabled GDB and the ztachip RV32 toolchain with newlib and libstdc++.
+The checkout supplies GHDL. If host tools are missing, install them with
+`sudo apt install build-essential flex bison verilator python3 gdb-multiarch unzip`.
+The default compiler prefix is `/opt/riscv/bin/riscv32-unknown-elf-`.
+For a different installation, set `export RISCV_PATH=/path/to/riscv` before running Make.
 
-The design used 58,335 out of 63,400 LUTs and 129 out of 135 block RAM tiles by capacity. The 50-path report has only ten distinct start and end pairs. The new script requests a single worst path per endpoint for each pair of clocks. Group counts overlap and should not be added.
+## 2. Run both simulations
 
-The input report also has 239 unclocked pins under CAMERA_PCLK and 43 under the BSCAN TCK, 1,091 unconstrained internal endpoints, 24 inputs without input delay and 31 outputs without output delay. Review the actual camera, debug and board timing requirements and clock crossings before sign-off. No false paths, multicycle paths or asynchronous clock groups were added.
+```sh
+make list-kernels
+make verify KERNEL=vector_add JOBS=2
+make verify KERNEL=vector_add JOBS=2 DDR="--profile gen1 --ddr-mt 1600 --ddr-width 64 --strict-axi"
+```
 
-## Verification and limitations
+The first invocation builds the RTL simulator and test firmware. The next run reuses them.
+The test selects `UNIT_TEST=yes` and `DEBUG=no` in a private build. Your normal
+`SW/makefile` settings can stay as they are. The launcher starts GDB automatically.
 
-- GHDL 5.0.1 elaborated soc_base with the earlier compatibility changes and external components left for Vivado. Only individual blocks were translated for the checks. The archive does not replace soc.v.
-- Original and revised VHDL register-bank outputs matched for 10,001 randomized cycles after both pages were initialized. This included 5,007 ALU reads and 2,570 PACK32 requests. Icarus Verilog replay of the GHDL register-bank translation matched the original VHDL outputs on those cycles with a behavioral byte-enable RAM.
-- All 64 combinations of read enable, VM, data type and flow passed at the translated PCORE descriptor logic with those inputs driven directly.
-- The VHDL shallow template store matched the old double-rate store at main-clock sampling points for 10,501 reads, including 2,370 same-address writes, using the repository simulation RAM. A forced-port test in the translated DP block matched a reference array for 10,000 cycles, including 2,754 collisions. GHDL warned about the RAM attribute but preserved ram_style="distributed" in the emitted block. Confirm inference with your installed version.
-- The new template store returns the newly written word on a same-address read. This matches the VHDL model. The prior Xilinx XPM wrapper requested no_change. Do not assume identical FPGA collision behavior. Check immediate save/restore of the same template on the board.
-- The RAM slot logic relies on aligned rising edges at the specified 2:1 ratio. Zero-delay simulations cannot verify physical skew. Vivado timing, Xilinx primitive simulations, a full application run and board checks are outstanding. Tcl control flow was checked with mock commands only.
+Look for both lines in each run.
+
+```text
+PCORE starts by HART (VM)   0 1 0 1 0 1 0 1 0 1
+PASS vector_add, 20480 INT16 sums checked
+```
+
+The command returns a nonzero status if an output is wrong, a HART misses its turn,
+a vector transfer is incomplete, or either HART fails to overlap a computation
+with the other HART's AXI data. Performance numbers can vary with the toolchain.
+
+| Measured in Verilator at 125 MHz | Gen1 | Stress test |
+| --- | ---: | ---: |
+| Memory model | 800 MT/s ×32 | 1600 MT/s ×64 |
+| AXI vector cycles | 6,112 / 7,438 | 5,397 / 5,661 |
+| Read or write | 82.2% | 95.3% |
+| Read | 68.8% | 90.4% |
+| Write | 34.4% | 45.2% |
+| Read and write in the same cycle | 21.1% | 40.3% |
+| Longest run with both channels transferring every cycle | 94 cycles | 256 cycles |
+| Useful AXI payload | 2.07 GB/s | 2.71 GB/s |
+
+## 3. Open your timelines
+
+Open these generated SVG files in a browser. You can also run the commands below
+from a graphical Ubuntu session.
+
+```sh
+xdg-open tools/verilator/build/vector_add/axi-x32.svg
+xdg-open tools/verilator/build/vector_add/axi-x64.svg
+```
+
+HART 0 is teal and HART 1 is orange. Zoom in to see individual beats.
+A new run replaces the plot for the same memory width. The latest run also
+writes `axi.csv` and `axi.csv.json` in that directory. Copy them before the next
+run if you want to retain the raw trace and its clock settings.
+
+The interval starts at the first vector beat and ends at the last. Only accepted
+data beats for `x`, `y` and `z` count. A simultaneous read and write use one
+active cycle and move 32 bytes. The sum of the two input sizes and the output
+size is 122,880 bytes. Divide this by elapsed time to get useful AXI payload.
+At 125 MHz, each channel can carry 2 GB/s. Two reads per write limit this
+workload to 3 GB/s even with perfect scheduling. These are simulation measurements
+of AXI vector traffic. They exclude setup time and do not measure physical DDR throughput.
+
+## 4. Check the sums in GDB
+
+```sh
+make sim KERNEL=vector_add JOBS=2
+```
+
+GDB runs the same checks and stops at `vector_add_done`. At the prompt, enter
+
+```gdb
+zta vm 0
+zta print vadd::x[0]
+zta print vadd::y[0]
+zta print vadd::z[0]
+p data.z[16384]@8
+zta vm 1
+zta print vadd::z[0]
+p data.z[18432]@8
+zta log 10
+detach
+quit
+```
+
+Compare the eight lanes of `z[0]` on each HART with its eight DDR values.
+HART 0 begins with 7,144 and HART 1 with 6,192. The [kernel walkthrough](update/tools/verilator/kernels/vector_add/README.md)
+explains the block assignment and shows how to test your own variations.

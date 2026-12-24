@@ -12,10 +12,12 @@
 // will still be able to execute pre-compiled scripts, compiled with mpy-cross.
 #define MICROPY_ENABLE_COMPILER     (1)
 
+#ifndef ZTA_PROJECT_PORT
 #define MICROPY_QSTR_EXTRA_POOL           mp_qstr_frozen_const_pool
+#define MICROPY_MODULE_FROZEN_MPY         (1)
+#endif
 #define MICROPY_ENABLE_GC                 (1)
 #define MICROPY_HELPER_REPL               (1)
-#define MICROPY_MODULE_FROZEN_MPY         (1)
 #define MICROPY_ENABLE_EXTERNAL_IMPORT    (1)
 //#define MICROPY_VFS                       (1)
 //#define MICROPY_VFS_FAT                   (1)
@@ -46,7 +48,7 @@ typedef long mp_off_t;
 
 #ifdef __linux__
 #define MICROPY_MIN_USE_STDOUT (1)
-#define MICROPY_HEAP_SIZE      (25600) // heap size 25 kilobytes
+
 #endif
 
 #ifdef __thumb__
@@ -55,6 +57,8 @@ typedef long mp_off_t;
 #define MICROPY_HEAP_SIZE      (2048) // heap size 2 kilobytes
 #endif
 
-#define MICROPY_HEAP_SIZE      (64000) // heap size 2 kilobytes
+#ifndef MICROPY_HEAP_SIZE
+#define MICROPY_HEAP_SIZE (64000)
+#endif
 
 #define MP_STATE_PORT MP_STATE_VM

@@ -24,6 +24,7 @@
 typedef enum {
    ZtaStatusOk=0,
    ZtaStatusFail=-1,
+   ZtaStatusUnsupported=-2,
    ZtaStatusBusy=1,
    ZtaStatusPending=2
 } ZtaStatus;

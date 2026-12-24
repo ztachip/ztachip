@@ -14,6 +14,8 @@ uint8_t *GdiFont=0;
 // functions
 
 bool GdiInit() {
+   if(!HalHas(HAL_DISPLAY))
+      return false;
    if(GdiFontTensor.CreateWithBitmap("alphabet2.bmp",TensorFormatInterleaved)!=ZtaStatusOk)
       return false;
    GdiFont=(uint8_t *)GdiFontTensor.GetBuf();

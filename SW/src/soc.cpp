@@ -29,10 +29,6 @@
 
 #define NUM_VIDEO_FRAME     2
 
-// Memory mapped of APB bus
-
-#define APB ((volatile unsigned int *)0xC0000000)
-
 static void *buffer_vga[NUM_VIDEO_FRAME];
 
 static void *buffer_camera[NUM_CAMERA_CAPTURE];
@@ -58,9 +54,9 @@ ZtaStatus DisplayInit(int w,int h) {
    static bool init=false;
    if(init)
       return ZtaStatusOk;
-   if(w!=WEBCAM_WIDTH || h!=WEBCAM_HEIGHT)
+   if(w!=DISPLAY_WIDTH || h!=DISPLAY_HEIGHT)
       return ZtaStatusFail;
-   sz=WEBCAM_WIDTH*3*(WEBCAM_HEIGHT+2);
+   sz=DISPLAY_WIDTH*3*(DISPLAY_HEIGHT+2);
    // Configure VGA display output stream
    for(r=0;r < NUM_VIDEO_FRAME;r++) {
       buffer_vga[r]=malloc(sz);

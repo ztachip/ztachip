@@ -56,11 +56,10 @@ static bool consoleCapture=false;
 // Initialize ztachip from micropython
 //
 void MPY_Init() {
-   ztaInit();
+   if(HalInit()!=ZtaStatusOk) return;
    GdiInit();
    NetInit(0x0a0a0a63); // My local IP=10.10.10.99
-   DisplayInit(DISPLAY_WIDTH,DISPLAY_HEIGHT);
-   CameraInit(WEBCAM_WIDTH,WEBCAM_HEIGHT);
+   HalVideoInit(NULL);
 }
 
 // Remove all previously allocated objecys such as tensor,graphNode,graph
@@ -101,7 +100,7 @@ int MPY_UartReadAvail() {
    if(consoleCapture)
       return 0;
    else
-      return (int)APB[APB_UART_READ_AVAIL];
+      return UartReadAvailable();
 }
 
 // Get UART character received
@@ -109,18 +108,18 @@ uint8_t MPY_UartRead() {
    if(consoleCapture)
       return 0;
    else
-      return (uint8_t)APB[APB_UART_READ];
+      return UartRead();
 }
 
 // Get FIFO room available for UART to accept new transmit characters
 
 int MPY_UartWriteAvail() {
-   return (int)APB[APB_UART_WRITE_AVAIL];
+   return UartWriteAvailable();
 }
 
 // Transmit a character on UART
 void MPY_UartWrite(const uint8_t ch) {
-   APB[APB_UART_WRITE]=(uint32_t)ch; 
+   UartWrite(ch); 
 }
 
 // Get time
@@ -146,10 +145,10 @@ void MPY_Console_Capture(bool _capture) {
 int MPY_Console_Read() {
    if(!consoleCapture)
       return 0;
-   if(APB[APB_UART_READ_AVAIL] == 0)
+   if(UartReadAvailable() == 0)
       return 0;
    else
-      return (uint8_t)APB[APB_UART_READ];
+      return UartRead();
 }
 
 // API for camera
