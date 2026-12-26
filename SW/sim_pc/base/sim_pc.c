@@ -4,7 +4,7 @@
 // The application still runs ztachip_demo, builds graphs and draws with GDI.
 // For each frame it aliases CameraGetCapture() as input and DisplayGetBuffer()
 // as output. DisplayUpdateBuffer() presents the result, including overlays.
-// All SDL calls run on the demo thread. The camera and display use separate
+// All window calls stay on the SDL owner. The camera and display use separate
 // buffers so drawing on one frame cannot change the next camera input.
 //
 // Kernel selection is separate from device simulation. With ZTA_SIM, the
@@ -42,6 +42,35 @@ static SDL_Surface *canvas;
 static char *modelDirectory;
 static uint32_t jobs[MAX_JOB_QUEUE];
 
+// Linux MicroPython can block indefinitely in input, native code, or GDB.
+// A separate SDL owner keeps handling desktop events in all three cases.
+// Fork once during startup, before SDL creates any threads. No additional
+// process or shared frames are used by the bare-metal PC demo.
+#if defined(ZTA_PC_REPL) && defined(__linux__)
+#define REPL_WINDOW
+#include <errno.h>
+#include <stdatomic.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "Shared window indices need lock-free atomics");
+enum { WIN_STARTING, WIN_READY, WIN_STOP, WIN_FAILED };
+enum { FRAME_NEW = 4 };
+static struct {
+    atomic_uint state, button, selected, head, tail;
+    uint8_t keys[512];
+    // Producer, mailbox and reader each own one frame. Neither side
+    // waits for the other, even if stopped midway through a frame copy.
+    atomic_uint mailbox;
+    uint8_t pixels[3][DISPLAY_WIDTH * DISPLAY_HEIGHT * 3];
+} *shared;
+static pid_t windowPid;
+static unsigned writeSlot;
+static bool startWindow(void);
+static void stopWindow(void);
+#endif
+
 ZtaStatus HalInit(void) {
     // PC jobs finish synchronously. No SDL window or filesystem is needed.
 #ifdef ZTA_DEMO_FS
@@ -58,11 +87,14 @@ ZtaStatus HalInit(void) {
 // PC-only cleanup registered by SimPcInit. The surfaces own the pixels that
 // TENSOR::Alias borrows. Release them here after the demo has stopped.
 static void shutdownPc(void) {
-    SDL_StopTextInput();
+#ifdef REPL_WINDOW
+    if (windowPid > 0) stopWindow();
+#endif
+    if (window) SDL_StopTextInput();
     SDL_FreeSurface(canvas);
     for (unsigned i = 0; i < camera.count; ++i)
         SDL_FreeSurface(camera.frames[i]);
-    SDL_DestroyWindow(window);
+    if (window) SDL_DestroyWindow(window);
     SDL_free(modelDirectory);
     canvas = NULL;
     window = NULL;
@@ -78,14 +110,19 @@ static void shutdownPc(void) {
 ZtaStatus DisplayInit(int w, int h) {
     if (canvas)
         return canvas->w == w && canvas->h == h ? ZtaStatusOk : ZtaStatusFail;
-    const char *title = camera.count > 1
-        ? "ztachip PC Simulator  |  F1  Next demo   F2  Switch image   Esc  Quit"
-        : "ztachip PC Simulator  |  F1  Next demo   Esc  Quit";
-    window = SDL_CreateWindow(title,
-                              SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                              w, h, SDL_WINDOW_RESIZABLE);
-    if (!window)
-        return ZtaStatusFail;
+#ifdef REPL_WINDOW
+    if (!windowPid)
+#endif
+    {
+        const char *title = camera.count > 1
+            ? "ztachip PC Simulator  |  F1  Next demo   F2  Switch image   Esc  Quit"
+            : "ztachip PC Simulator  |  F1  Next demo   Esc  Quit";
+        window = SDL_CreateWindow(title,
+                                  SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                  w, h, SDL_WINDOW_RESIZABLE);
+        if (!window)
+            return ZtaStatusFail;
+    }
     canvas = SDL_CreateRGBSurfaceWithFormat(0, w, h, 24, SDL_PIXELFORMAT_RGB24);
     return canvas && canvas->pitch == 3*w ? ZtaStatusOk : ZtaStatusFail;
 }
@@ -99,6 +136,14 @@ uint8_t *DisplayGetBuffer(void) {
 // The board publishes the completed buffer and advances DisplayCanvas.
 // Here SDL copies the canvas to the window, scaling only the displayed image.
 ZtaStatus DisplayUpdateBuffer(void) {
+#ifdef REPL_WINDOW
+    if (windowPid > 0) {
+        if (!canvas || shared->state != WIN_READY) return ZtaStatusFail;
+        memcpy(shared->pixels[writeSlot], canvas->pixels, sizeof(shared->pixels[0]));
+        writeSlot = atomic_exchange(&shared->mailbox, writeSlot | FRAME_NEW) & ~FRAME_NEW;
+        return ZtaStatusOk;
+    }
+#endif
     // SDL can replace the window surface on resize. Reacquire it each time.
     if (!window || !canvas) return ZtaStatusFail;
     SDL_Surface *screen = SDL_GetWindowSurface(window);
@@ -141,6 +186,9 @@ uint8_t *CameraGetCapture(void) {
 // any pending chatbot command such as $IMAGE.
 bool CameraCaptureReady(void) {
     if (!camera.count) return false;
+#ifdef REPL_WINDOW
+    if (windowPid > 0) camera.selected = shared->selected;
+#endif
     uint32_t now = TimeGet();
     if (camera.current == camera.selected && (int32_t)(now - camera.deadline) < 0) {
         SDL_Delay(1);
@@ -153,15 +201,27 @@ bool CameraCaptureReady(void) {
 
 // The PC HAL initializes SDL before opening the display and camera.
 ZtaStatus SimPcInit(const char *bitmap, const char *bitmap2, const char *modelDir) {
-    if (!bitmap || !modelDir || window)
+    if (!bitmap || !modelDir || canvas)
         return ZtaStatusFail;
     SDL_SetMainReady();
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0) {
+    camera.count = bitmap2 ? 2 : 1;
+#ifdef REPL_WINDOW
+    if (!startWindow()) {
+        camera.count = 0;
+        return ZtaStatusFail;
+    }
+    // Keep Stop (SIGTERM) effective even inside native code.
+    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+    const uint32_t flags = SDL_INIT_TIMER;
+#else
+    const uint32_t flags = SDL_INIT_VIDEO | SDL_INIT_TIMER;
+#endif
+    if (SDL_Init(flags) < 0) {
         fprintf(stderr, "Cannot initialize SDL: %s\n", SDL_GetError());
+        shutdownPc();
         return ZtaStatusFail;
     }
     modelDirectory = SDL_strdup(modelDir);
-    camera.count = bitmap2 ? 2 : 1;
     if (!modelDirectory || DisplayInit(DISPLAY_WIDTH, DISPLAY_HEIGHT) != ZtaStatusOk ||
         CameraInit(WEBCAM_WIDTH, WEBCAM_HEIGHT) != ZtaStatusOk) {
         fprintf(stderr, "Cannot initialize PC devices: %s\n", SDL_GetError());
@@ -187,7 +247,7 @@ ZtaStatus SimPcInit(const char *bitmap, const char *bitmap2, const char *modelDi
         shutdownPc();
         return ZtaStatusFail;
     }
-    SDL_StartTextInput();
+    if (window) SDL_StartTextInput();
     camera.deadline = TimeGet();
 #ifdef ZTA_PC_REPL
     puts("MicroPython console ready in this terminal. Press Ctrl+D to exit.");
@@ -218,10 +278,27 @@ static void enqueue(uint8_t byte) {
 // the active keyboard layout (including '$'). Key events supply the button,
 // quit requests and UART control bytes for Enter, Backspace and Ctrl+C.
 static void pollEvents(void) {
+#ifdef REPL_WINDOW
+    if (windowPid > 0) {
+        if (shared->state != WIN_READY) closing = true;
+        if (atomic_exchange(&shared->button, 0)) button = true;
+        while (shared->head != shared->tail) {
+            unsigned pos = shared->head;
+            enqueue(shared->keys[pos]);
+            shared->head = (pos + 1) % sizeof(shared->keys);
+        }
+        return;
+    }
+#endif
     SDL_Event event;
+    bool repaint = false;
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_QUIT) {
             closing = true;
+        } else if (event.type == SDL_WINDOWEVENT &&
+                   (event.window.event == SDL_WINDOWEVENT_EXPOSED ||
+                    event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)) {
+            repaint = true;
         } else if (event.type == SDL_TEXTINPUT) {
             for (const char *p = event.text.text; *p; ++p)
                 if (*p >= 32 && *p <= 126)
@@ -245,6 +322,115 @@ static void pollEvents(void) {
             }
         }
     }
+    if (repaint && !closing && canvas)
+        DisplayUpdateBuffer();
+}
+
+#ifdef REPL_WINDOW
+static int windowLoop(pid_t owner) {
+    // A breakpoint can pause the whole process group. Opt just this
+    // MicroPython display out of X11's unresponsive-window dialog.
+    // Keep event polling and WM_DELETE_WINDOW handling active.
+    SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_PING, "0");
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0 ||
+        DisplayInit(DISPLAY_WIDTH, DISPLAY_HEIGHT) != ZtaStatusOk) {
+        fprintf(stderr, "Cannot open MicroPython display: %s\n", SDL_GetError());
+        shared->state = WIN_FAILED;
+        return EXIT_FAILURE;
+    }
+    SDL_StartTextInput();
+    unsigned readSlot = 2;
+    shared->state = WIN_READY;
+    while (getppid() == owner && shared->state == WIN_READY) {
+        pollEvents();
+        if (closing) break;
+        if (button) {
+            shared->button = 1;
+            button = false;
+        }
+        shared->selected = camera.selected;
+        while (head != tail) {
+            unsigned pos = shared->tail;
+            unsigned next = (pos + 1) % sizeof(shared->keys);
+            if (next == shared->head) break;
+            shared->keys[pos] = UartRead();
+            shared->tail = next;
+        }
+        if (shared->mailbox & FRAME_NEW) {
+            readSlot = atomic_exchange(&shared->mailbox, readSlot) & ~FRAME_NEW;
+            memcpy(canvas->pixels, shared->pixels[readSlot], sizeof(shared->pixels[0]));
+            DisplayUpdateBuffer();
+        }
+        SDL_Delay(16);
+    }
+    shared->state = WIN_STOP;
+    return EXIT_SUCCESS;
+}
+
+static void stopWindow(void) {
+    shared->state = WIN_STOP;
+    while (waitpid(windowPid, NULL, 0) < 0 && errno == EINTR) {}
+    windowPid = 0;
+    munmap(shared, sizeof(*shared));
+    shared = NULL;
+}
+
+static bool startWindow(void) {
+    shared = mmap(NULL, sizeof(*shared), PROT_READ | PROT_WRITE,
+                  MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (shared == MAP_FAILED) {
+        perror("PC display memory");
+        shared = NULL;
+        return false;
+    }
+    writeSlot = 0;
+    atomic_init(&shared->state, WIN_STARTING);
+    atomic_init(&shared->button, 0);
+    atomic_init(&shared->selected, 0);
+    atomic_init(&shared->head, 0);
+    atomic_init(&shared->tail, 0);
+    atomic_init(&shared->mailbox, 1);
+    pid_t owner = getpid();
+    windowPid = fork();
+    if (windowPid == 0) {
+        int rc = windowLoop(owner);
+        shutdownPc();
+        _exit(rc); // Do not run interpreter cleanup or flush inherited stdio.
+    }
+    if (windowPid < 0) {
+        perror("PC display process");
+        munmap(shared, sizeof(*shared));
+        shared = NULL;
+        windowPid = 0;
+        return false;
+    }
+    while (shared->state == WIN_STARTING) {
+        if (waitpid(windowPid, NULL, WNOHANG) == windowPid) break;
+        usleep(1000);
+    }
+    if (shared->state == WIN_READY) return true;
+    stopWindow();
+    return false;
+}
+#endif
+
+// Deliver input and close requests to the interpreter at safe points.
+void SimPcServiceEvents(void) {
+    static uint32_t last;
+    if (!canvas) return;
+    uint32_t now = SDL_GetTicks();
+    if (now - last < 16) return;
+    last = now;
+#ifdef REPL_WINDOW
+    // A killed display cannot publish WIN_STOP. Reap it in stopWindow.
+    if (windowPid > 0) {
+        siginfo_t info = {0};
+        if (waitid(P_PID, windowPid, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid)
+            closing = true;
+    }
+#endif
+    pollEvents();
+    if (closing) exit(EXIT_SUCCESS);
 }
 
 // The board returns APB_PB. F1 produces one pressed sample so the release

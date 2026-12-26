@@ -7,9 +7,7 @@ TARGET ?= pc-sim
 MODE ?= $(if $(strip $(TEST_KERNEL)),standalone-kernel,bare-metal)
 DEBUG ?= no
 JOBS ?= 4
-RISCV_PATH ?= /opt/riscv
-RISCV_NAME ?= riscv32-unknown-elf
-CROSS_BIN := $(abspath $(RISCV_PATH))/bin/$(RISCV_NAME)-
+include $(ZTA_SDK)/tools/toolchain.mk
 OPENOCD ?= localhost:3333
 PLATFORM := $(if $(filter pc,$(TARGET)),pc-sim,$(TARGET))
 APP := $(if $(filter micropython,$(MODE)),micro-python,$(MODE))
@@ -18,19 +16,43 @@ MAIN ?= $(ZTA_SW)/src/main.cpp
 ENTRY := $(abspath $(MAIN))
 endif
 ifeq ($(PLATFORM),fpga)
-GDB ?= $(shell if "$(CROSS_BIN)gdb" -nx --version >/dev/null 2>&1; then echo "$(CROSS_BIN)gdb"; else echo gdb-multiarch; fi)
+GDB ?= $(CROSS_BIN)gdb
 else
-GDB ?= $(if $(filter pc-sim,$(PLATFORM)),gdb,gdb-multiarch)
+GDB ?= $(if $(filter pc-sim,$(PLATFORM)),gdb,$(SIM_GDB))
 endif
+
+# Also queried by VS Code. Check before touching the JTAG interface.
+.DEFAULT_GOAL := help
+.PHONY: zta-gdb
+zta-gdb:
+	@python3 "$(ZTA_SDK)/tools/toolchain/check.py" --gdb "$(GDB)"
 
 .PHONY: help config build run debug
 help:
-	@echo "make config|build|run|debug TARGET=pc-sim|fpga MODE=bare-metal|micro-python"
-	@echo "make config|build|run|debug TARGET=verilator|fpga MODE=standalone-kernel TEST_KERNEL=<name>"
+	@echo "make config|build|rebuild|run|debug TARGET=pc-sim|fpga MODE=bare-metal|micro-python"
+	@echo "make config|build|rebuild|run|debug TARGET=verilator|fpga MODE=standalone-kernel TEST_KERNEL=<name>"
 	@echo "make run TARGET=verilator MODE=standalone-kernel TEST_KERNEL=simple"
 	@echo "make debug TARGET=fpga MODE=standalone-kernel TEST_KERNEL=resize"
 	@echo "make list-kernels | make verify TEST_KERNEL=<name> | make sim TEST_KERNEL=<name>"
 	@echo "See SW/hal/README.md for setup and device controls."
+
+# Keep this dispatcher above MAKEOVERRIDES filtering so recursive Make
+# receives the same project, toolchain, MAIN and TEST_KERNEL. Run the two
+# variants serially because they share generated kernel and asset files.
+.PHONY: rebuild
+rebuild:
+ifeq ($(APP),standalone-kernel)
+	@echo "Rebuilding $(PLATFORM) kernel $(TEST_KERNEL) and its dependencies"
+	$(MAKE) -B build ZTA_REBUILD=yes
+else ifeq ($(origin DEBUG),command line)
+	@echo "Rebuilding $(PLATFORM) $(APP) DEBUG=$(DEBUG)"
+	$(MAKE) -B build ZTA_REBUILD=yes
+else
+	@echo "Rebuilding $(PLATFORM) $(APP) release"
+	$(MAKE) -B build ZTA_REBUILD=yes DEBUG=no
+	@echo "Rebuilding $(PLATFORM) $(APP) debug"
+	$(MAKE) -B build ZTA_REBUILD=yes DEBUG=yes
+endif
 
 ifneq ($(filter config build run debug,$(MAKECMDGOALS)),)
 ifneq ($(strip $(KERNEL)),)
@@ -93,7 +115,8 @@ $(error TEST_KERNEL belongs to MODE=standalone-kernel)
 endif
 ifeq ($(APP),micro-python)
 ENTRY := $(PORT)/main.c
-MP_BUILD := $(OUT)/mpy
+# Upstream MicroPython dependency files also refer to compiler headers.
+MP_BUILD := $(OUT)/mpy$(if $(and $(filter fpga,$(PLATFORM)),$(ZTA_RELEASE)),-$(notdir $(ZTA_RELEASE)))
 MP_LIB := $(MP_BUILD)/libmicropython.a
 MICROPY_DIR ?= $(MP_DEPS)/micropython-1.24.1
 .PHONY: interpreter
@@ -136,7 +159,7 @@ else ifeq ($(PLATFORM),pc-sim)
 build:
 	cmake -S "$(ZTA_SW)/sim_pc" -B "$(OUT)" $(if $(MP_LIB),,-DZTA_MAIN="$(ENTRY)") -DZTA_MICROPY_LIB="$(MP_LIB)" \
 	    -DCMAKE_BUILD_TYPE=$(if $(filter yes,$(DEBUG)),Debug,RelWithDebInfo)
-	cmake --build "$(OUT)" --target sim_pc --parallel $(JOBS)
+	cmake --build "$(OUT)" --target sim_pc $(if $(filter yes,$(ZTA_REBUILD)),--clean-first) --parallel $(JOBS)
 run:
 ifeq ($(APP),micro-python)
 	@if test -t 0; then saved=$$(stty -g); trap 'stty "$$saved"' EXIT; stty -icanon -echo min 1 time 0; fi; "$(PROGRAM)"
@@ -174,10 +197,11 @@ endif
 ifeq ($(PLATFORM),fpga)
 # Match the board guide. Keep connect, reset, load and continue in one file
 # so a failed command stops the sequence. Catch a failed standalone test.
-run debug:
+run debug: zta-gdb
 	@printf '%s\n' 'set pagination off' 'target remote $(OPENOCD)' \
 	    'set remotetimeout 60' 'set arch riscv:rv32' 'monitor reset halt' 'load' \
 	    $(if $(filter debug,$@),'tbreak *main') $(if $(filter standalone-kernel,$(APP)),'tbreak *kernel_failed') 'continue' > "$(OUT)/board.gdb"
-	"$(GDB)" -q -nx "$(PROGRAM)" -ex "source $(ZTA_SDK)/tools/gdb/zta.py" -x "$(OUT)/board.gdb"
+	python3 "$(ZTA_SDK)/tools/openocd/launch.py" "$(OPENOCD)" -- \
+	    "$(GDB)" -q -nx "$(PROGRAM)" -ex "source $(ZTA_SDK)/tools/gdb/zta.py" -x "$(OUT)/board.gdb"
 endif
 endif

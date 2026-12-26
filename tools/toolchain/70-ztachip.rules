@@ -1,0 +1,3 @@
+# Digilent FT2232 JTAG (interface A) and UART (interface B), active local seat only.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0403", ATTR{idProduct}=="6010", ATTR{product}=="Digilent USB Device", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6010", ATTRS{product}=="Digilent USB Device", TAG+="uaccess"

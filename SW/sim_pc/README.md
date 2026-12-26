@@ -15,6 +15,17 @@ for the [vision demo](../src/main.cpp) or
 `make run TARGET=pc-sim MODE=micro-python` for a REPL with `import zta`.
 See [the platform guide](../hal/README.md) for dependencies and RV32 targets.
 
+### MicroPython display on Linux
+
+On X11 the MicroPython display opts out of the window manager’s responsiveness
+check. This avoids a “not responding” prompt during a long pause, including
+a debugger stop. The window still receives events and handles close requests.
+The desktop will also skip this check during a real hang. To restore it, run
+`SDL_VIDEO_X11_NET_WM_PING=1 make run TARGET=pc-sim MODE=micro-python`.
+
+The ZTACHIP extension sets the same default for MicroPython launches. This
+setting leaves bare metal, native Wayland windows and other applications alone.
+
 ## Build and run
 
 Use CMake 3.21 or later. Open this directory in VS Code or run the commands

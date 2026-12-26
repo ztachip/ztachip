@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src @@source@@ 'unsafe-inline'; script-src 'nonce-@@nonce@@';">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ZTA Activity</title>
+<link rel="stylesheet" href="@@media@@/inspector.css">
+<link rel="stylesheet" href="@@media@@/view.css">
+<link rel="stylesheet" href="@@media@@/activity.css">
+</head>
+<body>
+<section id="activity" aria-label="Activity">
+  <div class="row tools">
+   <span id="location" class="flex"></span><button id="retry" hidden>Retry</button>
+   <span id="phaseKey" title="Dashes show time from issue to first data, including startup. Read start and activity end are estimates.">
+    <span class="keyPending">Pending</span><span class="keySolid">Est. activity</span>
+   </span>
+   <span id="history"></span>
+   <select id="scale" aria-label="Time scale"><option value="cycle">Clocks</option><option value="us">µs</option></select>
+   <button id="minus" title="Zoom out">−</button><button id="fit" title="Fit timeline"><output id="zoom">100%</output></button><button id="plus" title="Zoom in">+</button>
+  </div>
+  <div id="chart">
+   <div id="graph" tabindex="0" aria-label="Activity by HART and time"><div id="plot"></div></div>
+   <div id="emptyTrace" class="empty"></div>
+   <div id="detail"></div>
+  </div>
+</section>
+<div id="tooltip" role="tooltip" hidden></div>
+<script nonce="@@nonce@@" src="@@media@@/timeline.js"></script>
+<script nonce="@@nonce@@" src="@@media@@/log.js"></script>
+<script nonce="@@nonce@@" src="@@media@@/debugView.js"></script>
+</body>
+</html>

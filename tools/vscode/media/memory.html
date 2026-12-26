@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src @@source@@ 'unsafe-inline'; script-src 'nonce-@@nonce@@';">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ZTA Watch</title>
+<link rel="stylesheet" href="@@media@@/inspector.css">
+<link rel="stylesheet" href="@@media@@/view.css">
+</head>
+<body>
+<section id="inspector" aria-label="Variables and memory">
+ <div class="row strip">
+  <div class="spaces" role="group" aria-label="Memory space">
+   <button data-space="pcore" aria-pressed="true">PCORE</button><button data-space="scratch">Scratch</button><button data-space="ddr">DDR</button>
+  </div>
+  <span id="location" class="flex"></span><button id="retry" hidden>Retry</button>
+ </div>
+ <div id="selectors">
+  <div id="regTools">
+   <label>.p object<select id="object"></select></label>
+   <label>Memory<select id="kind"></select></label>
+   <label>Core<select id="core"></select></label>
+   <label>Thread<select id="thread"></select></label>
+   <label>HART<select id="hart"><option>0</option><option>1</option></select></label>
+  </div>
+  <form id="memTools" hidden>
+   <input id="addr" maxlength="128" placeholder="Address or variable" aria-label="Address or variable" spellcheck="false">
+   <select id="fmt" aria-label="Memory format"><option>x32</option><option>x16</option><option>x8</option><option>i32</option><option>i16</option><option>i8</option><option>u32</option><option>u16</option><option>u8</option><option>fp32</option><option>bf16</option><option>fp16</option></select>
+   <label for="count">Count</label>
+   <input id="count" type="number" min="1" max="4096" step="1" value="32" required title="Number of values to read (1–4096)">
+   <output id="byteCount" for="count fmt" aria-live="polite"></output>
+   <button id="read" type="submit">Read</button>
+  </form>
+ </div>
+ <div id="grid" tabindex="0" aria-label="Values"></div>
+</section>
+<script nonce="@@nonce@@" src="@@media@@/inspector.js"></script>
+<script nonce="@@nonce@@" src="@@media@@/debugView.js"></script>
+</body>
+</html>

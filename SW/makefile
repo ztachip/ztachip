@@ -117,8 +117,7 @@ LDSCRIPT = linker.ld
 SIFIVE_GCC_PACK ?= yes
 
 ifeq ($(SIFIVE_GCC_PACK),yes)
-	RISCV_NAME ?= riscv32-unknown-elf
-	RISCV_PATH ?= /opt/riscv/
+include ../tools/toolchain.mk
 else
 	RISCV_NAME ?= riscv32-unknown-elf
 	ifeq ($(MULDIV),yes)
@@ -137,14 +136,9 @@ LDFLAGS += -march=$(MARCH)  -mabi=$(MABI)
 #include ../../../resources/subproject.mk
 
 
-ifeq ($(DEBUG),yes)
-	CFLAGS += -ggdb -O0 
-endif
-
-ifeq ($(DEBUG),no)
-#	CFLAGS += -g0 -O3
-	CFLAGS += -ggdb -O3
-endif
+# Both RV32 launch modes need optimized code. At -O0 the generated color
+# kernel alone can exceed the task spacing in base/task.S. Keep GDB symbols.
+CFLAGS += -O3 -ggdb
 
 ifeq ($(BENCH),yes)
 	CFLAGS += -fno-inline
@@ -258,11 +252,29 @@ include makefile.kernels
 # generated C file is passed to gcc, via $< in the C rule above.
 $(addprefix $(OBJDIR)/,$(addsuffix .o,$(KERNEL_SRCS))): $(OBJDIR)/%.m.o: %.m.c %.m.h %.p.img
 
+# base/task.S spaces tasks 2048 bytes apart. Reserve two 64-byte switch
+# frames. GCC checks each generated function individually, not its callees.
+$(OBJDIR)/%.m.o: private CFLAGS += -Werror=stack-usage=1920
+
 # Rebuild existing objects when moving to the HAL or editing its interfaces.
 ifneq ($(strip $(TEST_KERNEL)),)
 $(OBJS) $(MAIN_OBJ): tests/standalone.mk tests/modules.mk $(TEST_MANIFEST) $(wildcard $(addsuffix /test.mk,$(TEST_DIRS)))
 endif
-$(OBJS) $(MAIN_OBJ): makefile hal/hal.h hal/riscv/runtime.h base/types.h
+# Refresh the objects once on a compiler switch, including a clean reinstall. Old
+# dependency files may still reference headers below a removed toolchain.
+TOOLCHAIN_STAMP := $(OBJDIR)/.toolchain
+TOOLCHAIN_ID := $(realpath $(RISCV_CC))
+ifneq ($(TOOLCHAIN_ID),)
+ifneq ($(strip $(file <$(TOOLCHAIN_STAMP))),$(TOOLCHAIN_ID))
+.PHONY: compiler-changed
+$(TOOLCHAIN_STAMP): compiler-changed
+endif
+$(TOOLCHAIN_STAMP): | $(OBJDIR)
+	@printf '%s\n' "$(TOOLCHAIN_ID)" > "$@"
+$(OBJS) $(MAIN_OBJ) $(REF_OBJS) $(ENTRY_SUPPORT): $(TOOLCHAIN_STAMP)
+endif
+
+$(OBJS) $(MAIN_OBJ) $(ENTRY_SUPPORT): makefile hal/hal.h hal/riscv/runtime.h base/types.h
 ifeq ($(HAL),fpga)
 $(OBJS) $(MAIN_OBJ): hal/fpga/registers.h
 endif
@@ -273,5 +285,7 @@ clean:
 .SECONDARY: $(OBJS)
 
 ifneq ($(strip $(PROJECT_MAIN) $(LIBRARY_ONLY) $(TEST_KERNEL)),)
--include $(OBJS:.o=.d)
+ifeq ($(strip $(file <$(TOOLCHAIN_STAMP))),$(TOOLCHAIN_ID))
+-include $(OBJS:.o=.d) $(REF_OBJS:.o=.d)
+endif
 endif

@@ -2,6 +2,7 @@
 """ZTACHIP console commands. Load with 'source tools/gdb/zta.py' in GDB."""
 
 from pathlib import Path
+import json
 import re
 import struct
 import time
@@ -21,6 +22,13 @@ _FREE = 14
 # Age 0 belongs to the independent firmware cursor. Ages 1..127 are
 # indexed debugger reads, newest first. Keep old hardware distinguishable.
 _SNAPSHOT = 1 << 16
+_COMPACT = 1 << 13
+_FIRST_WRITES = 1 << 14
+_WRITE_DELAY = 4  # dp_fetch.first_write observation pipeline
+_READ_LEAD = 4  # estimated read response -> accepted write, separate from observation delay
+_ISSUE_LAG = 2  # DP busy can rise two clocks before its transfer descriptor
+_MARKER_FAULT = 1 << 12
+_COMPLETIONS = 1 << 11
 _BUSY = 1 << 10
 _PRESENT = 1 << 9
 _RECORDING = 1 << 8
@@ -153,6 +161,13 @@ def _status():
                   (flags & _LOG_LIMIT, "recording" if flags & _RECORDING else "stopped",
                    ", oldest records overwritten" if flags & _WRAPPED else "",
                    ", snapshot reads" if flags & _SNAPSHOT else ", legacy reads consume records"))
+        if flags & _FIRST_WRITES:
+            gdb.write("DP first writes       available%s\n" %
+                      (", compact capture" if flags & _COMPACT else ""))
+        elif flags & _COMPLETIONS:
+            gdb.write("DP transfer ends      %s%s\n" %
+                      ("monitor fault" if flags & _MARKER_FAULT else "available",
+                       ", compact capture" if flags & _COMPACT else ""))
 
 
 def _direct_control(inferior, command):
@@ -201,12 +216,16 @@ _ACTIVITY = (
 )
 
 
-def _endpoint(bits):
+def _port(bits):
     # dp_gen.vhd packs two adjacent 9-bit endpoint descriptions.
     bus = ("PCORE", "SRAM", "DDR", "bus3")[bits & 3]
     width = ((bits >> 2) & 15) + 1
     scatter = ("", " scatter-vector", " scatter-thread", " scatter-3")[(bits >> 6) & 3]
-    return "%s V%d X%d%s" % (bus, width, 2 if bits & 256 else 1, scatter)
+    return bus, width, 2 if bits & 256 else 1, scatter
+
+
+def _endpoint(bits):
+    return "%s V%d X%d%s" % _port(bits)
 
 
 def _cycles(entries):
@@ -224,8 +243,91 @@ def _cycles(entries):
         yield cycle, entry
 
 
-def _timeline(entries, preceding=None):
-    """Yield display rows. A PRINT word carries a parameter in place of time."""
+class _SnapshotEntries(list):
+    """Keep the atomic hardware status with this exact window of records."""
+    flags = 0
+
+
+def _first_writes(entries):
+    """Return issue clock -> first accepted DP write, within this window.
+
+    There is one observer per counter, shared across HARTs for DDR.
+    The observer keeps only the most recent dispatch still waiting for
+    its first beat. A pulse can arrive after the following issue because
+    of the registered monitor. Match at the corrected clock. Never lend
+    an orphan pulse to a new issue after a wrap, PRINT or logging gap.
+    """
+    if not getattr(entries, "flags", 0) & _FIRST_WRITES:
+        return {}
+    waiting = [[] for _ in range(5)]
+    starts = {}
+    for cycle, (word, param, *_tags) in _cycles(entries):
+        if cycle is None or param & (1 << 14):
+            waiting = [[] for _ in range(5)]
+            if cycle is None:
+                continue
+        if word & 3 == 1:
+            dst, hart = (word >> 11) & 3, (word >> 20) & 1
+            if dst > 2:
+                waiting = [[] for _ in range(5)]
+                continue
+            waiting[4 if dst == 2 else 2 * dst + hart].append(cycle)
+        when = cycle - _WRITE_DELAY
+        for stream, issues in enumerate(waiting):
+            if not issues or not word & (1 << (21 + stream)):
+                continue
+            eligible = [at for at in issues if at <= when]
+            if eligible:
+                starts[eligible[-1]] = when
+                del issues[:len(eligible)]
+    return starts
+
+
+def _transfer_ends(entries):
+    """Map issue cycles to (last DP read returned, last DP write accepted).
+
+    Each physical port preserves order, including across HARTs. Work back
+    from quiescence so an overwritten issue cannot shift later pairings.
+    A source with a final fill slot has no read marker. Its destination
+    qualifier tells us to skip that issue in the source queue.
+    """
+    flags = getattr(entries, "flags", 0)
+    if (flags & (_COMPLETIONS | _RECORDING | _BUSY | _MARKER_FAULT)
+            != _COMPLETIONS | _RECORDING):
+        return {}
+    reads, writes = [[] for _ in range(3)], [[] for _ in range(3)]
+    paired = {}
+    for cycle, (word, param, *_tags) in reversed(list(_cycles(entries))):
+        if cycle is None:
+            break  # PRINT can replace an issue or an end on that clock.
+        end = cycle - 2  # Registered dp_sink observer, both endpoints.
+        for port in range(3):
+            if word & (1 << (21 + 2 * port)):
+                reads[port].append(end)
+            if word & (1 << (22 + 2 * port)):
+                writes[port].append((end, bool(word & (1 << (27 + port)))))
+        if word & 3 == 1:
+            src, dst = (word >> 2) & 3, (word >> 11) & 3
+            if src == 3 or dst == 3 or not writes[dst] or cycle in paired:
+                break
+            write, fill = writes[dst].pop(0)
+            if write < cycle:
+                break
+            read = None
+            if not fill:
+                if not reads[src] or not cycle <= reads[src][0] <= write:
+                    # A missing marker invalidates older order information.
+                    paired[cycle] = (None, write)
+                    break
+                read = reads[src].pop(0)
+            paired[cycle] = (read, write)
+        if param & (1 << 14):
+            break  # First timed sample after an interruption.
+    return paired
+
+
+def _events(entries, preceding=None):
+    """Decode once for text, the profiler and Activity. Preserve both packed ports."""
     last_state = None
     # Remember whether the busy interval covers more than one launch.
     pcore_start = [None, None]
@@ -241,16 +343,16 @@ def _timeline(entries, preceding=None):
     for cycle, (word, param, transfer, pcore, fpu) in _cycles(entries):
         kind = word & 3
         if kind == 2:
-            yield "-", "-", "PRINT format@0x%08x arg=0x%08x" % (word >> 2, param), 0
+            yield "-", "-", None, "PRINT format@0x%08x arg=0x%08x" % (word >> 2, param), 0
             continue
         if kind not in (1, 3):
-            yield "-", "-", "Unknown record 0x%08x 0x%08x" % (word, param), 0
+            yield "-", "-", None, "Unknown record 0x%08x 0x%08x" % (word, param), 0
             continue
         state = param & 0x3fff
         if kind == 1:
-            yield cycle, (word >> 20) & 1, "Transfer  %s -> %s" % (_endpoint(word >> 2), _endpoint(word >> 11)), transfer
+            yield cycle, (word >> 20) & 1, "Transfer", word, transfer
         if kind == 3 and last_state is None and not state:
-            yield cycle, "-", "No active engines at first sample", 0
+            yield cycle, "-", None, "No active engines at first sample", 0
         # The first snapshot tells us what is active, not when it started.
         for bit, (vm, label) in enumerate(_ACTIVITY):
             # A bus busy bit can cover several commands. Only label the
@@ -269,27 +371,38 @@ def _timeline(entries, preceding=None):
                     pcore_start[vm] = tag
                     multiple[vm] = False
                     if launched or last_state is not None:
-                        yield cycle, vm, "PCORE started", tag
+                        yield cycle, vm, label, "started", tag
                     else:
-                        yield cycle, vm, "PCORE active at first sample", tag
+                        yield cycle, vm, label, "active at first sample", tag
                 elif state & mask:
                     if launched:
-                        yield cycle, vm, "PCORE launched while busy", tag
+                        yield cycle, vm, label, "launched while busy", tag
                     if launched or tag != pcore_start[vm]:
                         multiple[vm] = True
                 elif was_busy:
                     # One busy bit cannot identify each task's completion.
                     if multiple[vm] or tag != pcore_start[vm]:
-                        yield cycle, vm, "PCORE idle", 0
+                        yield cycle, vm, label, "idle", 0
                     else:
-                        yield cycle, vm, "PCORE ended", tag
+                        yield cycle, vm, label, "ended", tag
                 continue
             if last_state is None:
                 if state & mask:
-                    yield cycle, vm, label + " active at first sample", tag
+                    yield cycle, vm, label, "active at first sample", tag
             elif (last_state ^ state) & mask:
-                yield cycle, vm, label + (" started" if state & mask else " ended"), tag
+                yield cycle, vm, label, "started" if state & mask else "ended", tag
         last_state = state
+
+
+def _event_text(unit, action):
+    if unit == "Transfer":
+        return "Transfer  %s -> %s" % (_endpoint(action >> 2), _endpoint(action >> 11))
+    return unit + " " + action if unit else action
+
+
+def _timeline(entries, preceding=None):
+    for cycle, vm, unit, action, tag in _events(entries, preceding):
+        yield cycle, vm, _event_text(unit, action), tag
 
 
 def _drain(inferior, entries, flags, clear):
@@ -325,12 +438,26 @@ def _snapshot_entry(inferior, age):
 
 def _show(entries, labels, preceding=None):
     gdb.write("   Cycle  VM  %-40s  Source\n" % "Event")
+    ends = _transfer_ends(entries)
+    starts = _first_writes(entries)
     for cycle, vm, event, tag in _timeline(entries, preceding):
         source = labels.get(tag, "tag %d" % tag) if tag else ""
+        if event.startswith("Transfer  ") and cycle in starts:
+            source += "  [first DP write %d, pending %d cycles]" % (starts[cycle], starts[cycle] - cycle)
+        if event.startswith("Transfer  ") and cycle in ends:
+            read, write = ends[cycle]
+            source += "  [read end %s, write end %s]" % ("?" if read is None else read, write)
         gdb.write(("%8s  %2s  %-40s  %s" % (cycle, vm, event, source)).rstrip() + "\n")
 
 
-def _read_snapshot(inferior, flags, limit):
+def _notice(warnings, text):
+    if warnings is None:
+        gdb.write(text + "\n")
+    else:
+        warnings.append(text)
+
+
+def _read_snapshot(inferior, flags, limit, warnings=None):
     # The RISC-V is stopped, but the accelerator can still drain. Wait
     # briefly for activity to settle, then allow inspection even if stuck.
     deadline = time.monotonic() + 0.05
@@ -344,15 +471,21 @@ def _read_snapshot(inferior, flags, limit):
     if snap >> 16 != 0x5a33 or not snap & _PRESENT:
         raise gdb.GdbError("Snapshot unavailable. Check the loaded bitstream.")
     if snap & _BUSY and snap & _RECORDING:
-        gdb.write("Accelerator still active. Later events may appear in the next snapshot.\n")
+        _notice(warnings, "Accelerator still active. Later events may appear in the next snapshot.")
     total = snap & _LOG_LIMIT
     if not total:
-        gdb.write("Trace history empty.\n")
-        return
+        _notice(warnings, "Trace history empty.")
+        if warnings is None:
+            return
     if snap & _WRAPPED:
-        gdb.write("Ring wrapped. Older records were overwritten.\n")
+        _notice(warnings, "Ring wrapped. Older records were overwritten.")
     count = min(limit, total)
-    entries = [_snapshot_entry(inferior, age) for age in range(count, 0, -1)]
+    entries = _SnapshotEntries(_snapshot_entry(inferior, age) for age in range(count, 0, -1))
+    entries.flags = snap & 0xffff
+    if snap & _MARKER_FAULT:
+        _notice(warnings, "Completion monitor lost synchronization. Reset before measuring transfers.")
+    if snap & _COMPACT:
+        _notice(warnings, "Compact capture. Memory busy edges are sampled only at transaction events.")
     preceding = None
     for age in range(count + 1, total + 1):
         previous = _snapshot_entry(inferior, age)
@@ -362,13 +495,13 @@ def _read_snapshot(inferior, flags, limit):
     return entries, preceding, total
 
 
-def _snapshot_labels():
+def _snapshot_labels(warnings=None):
     try:
         labels = _load_map(gdb.current_progspace().filename)
     except (OSError, ValueError, struct.error) as exc:
         raise gdb.GdbError("Cannot load trace map. History preserved. %s" % exc)
     if not labels:
-        gdb.write("No .zta.trace map in the ELF. Showing any tags numerically.\n")
+        _notice(warnings, "No .zta.trace map in the ELF. Showing any tags numerically.")
     return labels
 
 
@@ -462,25 +595,32 @@ _ENGINES = ("PCORE", "FPU", "DDR read", "DDR write",
 _ENGINE_MASKS = [(name, _mask(name)) for name in _ENGINES]
 
 
-def _clock_hz():
-    """The trace has no clock metadata. Use the local RTL or the GHRD default."""
+def _profile_config():
+    """The trace carries endpoint widths but no clock or physical DP bus width."""
     config = _sw_dir().parent / "HW" / "src" / "config.vhd"
     try:
         text = config.read_text(encoding="utf-8", errors="replace")
     except OSError:
         text = ""
-    if text:
-        match = re.search(r"^\s*constant\s+main_clock_c\s*:\s*integer\s*:=\s*([0-9_]+)\s*;",
+
+    def integer(name):
+        match = re.search(r"^\s*constant\s+" + name + r"\s*:\s*integer\s*:=\s*([0-9][0-9_]*)\s*;",
                           text, re.I | re.M)
-        if match:
-            digits = match[1].replace("_", "")
-            if digits and int(digits) > 0:
-                return int(digits), "config.vhd"
-    return 125000000, "assumed"
+        return int(match[1].replace("_", "")) if match else None
+
+    hz = integer("main_clock_c")
+    log_bytes = integer("INTERNAL_BUS_LOG2_WIDTH")
+    bits = 8 << log_bytes if log_bytes is not None and log_bytes <= 8 else 128
+    return hz or 125000000, "config.vhd" if hz else "assumed", bits
 
 
 def _busy(spans, mask):
     return sum(end - start for start, end, state in spans if state & mask)
+
+
+def _engine_totals(spans):
+    # A busy interval counts once, even when both HARTs use the same engine.
+    return [[name, _busy(spans, mask)] for name, mask in _ENGINE_MASKS]
 
 
 def _percent_table(title, duration, rows):
@@ -489,9 +629,20 @@ def _percent_table(title, duration, rows):
         gdb.write("%-26s %10d %8.1f%%\n" % (name, ticks, 100.0 * ticks / duration))
 
 
-def _utilization(spans, duration):
-    _percent_table("Engine", duration,
-                   [(name, _busy(spans, mask)) for name, mask in _ENGINE_MASKS])
+def _utilization(usage, bits):
+    def percent(bounds):
+        if not bounds or bounds["low"] is None:
+            return "-"
+        lo, hi = ("%.1f" % bounds[k] for k in ("low", "high"))
+        return (lo if lo == hi else lo + "-" + hi) + "%"
+
+    gdb.write("%-18s %11s %8s %14s %14s\n" %
+              ("Engine", "Busy cycles", "% busy", "% active", "% bandwidth"))
+    for name, row in usage.items():
+        gdb.write("%-18s %11d %7.1f%% %14s %14s\n" %
+                  (name, row["cycles"], row["percent"], percent(row.get("activeTime")), percent(row.get("bus"))))
+    gdb.write("Transfer activity excludes pending time. Bandwidth weights active cycles by endpoint width / %d bits.\n" % bits)
+    gdb.write("Busy time includes pending. Read starts are estimated. Ranges cover missing timing or width information.\n")
     gdb.write("Each row combines both VMs. Concurrent rows can add up to more than 100%.\n")
 
 
@@ -613,20 +764,388 @@ def _by_source(samples, preceding, labels):
             name = source(tag)
             transfers[name] = transfers.get(name, 0) + 1
     if transfers:
-        gdb.write("Transfer issues (shared bus activity has no per-transfer end tag)\n")
+        gdb.write("Transfer issues by source\n")
         for name, count in sorted(transfers.items()):
             gdb.write("  %-24s %5d\n" % (name, count))
 
 
-def _profile(number=None, view="summary"):
-    """Usage: zta profile [source|overlap|stalls|all] [N]. Profile the newest 1..127 records."""
-    limit = _record_limit(number, _profile.__doc__)
+def _transfer_item(at, vm, word, tag, src):
+    bars, route = [], []
+    for bits, direction in ((word >> 2, "read"), (word >> 11, "write")):
+        bus, lanes, size, _ = _port(bits)
+        if bus == "bus3":
+            return None
+        unit = bus + " " + direction
+        route.append("Scratch" if bus == "SRAM" else bus)
+        bars.append(dict(port=bus, unit=unit, lane="%s %s" % (vm, unit),
+                         dataBits=8 * size, busBits=8 * size * lanes))
+    return dict(at=at, vm=vm, src=src, tag=tag, transfer=True, bars=bars, route=" → ".join(route))
+
+
+def _resolve_transfer(item, windows, end, starts, ends):
+    """Resolve each endpoint independently. Only a paired completion gives a duration."""
+    at, vm = item["at"], item["vm"]
+    write = starts.get(at) if starts is not None else None
+    bounds = []
+    for bar in item["bars"]:
+        unit = bar["unit"]
+        port = ("-" if bar["port"] == "DDR" else vm, unit)
+        bounds.append(next((w for w in windows.get(port, ())
+                            if w["from"] <= at < w.get("to", end + 1)), None))
+    # Destination idle can bound a read. A write can drain past source idle.
+    if all(bounds) and bounds[1].get("to", end + 1) < bounds[0].get("to", end + 1):
+        bounds[0] = bounds[1]
+    for i, (bar, bound) in enumerate(zip(item["bars"], bounds)):
+        bar.update(until=at, bound=None)
+        if ends is not None:
+            finish = ends.get(at, (None, None))[i]
+            if finish is not None and at <= finish <= end:
+                bar.update(until=finish, bound="end", duration=finish - at)
+            continue
+        if starts is not None and (write is None or not at <= write <= end):
+            continue  # Missing or superseded issue. Never borrow another transfer's busy time.
+        if bound:
+            if "to" in bound:
+                bar.update(until=bound["to"], bound=bound["unit"] + " idle")
+            else:
+                bar.update(until=end, bound="trace edge")
+        if starts is None:
+            continue
+        estimated = i == 0
+        first = max(at, write - _READ_LEAD) if estimated else write
+        if estimated and bound and first >= bar["until"]:
+            continue  # Fill or a stall can make write minus four later than source idle.
+        if not bound or bar["until"] < first:
+            bar.update(until=end, bound="trace edge")
+        bar["pending"] = dict(start=first, cycles=first - at, estimated=estimated)
+
+
+def _activity_items(events, labels, end, starts=None, ends=None):
+    """Each launch and transfer has its own identity, even for repeated LOG IDs."""
+    items, windows, opened = [], {}, {}
+    for at, vm, unit, action, tag in events:
+        if not unit:
+            continue
+        src = labels.get(tag, "tag %d" % tag) if tag else ""
+        if unit == "Transfer":
+            item = _transfer_item(at, vm, action, tag, src)
+            if item:
+                items.append(item)
+            continue
+        port = (vm, unit)
+        closing = action in ("idle", "ended")
+        if unit not in ("PCORE", "FPU"):
+            spans = windows.setdefault(port, [])
+            if not closing:
+                spans.append({"from": at, "unit": unit})
+            elif spans and "to" not in spans[-1]:
+                spans[-1]["to"] = at
+            else:
+                spans.append({"from": 0, "to": at, "unit": unit})
+            continue
+        if not closing:
+            bar = dict(unit=unit, lane="%s %s" % port, until=end, bound="trace edge")
+            start = None if action == "active at first sample" else at
+            item = dict(at=start, vm=vm, src=src, tag=tag, bars=[bar])
+            items.append(item)
+            opened.setdefault(port, []).append(item)
+            continue
+        launches = opened.pop(port, [])
+        for item in launches:
+            bar = item["bars"][0]
+            bar.update(until=at, bound=unit + " idle")
+            if len(launches) == 1 and action == "ended" and (not tag or item["tag"] == tag):
+                bar["bound"] = "end"
+                if item["at"] is not None:
+                    item["duration"] = at - item["at"]
+
+    # A status edge and an issue can share a record. Resolve after all edges
+    # are known. A later issue alone is never evidence of data or completion.
+    following = {}
+    for item in reversed(items):
+        if item.get("transfer"):
+            _resolve_transfer(item, windows, end, starts, ends)
+        for bar in item["bars"]:
+            if "pending" in bar:
+                first = bar["pending"]["start"]
+                # One physical port per direction, shared across HARTs.
+                nxt = following.get(bar["unit"])
+                if nxt is not None and first < nxt < bar["until"]:
+                    bar.update(until=nxt, bound="next data")
+                following[bar["unit"]] = first
+            bar["span"] = bar["until"] - (item["at"] or 0)
+            if "pending" in bar:
+                bar["pending"]["fraction"] = (bar["pending"]["cycles"] / bar["span"]
+                                               if bar["span"] else 0)
+    # Assign concurrent instances to different rows. The renderer only
+    # needs to scale the supplied positions to its viewport.
+    slots = {}
+    for item in items:
+        for bar in item["bars"]:
+            lane = slots.setdefault(bar["lane"], [])
+            slot = next((i for i, t in enumerate(lane) if t <= (item["at"] or 0)), len(lane))
+            if slot == len(lane):
+                lane.append(bar["until"])
+            else:
+                lane[slot] = bar["until"]
+            bar["slot"] = slot
+    return items
+
+
+def _time_scale(items, end, hz):
+    """Supply all times used in labels, including durations and the ruler."""
+    ticks = {0, end}
+    for item in items:
+        ticks.update((item["at"], item.get("duration")))
+        for bar in item["bars"]:
+            ticks.update((bar["until"], bar.get("duration")))
+            if "pending" in bar:
+                ticks.update((bar["pending"]["start"], bar["pending"]["cycles"]))
+    return {t: t * 1e6 / hz for t in ticks if t is not None}
+
+
+def _sample_spans(entries):
+    timed = [(cycle, e) for cycle, e in _cycles(entries) if cycle is not None]
+    spans = [(a, b, row[1] & 0x3fff) for (a, row), (b, _) in zip(timed, timed[1:]) if b > a]
+    return timed, spans
+
+
+def _bus_usage(spans, mask, issues, gaps, bits, duration):
+    """Weight only the solid portions of transfer bars on this physical port.
+
+    Pending on one HART can overlap data on the other. Switch owners at
+    first data, never subtract summed pending times from a shared busy bit.
+    """
+    runs = []
+    for a, b, state in spans:
+        if not state & mask:
+            continue
+        if runs and runs[-1][1] == a and a not in gaps:
+            runs[-1][1] = b
+        else:
+            runs.append([a, b])
+
+    weighted = active = unknown = 0
+    for start, stop in runs:
+        # An issue without a matching first write gives no usable start.
+        # Preserve that uncertainty until the next observed handoff. The
+        # same applies to work already in flight at the capture boundary.
+        changes = []
+        for issue, bar in issues:
+            if not start <= issue < stop:
+                continue
+            if not changes and issue - start > _ISSUE_LAG:
+                changes.append((start, stop, None))
+            if "pending" not in bar:
+                changes.append((issue, stop, None))
+                continue
+            first = bar["pending"]["start"]
+            changes.append((first, bar["until"], min(bar["busBits"], bits)))
+
+        if not changes:
+            unknown += stop - start
+            continue
+        # Clip to busy, idle, logging gaps and the next data handoff. In
+        # particular, leave [busy start, first data) out of both bounds.
+        changes.sort(key=lambda c: c[0])
+        changes.append((stop, stop, None))
+        for (first, until, width), (handoff, _, _) in zip(changes, changes[1:]):
+            ticks = max(0, min(stop, until, handoff) - first)
+            if width is None:
+                unknown += ticks
+            else:
+                active += ticks
+                weighted += ticks * width
+
+    capacity = duration * bits
+    available = active > 0 or unknown == 0
+    return dict(bits=bits, activeCycles=active, unknownCycles=unknown,
+                low=100.0 * weighted / capacity if available else None,
+                high=100.0 * (weighted + unknown * bits) / capacity if available else None)
+
+
+def _activity_usage(entries, spans, items, engines, bits, duration):
+    if not engines:
+        return {}
+    issues = {}
+    for item in items:
+        if item.get("transfer"):
+            for bar in item["bars"]:
+                issues.setdefault(bar["unit"], []).append((item["at"], bar))
+    # A PRINT can displace a descriptor. A logging gap or a simultaneous
+    # issue can also hide a width change, even when busy stays asserted.
+    gaps = set()
+    interrupted = False
+    for at, entry in _cycles(entries):
+        if at is None:
+            interrupted = True
+        elif interrupted or entry[1] & (1 << 14):
+            gaps.add(at)
+            interrupted = False
+    usage = {}
+    for name, ticks in engines:
+        row = dict(cycles=ticks, percent=100.0 * ticks / duration)
+        if name not in ("PCORE", "FPU"):
+            bus = _bus_usage(spans, _mask(name), issues.get(name, ()), gaps, bits, duration)
+            row["bus"] = bus
+            # The same solid intervals contribute to both percentages. Only
+            # bandwidth scales them by the width of each transfer endpoint.
+            active = bus["activeCycles"]
+            row["activeTime"] = dict(low=100.0 * active / duration if bus["low"] is not None else None,
+                                     high=100.0 * (active + bus["unknownCycles"]) / duration
+                                     if bus["high"] is not None else None)
+        usage[name] = row
+    return usage
+
+
+def _activity_data(entries, preceding, total, labels, warnings, config=None):
+    flags = entries.flags
+    timed, spans = _sample_spans(entries)
+    end = timed[-1][0] if timed else 0
+    hz, origin, bits = config or _profile_config()
+    events = list(_events(entries, preceding))
+    starts = _first_writes(entries) if flags & _FIRST_WRITES else None
+    ends = _transfer_ends(entries) if flags & _COMPLETIONS else None
+    items = _activity_items(events, labels, end, starts, ends)
+    unknown = any((e[0] & 3) == 0 for e in entries)
+    compact = bool(flags & _COMPACT)
+    note = ""
+    if not entries:
+        note = "No events yet." if flags & _RECORDING else "Trace recording is stopped."
+    elif unknown:
+        note = "Unknown record. Engine statistics unavailable."
+        warnings.append(note)
+    elif flags & _MARKER_FAULT:
+        note = "Completion monitor fault. Reset the target to restore timing."
+    elif flags & _BUSY:
+        note = "Accelerator still active. Some timings may be missing."
+    elif compact:
+        note = "Compact transaction capture"
+    elif not end:
+        note = "Waiting for two distinct timestamps."
+    rows = [[at, vm, _event_text(unit, action), labels.get(tag, "tag %d" % tag) if tag else ""]
+            for at, vm, unit, action, tag in events]
+    # Use the entire captured window, including busy spans that started before
+    # the oldest transaction. Bar lengths can overlap or have estimated ends.
+    engines = [] if compact or unknown or not end else _engine_totals(spans)
+    usage = _activity_usage(entries, spans, items, engines, bits, end)
+    return dict(items=items, rows=rows, cycles=end, hz=hz, clockSource=origin, engines=engines, usage=usage,
+                microseconds=_time_scale(items, end, hz), readLeadCycles=_READ_LEAD,
+                records=len(entries), available=total, timed=len(timed), wrapped=bool(flags & _WRAPPED),
+                recording=bool(flags & _RECORDING), compact=compact, firstWrites=starts is not None,
+                ends=ends is not None, note=note, warnings=warnings)
+
+
+def _profile_target():
     inferior = _target()
     flags = _trace_status(inferior)
     if flags is None or not flags & _SNAPSHOT:
         raise gdb.GdbError("Profiling requires snapshot hardware. Legacy FIFO preserved.")
     if not flags & _PRESENT:
         raise gdb.GdbError("Trace hardware disabled in this bitstream.")
+    return inferior, flags
+
+
+def _activity_snapshot(limit=_LOG_LIMIT):
+    """One non-destructive snapshot for both GDB clients. Keep stdout clean for JSON."""
+    inferior, flags = _profile_target()
+    warnings = []
+    entries, preceding, total = _read_snapshot(inferior, flags, limit, warnings)
+    labels = _snapshot_labels(warnings) if entries else {}
+    return _activity_data(entries, preceding, total, labels, warnings)
+
+
+_PENDING_SCHEMA = "zta.pending.v1"
+
+
+def _pending_stats(values):
+    known = [n for n in values if n is not None]
+    return dict(count=len(values), measured=len(known), missing=len(values) - len(known),
+                min_cycles=min(known, default=None), max_cycles=max(known, default=None),
+                avg_cycles=sum(known) / len(known) if known else None,
+                total_cycles=sum(known) if known else None)
+
+
+def _pending_report(trace):
+    """Count each issue once. Read estimates never enter measured totals."""
+    transfers, groups = [], {}
+    for item in trace["items"]:
+        if not item.get("transfer"):
+            continue
+        read, write = item["bars"]
+        rp, wp = read.get("pending", {}), write.get("pending", {})
+        key = (item["tag"], item["vm"], read["port"], write["port"])
+        desc = dict(log_id=key[0], hart=key[1], source=item["src"] or None,
+                    src=key[2], dst=key[3])
+        transfers.append(dict(desc, issue_cycle=item["at"], first_write_cycle=wp.get("start"),
+                              pending_cycles=wp.get("cycles"), estimated_first_read_cycle=rp.get("start"),
+                              estimated_read_pending_cycles=rp.get("cycles"),
+                              read_bus_bits=read["busBits"], read_data_bits=read["dataBits"],
+                              write_bus_bits=write["busBits"], write_data_bits=write["dataBits"]))
+        groups.setdefault(key, (desc, []))[1].append(wp.get("cycles"))
+    summary = [dict(desc, **_pending_stats(values)) for desc, values in groups.values()]
+    summary.sort(key=lambda g: (g["total_cycles"] is None, -(g["total_cycles"] or 0),
+                                g["log_id"], g["hart"], g["src"], g["dst"]))
+    window = {k: trace[k] for k in ("records", "available", "timed", "cycles", "hz",
+                                     "wrapped", "recording", "compact")}
+    window.update(clock_source=trace["clockSource"], timer_bits=17)
+    warnings = list(trace["warnings"])
+    if not trace["firstWrites"]:
+        warnings.append("First DP writes unavailable on this bitstream. Pending time is unknown.")
+    return dict(schema=_PENDING_SCHEMA, window=window, first_writes=trace["firstWrites"],
+                read_lead_cycles=trace["readLeadCycles"], warnings=warnings,
+                summary=_pending_stats([t["pending_cycles"] for t in transfers]),
+                groups=summary, transfers=transfers)
+
+
+def _print_pending(report):
+    stats = report["summary"]
+    gdb.write("Pending from issue to first accepted DP write (cycles). "
+              "%d measured, %d unknown.\n" % (stats["measured"], stats["missing"]))
+    if not stats["count"]:
+        gdb.write("No transfer issues in this window.\n")
+        return
+    gdb.write("%-22s %5s %4s %-13s %5s %5s %7s %8s %7s %9s\n" %
+              ("Source", "ID", "HART", "Route", "Known", "Miss", "Min", "Avg", "Max", "Total"))
+    for g in report["groups"]:
+        values = ["-"] * 4
+        if g["measured"]:
+            values = [g["min_cycles"], "%.1f" % g["avg_cycles"], g["max_cycles"], g["total_cycles"]]
+        gdb.write("%-22s %5d %4d %-13s %5d %5d %7s %8s %7s %9s\n" %
+                  (g["source"] or "-", g["log_id"], g["hart"], g["src"] + "->" + g["dst"],
+                   g["measured"], g["missing"], *values))
+    gdb.write("Includes startup and queue time. Overlapping waits add to totals. "
+              "Use --json for individual transfers and read estimates.\n")
+
+
+def _profile_pending(*args):
+    """Usage: zta profile pending [N] [--json]. Measure issue to first DP write, newest 1..127 records."""
+    options = [a for a in args if a in ("--json", "json")]
+    numbers = [a for a in args if a not in options]
+    if len(options) > 1 or len(numbers) > 1:
+        raise gdb.GdbError(_profile_pending.__doc__)
+    try:
+        limit = _record_limit(numbers[0] if numbers else None, _profile_pending.__doc__)
+        report = _pending_report(_activity_snapshot(limit))
+    except (gdb.GdbError, gdb.error, OSError) as exc:
+        if not options:
+            raise
+        report = dict(schema=_PENDING_SCHEMA, error=str(exc))
+    if options:
+        gdb.write(json.dumps(report, separators=(",", ":"), allow_nan=False) + "\n")
+        return
+    for warning in report["warnings"]:
+        gdb.write(warning + "\n")
+    w = report["window"]
+    gdb.write("Newest %d of %d records. %d cycles at %g MHz (%s).\n" %
+              (w["records"], w["available"], w["cycles"], w["hz"] / 1e6, w["clock_source"]))
+    _print_pending(report)
+
+
+def _profile(number=None, view="summary"):
+    """Usage: zta profile [source|overlap|stalls|pending|all] [N]. Profile the newest 1..127 records."""
+    limit = _record_limit(number, _profile.__doc__)
+    inferior, flags = _profile_target()
     snapshot = _read_snapshot(inferior, flags, limit)
     if snapshot is None:
         if not flags & _RECORDING:
@@ -635,25 +1154,34 @@ def _profile(number=None, view="summary"):
     entries, preceding, total = snapshot
     if any((entry[0] & 3) == 0 for entry in entries):
         raise gdb.GdbError("Unknown trace record. Cannot profile this window.")
-    samples = [(cycle, entry) for cycle, entry in _cycles(entries) if cycle is not None]
+    if entries.flags & _COMPACT and view != "source":
+        raise gdb.GdbError("Compact trace omits memory busy edges. Use zta profile source or "
+                           "zta profile pending, or reset for full capture.")
+    samples, spans = _sample_spans(entries)
     if len(samples) < 2 or not samples[-1][0]:
         gdb.write("Need two timed records at distinct cycles. Try a larger window or run longer.\n")
         return
     duration = samples[-1][0]
-    spans = [(a, b, item[1] & 0x3fff)
-             for (a, item), (b, _) in zip(samples, samples[1:]) if b > a]
-    hz, origin = _clock_hz()
+    config = _profile_config()
+    hz, origin, bits = config
     gdb.write("Newest %d of %d records, %d timed. %d cycles (%.3f us at %g MHz, %s).\n" %
               (len(entries), total, len(samples), duration, duration * 1e6 / hz, hz / 1e6, origin))
     gdb.write("17-bit timer assumes less than 131072 cycles between timed records.\n")
+    labels = _snapshot_labels() if view in ("source", "all") else {}
     if view in ("summary", "all"):
-        _utilization(spans, duration)
+        trace = _activity_data(entries, preceding, total, labels, [], config)
+        _utilization(trace["usage"], bits)
     if view in ("source", "all"):
-        _by_source(samples, preceding, _snapshot_labels())
+        _by_source(samples, preceding, labels)
     if view in ("overlap", "all"):
         _overlaps(spans, duration)
     if view in ("stalls", "all"):
         _stalls(spans, duration)
+    if view == "all":
+        report = _pending_report(trace)
+        for warning in report["warnings"]:
+            gdb.write(warning + "\n")
+        _print_pending(report)
 
 
 # Scratch addresses in .m code are byte offsets. The RISC-V data bus
@@ -1339,7 +1867,8 @@ class _ZtaCommand(gdb.Command):
 
 def _help():
     gdb.write("zta status | zta break FILE.m:LINE | zta where | zta log [N|on|off|clear]\n")
-    gdb.write("zta profile [source|overlap|stalls|all] [N]\n")
+    gdb.write("zta profile [source|overlap|stalls|pending|all] [N]\n")
+    gdb.write("zta profile pending [N] [--json]\n")
     gdb.write("zta ireg VM CORE THREAD [SLOT [TYPE]] | zta preg VM CORE THREAD [SLOT [TYPE]]\n")
     gdb.write("zta xreg VM CORE THREAD SLOT [i32|u32|x32]\n")
     gdb.write("zta vm [N] | zta core [N] | zta thread [N] | zta symbols [TEXT]\n")
@@ -1358,11 +1887,12 @@ _ZtaCommand("zta log off", lambda: _control(False), "Pause recording (legacy FPG
 _ZtaCommand("zta log clear", lambda: _log(clear=True), "Discard captured records without changing the logging state.")
 
 _ZtaCommand("zta profile", _profile, _profile.__doc__, prefix=True, nargs=(0, 1))
+_ZtaCommand("zta profile pending", _profile_pending, _profile_pending.__doc__, nargs=(0, 1, 2))
 for _view, _details in (
     ("source", "Time complete PCORE/FPU intervals and count transfer issues by source."),
     ("overlap", "Measure concurrent engine and VM activity."),
     ("stalls", "Show compute idle gaps and other activity during each gap."),
-    ("all", "Run all four reports on a single snapshot."),
+    ("all", "Run all five reports on a single snapshot."),
 ):
     _ZtaCommand("zta profile " + _view, lambda number=None, view=_view: _profile(number, view),
                 "Usage: zta profile %s [N]. %s" % (_view, _details), nargs=(0, 1))

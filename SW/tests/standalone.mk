@@ -39,4 +39,3 @@ $(REF_LIB): $(REF_OBJS) $(TEST_MANIFEST)
 	rm -f $@
 	$(RISCV_AR) rcs $@ $(REF_OBJS)
 $(REF_OBJS): makefile tests/standalone.mk $(TEST_MANIFEST)
--include $(REF_OBJS:.o=.d)

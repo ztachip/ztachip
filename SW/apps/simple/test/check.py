@@ -30,6 +30,19 @@ def pcore_runs():
     if not snapshot:
         raise gdb.GdbError("No PCORE trace.")
     entries, previous, _ = snapshot
+    if flags & (1 << 14):
+        starts = _first_writes(entries)
+        issues = [cycle for cycle, entry in _cycles(entries) if entry[0] & 3 == 1]
+        if not issues or set(issues) != set(starts) or any(starts[t] <= t for t in issues):
+            raise gdb.GdbError("Missing or out-of-order first DP write.")
+        print("DP transfers   %d first writes verified" % len(starts))
+    elif flags & (1 << 11):
+        pairs = _transfer_ends(entries)
+        issues = [cycle for cycle, entry in _cycles(entries) if entry[0] & 3 == 1]
+        if not issues or len(pairs) != len(issues) or any(
+                read is None or not cycle <= read <= write for cycle, (read, write) in pairs.items()):
+            raise gdb.GdbError("Missing or out-of-order DP completion marker.")
+        print("DP transfers   %d read/write endpoint pairs verified" % len(pairs))
     origin = entries[0][1] >> 15
     labels = _snapshot_labels()
     turns = []

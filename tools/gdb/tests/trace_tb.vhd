@@ -126,8 +126,11 @@ begin
         variable flags, w, t, x, p, f, saved : word;
         variable has_transfer, has_exec, has_fpu, ended_p, ended_f : boolean := false;
         variable count, retained : natural;
+        variable first_write : natural;
+        variable marked : boolean := false;
+        variable epoch : time;
     begin
-        tick(4); rst <= '1'; tick(10);
+        tick(4); rst <= '1'; epoch := now; tick(10);
         -- Reset alone must start logging. A barrier toggles the DP FIFO
         -- level without generating any accelerator event.
         recording('1');
@@ -141,7 +144,12 @@ begin
         put(8,16#fc87f#,19); tick(4);
         put(8,16#fd07d#,19); tick(4);
         run(1,6693);
-        tick(35); completed(0) <= to_unsigned(8,dp_counter_t'length); tick(10);
+        -- Two accepted writes. Only the first increment should be logged.
+        tick(35); wait until rising_edge(clk);
+        first_write := (now-epoch)/(10 ns);
+        completed(0) <= to_unsigned(4,dp_counter_t'length);
+        wait until rising_edge(clk);
+        completed(0) <= to_unsigned(8,dp_counter_t'length); tick(10);
         stall_task <= '1';
         run(4,6694);
         tick(24);
@@ -158,6 +166,7 @@ begin
         pbusy <= "00"; fbusy <= "00"; tick(8);
         get(14,2,flags);
         assert flags(8)='1' and flags(7)='0' severity failure;
+        assert flags(14)='1' and flags(11)='0' report "Wrong first-write capability" severity failure;
         retained := to_integer(unsigned(flags(6 downto 0)));
         get(2,retained+1,w); assert unsigned(w)=0 severity failure;
         -- Interrupt a firmware read between its first and second word.
@@ -166,6 +175,11 @@ begin
             get(2,age,w);
             get(3,4,t); get(3,5,x); get(3,6,p); get(3,7,f);
             assert t(14)='0' report "DP FIFO alarm must be absent" severity failure;
+            if w(25 downto 21)/="00000" then
+                assert not marked and w(25 downto 21)="00100" report "Incorrect first-write stream" severity failure;
+                assert unsigned(t(31 downto 15))=first_write+4 report "Incorrect LOG pipeline delay" severity failure;
+                marked := true;
+            end if;
             report "TRACE " & to_hstring(w) & " " & to_hstring(t) & " " &
                    to_hstring(x) & " " & to_hstring(p) & " " & to_hstring(f);
             if w(1 downto 0)="01" then
@@ -191,6 +205,7 @@ begin
         get(14,1,x); assert x=flags report "Reader changed live history" severity failure;
         get(2,0,w); assert unsigned(w)/=0 report "Lost firmware read cursor" severity failure;
         clear_history;
+        assert marked report "Missing scratch VM0 first write" severity failure;
         assert has_exec and has_fpu and has_transfer and ended_p and ended_f
             report "Missing transfer or engine transition" severity failure;
 
@@ -269,7 +284,7 @@ begin
         -- Reset to align the first write to slot zero. Freeze snapshots
         -- just before and after page changes, with a write every clock.
         for phase in 0 to 3 loop
-            rst <= '0'; tick(4); rst <= '1'; tick(10); recording('1');
+            rst <= '0'; tick(4); rst <= '1'; epoch := now; tick(10); recording('1');
             -- Capturing via the two-cycle bus includes the first write
             -- during get(), and excludes the one on the capture edge.
             count := 253+phase;

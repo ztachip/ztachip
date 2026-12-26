@@ -151,7 +151,11 @@ first through last data beat for the three arrays. It excludes debugger
 inspection, code fetches and setup traffic. The checker uses the block's
 address to identify its HART and counts overlap with the peer's execution.
 
-The ten blocks fit in the 127-record PCORE trace on the tested profiles.
+The Verilator example’s GDB setup selects compact capture when the target
+supports DP first-write or legacy end markers. This keeps all ten blocks in the 127-record trace
+by skipping rows that only change memory busy state. The checker verifies
+the first accepted write of each transfer on the new hardware, plus all sums and HART turns.
+Use a normal debug launch after reset for full memory utilization profiles.
 Keep source changes in this folder. The generated files under
 `tools/verilator/build/` are temporary.
 

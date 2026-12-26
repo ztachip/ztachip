@@ -1,0 +1,275 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+:root {
+    --bg: var(--vscode-editor-background, #1e1f23);
+    --fg: var(--vscode-editor-foreground, #dedee3);
+    --muted: var(--vscode-descriptionForeground, #a9aab2);
+    --edge: var(--vscode-panel-border, #41424b);
+    --sheet: var(--vscode-sideBar-background, #23252a);
+    --accent: var(--vscode-focusBorder, #4193ea);
+    --link: var(--vscode-textLink-foreground, #66b6fa);
+    --hover: var(--vscode-list-hoverBackground, #303542);
+    --mono: var(--vscode-editor-font-family, monospace);
+    --shade: color-mix(in srgb, var(--fg) 5%, var(--bg));
+}
+* {
+    box-sizing: border-box;
+}
+[hidden] {
+    display: none !important;
+}
+body {
+    height: 100vh;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    color: var(--fg);
+    background: var(--bg);
+    font: var(--vscode-font-size, 13px) var(--vscode-font-family, sans-serif);
+}
+button,
+input,
+select {
+    border: 1px solid var(--vscode-input-border, transparent);
+    border-radius: 4px;
+    color: inherit;
+    font: inherit;
+    padding: 4px 7px;
+    min-width: 0;
+    height: 27px;
+}
+button {
+    background: var(--vscode-button-secondaryBackground, var(--shade));
+    color: var(--vscode-button-secondaryForeground, var(--fg));
+    cursor: pointer;
+    white-space: nowrap;
+}
+button:hover {
+    background: var(--vscode-button-secondaryHoverBackground, var(--hover));
+}
+button:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+button:focus-visible,
+:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 1px;
+}
+input,
+select {
+    background: var(--vscode-input-background, #363941);
+    color: var(--vscode-input-foreground, var(--fg));
+    max-width: 100%;
+}
+select {
+    cursor: pointer;
+    padding: 2px 4px;
+    border-color: var(--vscode-dropdown-border, transparent);
+}
+input::placeholder {
+    color: var(--vscode-input-placeholderForeground, var(--muted));
+}
+label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.91em;
+    color: var(--muted);
+    min-width: 0;
+}
+label select,
+label input {
+    font-size: 1.08em;
+}
+.grow {
+    flex: 1 1 105px;
+    min-width: 84px;
+}
+.flex {
+    flex: 1;
+}
+.muted,
+.sub {
+    color: var(--muted);
+}
+.error {
+    color: var(--vscode-errorForeground, #ff9286);
+    overflow-wrap: anywhere;
+}
+button.link {
+    color: var(--link);
+    background: none;
+    padding: 0;
+    height: auto;
+    white-space: normal;
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+button.link:hover {
+    text-decoration: underline;
+}
+#inspector {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--bg);
+}
+#inspector .strip {
+    background: var(--sheet);
+    height: 34px;
+}
+#inspector #location {
+    text-align: right;
+}
+.spaces {
+    display: flex;
+    gap: 3px;
+    padding: 0;
+    background: var(--sheet);
+}
+.spaces button {
+    flex: none;
+    height: 25px;
+    font-size: 12px;
+    background: transparent;
+    color: var(--muted);
+}
+.spaces [aria-pressed='true'] {
+    background: var(--vscode-button-background, #1761a3);
+    color: var(--vscode-button-foreground, #fff);
+}
+#selectors {
+    overflow-x: auto;
+    flex-shrink: 0;
+    background: var(--sheet);
+    border-bottom: 1px solid var(--edge);
+}
+#regTools,
+#memTools {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: end;
+    padding: 6px;
+    gap: 4px;
+    min-height: 54px;
+}
+#regTools label {
+    font-size: 11px;
+    flex: 0 0 clamp(55px, 9vw, 118px);
+    gap: 3px;
+}
+/* Keep the other selectors fixed when Thread does not apply. */
+#regTools label[hidden] {
+    display: flex !important;
+    visibility: hidden;
+}
+#regTools label:first-child {
+    flex: 1 0 125px;
+}
+#regTools label:nth-child(2) {
+    flex: 0 0 clamp(87px, 15vw, 165px);
+}
+#regTools select {
+    width: 100%;
+    font-size: 12px;
+    padding-inline: 1px;
+    height: 26px;
+}
+#memTools {
+    align-items: center;
+    gap: 6px;
+}
+#memTools > :not(#addr) {
+    flex-shrink: 0;
+}
+#memTools label {
+    margin-left: 4px;
+}
+#count {
+    width: 76px;
+    font-variant-numeric: tabular-nums;
+}
+#byteCount {
+    min-width: 10ch;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
+}
+@media (max-width: 510px) {
+    #memTools {
+        flex-wrap: wrap;
+    }
+    #memTools #addr {
+        flex: 1 0 calc(100% - 96px);
+    }
+    #byteCount {
+        margin-left: auto;
+    }
+}
+#addr {
+    flex: 1;
+    min-width: 90px;
+    font-family: var(--mono);
+}
+#grid {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: auto;
+    position: relative;
+    user-select: text;
+}
+#grid table {
+    border-collapse: separate;
+    border-spacing: 0;
+    width: 100%;
+    text-align: right;
+    white-space: nowrap;
+    font: 12px var(--mono);
+    font-variant-numeric: tabular-nums;
+}
+#grid th,
+#grid td {
+    height: 24px;
+    padding: 3px 7px;
+    border-bottom: 1px solid var(--edge);
+    border-right: 1px solid var(--edge);
+    background: var(--bg);
+}
+#grid th {
+    font-weight: 500;
+    color: var(--muted);
+    background: var(--sheet);
+}
+#grid .columnHead th {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+}
+#grid tr > :first-child {
+    position: sticky;
+    left: 0;
+    text-align: left;
+    z-index: 2;
+    color: var(--fg);
+}
+#grid .columnHead th:first-child {
+    z-index: 4;
+}
+#grid tr:hover td {
+    background: var(--hover);
+}
+#grid .value.chosen {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+}
+#grid td.blank {
+    padding: 0;
+    border: 0;
+}
+.empty {
+    padding: 14px 10px;
+    color: var(--muted);
+    line-height: 1.5;
+}

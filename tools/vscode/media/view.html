@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src @@source@@ 'unsafe-inline'; script-src 'nonce-@@nonce@@';">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ZTACHIP</title>
+<link rel="stylesheet" href="@@media@@/inspector.css">
+<link rel="stylesheet" href="@@media@@/view.css">
+</head>
+<body>
+<section id="settings" aria-label="Project properties">
+ <nav id="boardTabs" role="tablist" aria-label="FPGA settings" hidden>
+  <button id="projectTab" role="tab" aria-controls="properties" aria-selected="true">Project</button>
+  <button id="jtagTab" role="tab" aria-controls="jtagPane" aria-selected="false">JTAG</button>
+ </nav>
+ <div id="properties" role="tabpanel" aria-labelledby="projectTab">
+ <header id="propertiesTitle"><h2>Project properties</h2></header>
+ <div id="config">
+  <label>Program<select id="mode"></select></label>
+  <label id="kernelField" hidden>Kernel<select id="kernelChoice" disabled></select></label>
+  <label>Target<select id="targetChoice"></select></label>
+ </div>
+ <div id="buildActions" role="group" aria-label="Build actions">
+  <button id="build" title="Build changed files (Ctrl+Shift+B)" disabled>
+   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 8 4 4-7 6-3-3zM6 6l4-4h5l-3 3 3 3 1-1 2 2-4 4-2-2 1-1-3-3-2 1z"/></svg>Build
+  </button>
+  <button id="rebuild" title="Clean and recompile all files" disabled>
+   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M17 8A7 7 0 0 0 5 5L3 7m0-4v4h4m-4 5a7 7 0 0 0 12 3l2-2m0 4v-4h-4"/></svg>Rebuild
+  </button>
+ </div>
+ <hr>
+ <div class="session">
+  <h2 id="executionLabel">Execution</h2>
+  <span id="runState" role="status" aria-live="polite" data-phase="stopped">Stopped</span>
+ </div>
+ <div id="execution" role="group" aria-labelledby="executionLabel">
+  <button id="debug" title="Build, launch and pause at the entry point" disabled>
+   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 16V3l9 5.5-3 2M13.5 11V9M12 9h3m-6 3 2 1m5 0 2-1m-9 5 2-1m5 0 2 1"/><rect x="11" y="11" width="5" height="7" rx="2.5"/></svg>
+   <span>Start Debugging</span><kbd>F5</kbd>
+  </button>
+  <button id="run" title="Build and run without stopping at breakpoints" disabled>
+   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3v14l12-7z" fill="currentColor"/></svg>
+   <span>Run Without Debugging</span><kbd>Ctrl+F5</kbd>
+  </button>
+  <button id="continue" title="Resume the paused program" disabled>
+   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3v14M7 4v12l10-6z" fill="currentColor"/></svg>
+   <span>Continue Debugging</span><kbd>F5</kbd>
+  </button>
+  <button id="break" title="Pause execution and inspect the current line" disabled>
+   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4h3v12H5zM12 4h3v12h-3z" fill="currentColor"/></svg>
+   <span>Break Debugging</span><kbd>F6</kbd>
+  </button>
+  <button id="stop" title="End this ZTACHIP session" disabled>
+   <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="1.5" fill="currentColor"/></svg>
+   <span>Stop Debugging</span><kbd>Shift+F5</kbd>
+  </button>
+  <button id="restart" title="End this session and relaunch in the same mode" disabled>
+   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7a7 7 0 1 1 0 6M4 2v5h5"/></svg>
+   <span>Restart Debugging</span><kbd>Ctrl+Shift+F5</kbd>
+  </button>
+ </div>
+ </div>
+ <div id="jtagPane" role="tabpanel" aria-labelledby="jtagTab" hidden>
+  <div class="session">
+   <h2>Board connection</h2>
+   <button class="link" id="rescan" title="Scan USB devices again">↻ Refresh</button>
+  </div>
+  <label>OpenOCD profile
+   <select id="profile">
+    <option value="digilent">ZTACHIP · Digilent</option>
+    <option value="custom">Custom board file</option>
+    <option value="external">External server</option>
+   </select>
+  </label>
+  <div id="digilentOptions">
+   <label>JTAG adapter<select id="adapter"></select></label>
+   <label>JTAG clock<select id="speed">
+    <option value="30000">30 MHz (default)</option>
+    <option value="15000">15 MHz</option><option value="10000">10 MHz</option>
+    <option value="5000">5 MHz</option><option value="1000">1 MHz</option>
+   </select></label>
+   <p class="hint">Digilent FTDI · Channel A<br>USB 0403:6010 · Xilinx 7 Series</p>
+  </div>
+  <div id="customOptions" hidden>
+   <label>OpenOCD configuration<output id="fileName"></output></label>
+   <button id="browse">Choose board file…</button>
+   <label>OpenOCD executable<output id="binaryName"></output></label>
+   <div class="row"><button id="executable">Choose…</button><button id="bundled" class="link">Use bundled</button></div>
+   <label>Local GDB port<input id="portNumber" type="text" inputmode="numeric" placeholder="3333"></label>
+   <p class="hint">Choose a trusted .cfg or .tcl file that defines the adapter, TAP and CPU. OpenOCD runs it at launch.</p>
+  </div>
+  <div id="externalOptions" hidden>
+   <label>GDB server<input id="endpoint" type="text" placeholder="localhost:3333" spellcheck="false"></label>
+   <p class="hint">Start your own server before launching. ZTACHIP leaves it running.</p>
+  </div>
+  <label id="resetOptions">Before loading
+   <select id="resetAction">
+    <option value="reset halt">Reset and halt</option>
+    <option value="halt">Halt only</option>
+    <option value="none">Already halted</option>
+   </select>
+  </label>
+  <p id="autoServer" class="hint">Automatic OpenOCD · localhost:3333</p>
+  <hr>
+  <h2>Serial console</h2>
+  <label>UART port<select id="uart"></select></label>
+  <p class="hint" id="uartHint"></p>
+  <hr>
+  <button id="test">Test connection</button>
+  <p id="testReport" class="hint" role="status"></p>
+  <button class="link" id="log">Open last OpenOCD log</button>
+  <button id="defaults" class="link">Restore defaults</button>
+ </div>
+ <div id="problem" role="alert" hidden></div>
+ <button id="folder" hidden>Open project folder…</button>
+</section>
+<script nonce="@@nonce@@" src="@@media@@/view.js"></script>
+</body>
+</html>

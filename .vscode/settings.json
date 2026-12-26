@@ -1,3 +1,9 @@
 {
-    "cmake.sourceDirectory": "C:/Users/vuong/VM/ztachip/SW/sim_pc"
+    "cmake.sourceDirectory": "${workspaceFolder}/SW/sim_pc",
+    "cmake.configureOnOpen": false,
+    "debug.openDebug": "neverOpen",
+    "files.associations": {
+        "**/kernels/*.m": "c",
+        "**/kernels/*.p": "c"
+    }
 }

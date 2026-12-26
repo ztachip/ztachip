@@ -1,0 +1,383 @@
+{
+  "name": "ztachip",
+  "displayName": "ZTACHIP",
+  "publisher": "ztachip",
+  "description": "Configure ZTACHIP projects and inspect accelerator registers, memory and activity using VS Code build and debug commands.",
+  "version": "0.9.3",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ztachip/ztachip.git",
+    "directory": "tools/vscode"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ztachip",
+          "title": "ZTACHIP",
+          "icon": "media/chip.svg"
+        }
+      ],
+      "panel": [
+        {
+          "id": "ztachipSerial",
+          "title": "ZTA Serial",
+          "icon": "media/chip.svg"
+        },
+        {
+          "id": "ztachipMemory",
+          "title": "ZTA Watch",
+          "icon": "media/chip.svg"
+        },
+        {
+          "id": "ztachipRiscv",
+          "title": "ZTA RISC-V",
+          "icon": "media/chip.svg"
+        },
+        {
+          "id": "ztachipActivity",
+          "title": "ZTA Activity",
+          "icon": "media/chip.svg"
+        }
+      ]
+    },
+    "views": {
+      "ztachip": [
+        {
+          "type": "webview",
+          "id": "ztachip.project",
+          "name": "ZTACHIP"
+        }
+      ],
+      "debug": [
+        {
+          "id": "ztachip.kernelBreakpoints",
+          "name": "ZTACHIP Kernel Breakpoints",
+          "when": "ztachip.kernelTarget",
+          "visibility": "collapsed"
+        }
+      ],
+      "ztachipSerial": [
+        {
+          "type": "webview",
+          "id": "ztachip.serial",
+          "name": "ZTA Serial",
+          "when": "ztachip.serialActive"
+        },
+        {
+          "id": "ztachip.serialUnread",
+          "name": "ZTA Serial unread indicator",
+          "when": "false"
+        }
+      ],
+      "ztachipMemory": [
+        {
+          "type": "webview",
+          "id": "ztachip.memoryView",
+          "name": "ZTA Watch",
+          "when": "ztachip.gdbSession"
+        }
+      ],
+      "ztachipActivity": [
+        {
+          "type": "webview",
+          "id": "ztachip.activityView",
+          "name": "ZTA Activity",
+          "when": "ztachip.gdbSession"
+        }
+      ],
+      "ztachipRiscv": [
+        {
+          "type": "webview",
+          "id": "ztachip.riscvView",
+          "name": "ZTA RISC-V",
+          "when": "ztachip.gdbSession"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "ztachip.open",
+        "category": "ZTACHIP",
+        "title": "Open Project Panel"
+      },
+      {
+        "command": "ztachip.inspector",
+        "category": "ZTACHIP",
+        "title": "Open ZTA Watch",
+        "enablement": "ztachip.gdbSession"
+      },
+      {
+        "command": "ztachip.riscv",
+        "category": "ZTACHIP",
+        "title": "Open ZTA RISC-V",
+        "enablement": "ztachip.gdbSession"
+      },
+      {
+        "command": "ztachip.activity",
+        "category": "ZTACHIP",
+        "title": "Open ZTA Activity",
+        "enablement": "ztachip.gdbSession"
+      },
+      {
+        "command": "ztachip.refresh",
+        "category": "ZTACHIP",
+        "title": "Refresh Project",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "ztachip.selectSerialPort",
+        "category": "ZTACHIP",
+        "title": "Select FPGA Serial Port",
+        "enablement": "ztachip.workspace && !ztachip.launchBusy"
+      },
+      {
+        "command": "ztachip.help",
+        "category": "ZTACHIP",
+        "title": "Open Guide",
+        "icon": "$(question)"
+      },
+      {
+        "command": "ztachip.setup",
+        "category": "ZTACHIP",
+        "title": "Set Up VS Code Defaults"
+      },
+      {
+        "command": "ztachip.pasteMicroPython",
+        "category": "ZTACHIP",
+        "title": "Paste and Run in MicroPython",
+        "enablement": "ztachip.microPythonTerminal"
+      },
+      {
+        "command": "ztachip.toggleSite",
+        "title": "Toggle Kernel Breakpoint",
+        "icon": "$(debug-breakpoint)",
+        "category": "ZTACHIP"
+      },
+      {
+        "command": "ztachip.openSite",
+        "title": "Open Generated Kernel Call (.m.c)",
+        "icon": "$(go-to-file)",
+        "category": "ZTACHIP"
+      },
+      {
+        "command": "ztachip.openSerial",
+        "title": "Open Serial",
+        "category": "ZTACHIP",
+        "enablement": "ztachip.serialActive"
+      },
+      {
+        "command": "ztachip.startDebugging",
+        "title": "Start Debugging",
+        "icon": "$(debug-start)",
+        "enablement": "debugState == inactive && !ztachip.launchBusy"
+      },
+      {
+        "command": "ztachip.rebuild",
+        "category": "ZTACHIP",
+        "title": "Rebuild",
+        "enablement": "!ztachip.launchBusy && debugState == inactive",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "ztachip.build",
+        "category": "ZTACHIP",
+        "title": "Build",
+        "icon": "$(tools)",
+        "enablement": "!ztachip.launchBusy && debugState == inactive"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "ztachip.build",
+          "when": "view == ztachip.project && ztachip.workspace",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ztachip.rebuild",
+          "when": "view == ztachip.project && ztachip.workspace",
+          "group": "navigation@2"
+        },
+        {
+          "command": "ztachip.refresh",
+          "when": "view == ztachip.project",
+          "group": "navigation@3"
+        },
+        {
+          "command": "ztachip.help",
+          "when": "view == ztachip.project",
+          "group": "help"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "ztachip.pasteMicroPython",
+          "when": "ztachip.microPythonTerminal"
+        },
+        {
+          "command": "ztachip.toggleSite",
+          "when": "false"
+        },
+        {
+          "command": "ztachip.openSite",
+          "when": "false"
+        },
+        {
+          "command": "ztachip.startDebugging",
+          "when": "false"
+        },
+        {
+          "command": "ztachip.inspector",
+          "when": "ztachip.gdbSession"
+        },
+        {
+          "command": "ztachip.riscv",
+          "when": "ztachip.gdbSession"
+        },
+        {
+          "command": "ztachip.activity",
+          "when": "ztachip.gdbSession"
+        },
+        {
+          "command": "ztachip.openSerial",
+          "when": "ztachip.serialActive"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "ztachip.pasteMicroPython",
+          "when": "webviewId == ztachip.serial && ztachip.microPythonTerminal",
+          "group": "1_edit@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "ztachip.openSite",
+          "when": "view == ztachip.kernelBreakpoints && viewItem == ztaSite",
+          "group": "inline"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "ztachip.build",
+          "when": "ztachip.workspace",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ztachip.rebuild",
+          "when": "ztachip.workspace",
+          "group": "navigation@2"
+        },
+        {
+          "command": "ztachip.startDebugging",
+          "when": "ztachip.workspace",
+          "group": "navigation@3"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "ZTACHIP",
+      "properties": {
+        "ztachip.autoOpenOCD": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start OpenOCD for a local FPGA launch on port 3333. Turn off for a manually managed server."
+        },
+        "ztachip.openOCD": {
+          "type": "string",
+          "default": "localhost:3333",
+          "description": "OpenOCD host and GDB port for the FPGA."
+        },
+        "ztachip.riscvGDB": {
+          "type": "string",
+          "default": "",
+          "description": "Python-enabled RISC-V GDB executable. Leave empty to use the same debugger as Make."
+        }
+      }
+    },
+    "taskDefinitions": [
+      {
+        "type": "ztachip",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "build",
+              "rebuild"
+            ],
+            "description": "Build incrementally or recompile the selected kernel or both application configurations."
+          }
+        }
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "ztachip",
+        "label": "ZTACHIP",
+        "languages": [
+          "cpp",
+          "c"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {}
+          }
+        },
+        "initialConfigurations": [
+          {
+            "name": "ZTACHIP",
+            "type": "ztachip",
+            "request": "launch",
+            "internalConsoleOptions": "neverOpen"
+          }
+        ]
+      }
+    ],
+    "viewsWelcome": [
+      {
+        "view": "ztachip.kernelBreakpoints",
+        "contents": "Build the selected program to discover generated kernel breakpoints."
+      }
+    ]
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "files": [
+    "*.js",
+    "build.sh",
+    "*.py",
+    "media/**",
+    "README.md",
+    "LICENSE.md"
+  ],
+  "activationEvents": [
+    "workspaceContains:tools/project.mk",
+    "onDebugResolve:ztachip",
+    "onTaskType:ztachip",
+    "onDebugDynamicConfigurations"
+  ]
+}

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../hal.h"
+#include "../../sim_pc/base/sim_pc.h"
 
 #define CHECK(expr) do { if (!(expr)) { \
     fprintf(stderr, "HAL check failed at line %d: %s\n", __LINE__, #expr); \
@@ -41,6 +42,11 @@ int main(int argc, char **argv) {
     const uint8_t *second = CameraGetCapture();
     CHECK(second && memcmp(first, second, size) != 0);
     CHECK(key(SDLK_F1) == 1);
+    // Servicing the window at a MicroPython prompt must collect the event
+    // and leave the one-shot button available to the next user script.
+    SDL_Delay(20);
+    SimPcServiceEvents();
+    CHECK(!SDL_HasEvent(SDL_KEYDOWN));
     CHECK(PushButtonGetState() != 0 && PushButtonGetState() == 0);
     CHECK(key(SDLK_RETURN) == 1);
     CHECK(PushButtonGetState() == 0);

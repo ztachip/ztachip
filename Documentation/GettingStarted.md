@@ -55,7 +55,16 @@ Use Sections 1–3 to build and run the vision and AI demos on a Digilent Arty A
 
 ### 1.1 Prerequisites (Ubuntu)
 
-Install the required Ubuntu packages:
+For the first ZTACHIP installation on an Ubuntu x86-64 machine, run
+`sudo ./install-toolchain.sh` from your checkout. Skip this step after a Git
+pull or a new clone on the same machine. Rerunning the installer replaces
+the entire toolchain directory under `/opt/ztachip`. The [installation guide](../tools/toolchain/README.md)
+covers installation, updates and JTAG. You can [install VS Code and the ZTACHIP
+extension separately](../tools/vscode/README.md#install-or-update) whenever you
+want to use the IDE. With this setup you can skip manual toolchain installation in sections 1.1–1.3 and manual OpenOCD
+setup in sections 3.3–3.4. Follow section 2 to program your FPGA.
+
+For a manual installation, install the required Ubuntu packages:
 
 ```bash
 sudo apt-get install autoconf automake autotools-dev curl python3 \
@@ -267,7 +276,7 @@ sudo minicom -w -D /dev/ttyUSB1
 
 ### 3.3 Download and Build OpenOCD
 
-OpenOCD provides the JTAG connection used by the GDB debugger.
+Skip this section if you used `sudo ./install-toolchain.sh`. OpenOCD provides the JTAG connection used by the GDB debugger.
 
 In this example, the program is loaded onto the board using **GDB + JTAG**.
 
@@ -302,6 +311,10 @@ cp <ztachip installation folder>/tools/openocd/cpu0.yaml .
 ```
 
 ### 3.4 Launch OpenOCD
+
+VS Code and `make debug TARGET=fpga` start the managed server automatically.
+Use the steps below only for an independently managed server. Choose
+**JTAG → External server** in VS Code if you start it manually.
 
 Make sure the **green LED below the reset button near the USB connector is on**. This indicates that the FPGA has been configured correctly.
 

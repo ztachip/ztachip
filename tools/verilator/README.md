@@ -7,18 +7,15 @@ OpenOCD installation, Scala rebuild or FPGA board is needed for simulation.
 
 ## Setup
 
-Use an x86-64 Linux
-shell such as the Ubuntu VM. The build uses GNU Make, a C++17 compiler,
-Python 3, Verilator 4.028 or 5.032, and the repository's bundled GHDL.
-The vector add test uses Flex, Bison, a Python-enabled RISC-V GDB and the usual
-ztachip RV32 compiler with newlib and libstdc++. These Ubuntu packages cover the host tools.
+Run `sudo ./install-toolchain.sh` only for the first ZTACHIP installation on
+your Ubuntu x86-64 machine. Skip this step if the tools are already installed.
+Rerunning the installer replaces the entire toolchain.
+The [installer](../toolchain/README.md) sets up Verilator, GNU Make, Flex, Bison,
+Python, a C++17 compiler and the RISC-V compiler and debugger. GHDL ships with this checkout.
 
-```sh
-sudo apt install build-essential verilator python3-numpy bison flex gdb-multiarch
-```
-
-Run the commands below from the repository root. The RV32 toolchain defaults
-to `/opt/riscv`. Override it with `RISCV_PATH=/path/to/riscv`. For a different
+Run the commands below from the repository root. The managed toolchain lives under
+`/opt/ztachip/current/riscv`. An older installation under `/opt/riscv` is also recognized.
+Override it with `RISCV_PATH=/path/to/riscv`. For a different
 debugger add `GDB=riscv32-unknown-elf-gdb`. Use `JOBS=2` on a small VM.
 The build works in a VirtualBox shared folder without symbolic links.
 

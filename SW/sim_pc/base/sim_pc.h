@@ -21,6 +21,9 @@ extern "C" {
 // On failure SimPcInit prints a diagnostic and returns ZtaStatusFail.
 ZtaStatus SimPcInit(const char *bitmap, const char *bitmap2, const char *modelDir);
 
+// Collect input and close requests without consuming the F1 button.
+void SimPcServiceEvents(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,5 +1,11 @@
 #include <stdint.h>
 
+#ifdef ZTA_SIM
+// Also keep the PC window live in Python loops with no terminal I/O.
+void mp_hal_poll_events(void);
+#define MICROPY_VM_HOOK_LOOP mp_hal_poll_events();
+#endif
+
 // options to control how MicroPython is built
 
 // Use the minimal starting configuration (disables all optional features).

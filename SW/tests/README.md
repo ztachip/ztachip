@@ -46,7 +46,7 @@ its uppercase spelling. No second switch is needed.
 | `make sim TEST_KERNEL=resize` | Start a Verilator GDB session at a kernel dispatch. |
 | `make verify TEST_KERNEL=canny` | Run a single iteration under GDB and return the outcome to Make. |
 
-For an FPGA run, first program the board and start [OpenOCD](../../Documentation/GettingStarted.md#34-launch-openocd).
+For an FPGA run, program the board and connect USB. The [board launcher](../../tools/toolchain/README.md) starts OpenOCD automatically.
 Use [PC simulation or FPGA](../hal/README.md) for bare-metal and MicroPython applications.
 
 `TEST_KERNEL=simple` defines `TEST_KERNEL` and `TEST_KERNEL_SIMPLE`.

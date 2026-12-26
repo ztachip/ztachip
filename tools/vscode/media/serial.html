@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src @@source@@ 'unsafe-inline'; script-src 'nonce-@@nonce@@';">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ZTA Serial</title>
+<link rel="stylesheet" href="@@media@@/vendor/xterm.css">
+<link rel="stylesheet" href="@@media@@/inspector.css">
+<link rel="stylesheet" href="@@media@@/view.css">
+</head>
+<body id="serial" data-vscode-context='{"webviewSection":"serial"}'>
+ <div class="row strip"><span id="rx" title="Receiving serial data" aria-hidden="true"></span><span id="connection" class="flex">Disconnected</span><button id="paste" title="Paste clipboard code in MicroPython paste mode and run it">Paste &amp; Run</button></div>
+ <div id="console"></div>
+<script nonce="@@nonce@@" src="@@media@@/vendor/xterm.js"></script>
+<script nonce="@@nonce@@" src="@@media@@/vendor/addon-fit.js"></script>
+<script nonce="@@nonce@@" src="@@media@@/serial.js"></script>
+</body>
+</html>

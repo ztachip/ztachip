@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src @@source@@ 'unsafe-inline'; script-src 'nonce-@@nonce@@';">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ZTA RISC-V</title>
+<link rel="stylesheet" href="@@media@@/inspector.css">
+<link rel="stylesheet" href="@@media@@/riscv.css">
+</head>
+<body>
+ <form id="controls">
+  <span id="frame" role="status"></span>
+  <input id="expr" maxlength="128" spellcheck="false" placeholder="Variable or field, e.g. data.z" aria-label="Watch a RISC-V variable or field" required>
+  <button id="add" type="submit">+ Watch</button>
+  <button id="hex" type="button" aria-pressed="false" title="Display integers in hexadecimal">Hex</button>
+  <button id="refresh" type="button" title="Read variables again" disabled>Refresh</button>
+ </form>
+ <div id="note" role="status" hidden></div>
+ <div id="viewport">
+  <table aria-label="RISC-V host variables">
+   <thead><tr><th>Name</th><th>Value</th><th>Type</th><th title="Storage address of this variable">Address</th><th>Memory</th></tr></thead>
+   <tbody id="rows"></tbody>
+  </table>
+ </div>
+ <script nonce="@@nonce@@" src="@@media@@/riscv.js"></script>
+</body>
+</html>

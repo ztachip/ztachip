@@ -274,7 +274,7 @@ To omit only the PCORE inspection circuit, set `inspect_enabled_c` to `false` in
 
 ## Verification
 
-From the repository root, run `sh tools/gdb/tests/inspect.sh` for the four-core GHDL test. It exercises AXI-Lite, both SRAM banks, two VMs, nonzero cores and threads, compact and shared addresses, all eight lanes, rejection of an invalid core, unchanged history and a normal transfer after readback. It also loads a small PCORE program, interrupts a scan with a task, checks signed products, checks all eight integer and pointer registers, then resumes execution and checks the updated registers and exported accumulator halves. Run `gdb-multiarch -nx -batch -x tools/gdb/test_zta.py` for offline command and error-path tests.
+From the repository root, run `sh tools/gdb/tests/inspect.sh` for the four-core GHDL test. It exercises AXI-Lite, both SRAM banks, two VMs, nonzero cores and threads, compact and shared addresses, all eight lanes, rejection of an invalid core, unchanged history and a normal transfer after readback. It also loads a small PCORE program, interrupts a scan with a task, checks signed products, checks all eight integer and pointer registers, then resumes execution and checks the updated registers and exported accumulator halves. Run `/opt/ztachip/current/riscv/bin/riscv32-unknown-elf-gdb -nx -batch -x tools/gdb/test_zta.py` for offline command and error-path tests.
 
 ## Profile a breakpoint
 
@@ -290,20 +290,67 @@ zta log 30
 
 | Command | Result |
 | --- | --- |
-| `zta profile [N]` | Busy cycles and utilization for PCORE, FPU, DDR, PCORE memory and SRAM. Read and write activity have separate rows. |
+| `zta profile [N]` | Busy cycles and % busy for all engines. Memory reads and writes also show % active and % bandwidth. |
 | `zta profile source [N]` | Count, minimum, maximum, mean and total cycles by source for complete PCORE and FPU intervals. Lists ambiguous and partial intervals separately and counts transfer issues. |
 | `zta profile overlap [N]` | Time when pairs of engines or both VMs are active together, plus time when all monitored units are idle. |
 | `zta profile stalls [N]` | Compute idle intervals and the number of cycles other units were active within each gap. |
-| `zta profile all [N]` | All four reports from a single snapshot. |
+| `zta profile pending [N] [--json]` | Measure issue to first accepted DP write. Show a table by source and HART or emit a JSON object with individual transfers. |
+| `zta profile all [N]` | All five reports from a single full capture. |
 
 Omit `N` to inspect all retained records. An explicit count selects the newest 1–127 hardware records, including any untimed PRINT records. Each invocation takes a fresh snapshot. A wrapped ring contains only recent history. Work can keep draining after the CPU stops, so use `all` to compare reports from exactly the same window.
 
+### Find transfers that wait for data
+
+Stop the CPU at a breakpoint. Check `zta status` for `DP first writes       available`. These commands work on full and compact snapshots.
+
+```gdb
+zta profile pending
+zta profile pending 30
+zta profile pending --json
+zta profile pending 30 --json
+```
+
+The first command ranks source lines by total measured pending cycles. Each row groups one LOG ID, issuing HART and transfer direction. `Known` counts matched issues. `Miss` counts issues without a first write in the selected records. Min, average, max and total use only matched issues. A measured zero is valid. A dash means no measurements.
+
+The interval starts at DP issue and ends at the first write accepted by the DP destination. It includes startup and queueing. Several transfers can wait concurrently, so their sum may exceed elapsed time. Use the ranking to choose a line to investigate. It cannot establish the cause of a stall or the time saved by eliminating a wait.
+
+For an agent, capture the command output directly in GDB. This example reads a single snapshot, checks for an error and selects the longest known wait.
+
+```gdb
+python
+import json
+report = json.loads(gdb.execute("zta profile pending --json", to_string=True))
+if "error" in report:
+    raise gdb.GdbError(report["error"])
+known = [t for t in report["transfers"] if t["pending_cycles"] is not None]
+print(max(known, key=lambda t: t["pending_cycles"], default=None))
+end
+```
+
+The command emits one JSON object with schema `zta.pending.v1`. A target or snapshot failure returns `schema` and `error`. A successful snapshot contains the following fields.
+
+| Field | Meaning |
+| --- | --- |
+| `window` | Selected and available record counts, timed records, elapsed cycles, clock frequency in Hz and its source, timer width, and wrapped, compact and recording flags. Cycle zero is the first timed record in this selection. |
+| `first_writes`, `read_lead_cycles` | Whether the bitstream captures first writes, and the nominal pipeline lead used to estimate first reads. |
+| `summary`, `groups` | Overall and per-group counts (`count`, `measured`, `missing`) and `min_cycles`, `avg_cycles`, `max_cycles`, `total_cycles`. All four statistics are `null` for a group with no measurements. |
+| `transfers` | One entry per retained issue, oldest first. Each includes `source`, `log_id`, `hart`, `src`, `dst`, bus and data widths in bits, `issue_cycle`, `first_write_cycle`, `pending_cycles`, `estimated_first_read_cycle` and `estimated_read_pending_cycles`. |
+| `warnings` | Snapshot conditions such as a wrapped ring, compact capture, absent source map or missing marker support. |
+
+For example, a transfer at `vector_add.m:24` issued at 1420 and reached its first DP write at 1468. Its measured pending time was 48 clocks. The estimated first read was 1464, giving 44 clocks of estimated read wait. GDB subtracts four clocks from the first write and clamps the read estimate to the issue. A contradictory idle edge suppresses that estimate. Only the measured 48 clocks enter the totals.
+
+If the ring has overwritten an issue, that issue cannot appear in the report. If an issue survives but its marker is missing, its timing fields are `null`. An old bitstream with only busy edges or completion markers reports unknown pending times. The decoder never infers first data from a busy edge. ZTA Activity uses this same GDB decoder.
+
 ### Reading the numbers
 
-- Time runs from the first timed record to the last. A busy bit contributes cycles up to the next timed record. The profiler needs at least two distinct timestamps. It never extends the last state to the time you type the command.
+- Time runs from the first timed record to the last. A busy bit contributes cycles up to the next timed record. Utilization needs at least two distinct timestamps. It never extends the last state to the time you type the command.
 - A 17-bit timer can measure across a rollover if consecutive timed records are less than 131072 cycles apart. Longer gaps, including a debugger pause, can make the window appear too short. The microsecond estimate uses the local `main_clock_c` in `HW/src/config.vhd`, with a labeled 125 MHz fallback. The FPGA supplies cycles only.
 - Engine utilization combines the VMs, counting a cycle once per engine. Overlap percentages use the full window as denominator. DDR covers either direction. VM activity includes PCORE, FPU and local memory activity for that VM. Shared DDR has no VM assignment.
-- Source totals sum individual VM intervals and may exceed elapsed time. A prior retained timed record can resolve a start at cycle zero. A clipped interval, missing ID, tag change or second PCORE launch during an active interval prevents individual timing. Transfer issues have source tags, but bus completions can cover multiple transfers. Missing ELF mappings appear as numeric tags.
+- **% active** is the transfer’s active cycles divided by the capture length, expressed as a percentage. The Activity panel calls this **Time**. Both **% active** and **% bandwidth** exclude pending time. The raw **% busy** column includes it.
+- **% bandwidth** accounts for the transfer width. For each transfer endpoint, multiply active clocks by its bus width divided by the internal DP bus width, capped at one. Sum the results, divide by the full capture length and multiply by 100. For example, 20 pending clocks followed by 60 active clocks at 64 bits on a 128-bit bus over a 100-clock window give **80% busy**, **60% active** and **30% bandwidth**. The debugger reads `INTERNAL_BUS_LOG2_WIDTH` from `HW/src/config.vhd` and assumes 128 bits if unavailable.
+- Each port direction counts once across HARTs. Active time starts at the first accepted write or the estimated first read and ends at the next data handoff, the relevant idle boundary or the trace edge. A waiting HART does not cancel the other HART’s active time. Stalls after first data can still count. Use AXI beat counters to measure throughput.
+- A range bounds intervals with missing timing or width information from zero to full rate. A dash means usage is unavailable or the engine is compute-only. Older bitstreams without first-write markers still report raw busy time. Run `zta profile pending` to see individual waits.
+- Source totals sum individual VM intervals and may exceed elapsed time. A prior retained timed record can resolve a start at cycle zero. A clipped interval, missing ID, tag change or second PCORE launch during an active interval prevents individual timing. The profiler counts transfer issues. Use `zta log` for individual write starts, or paired read and write ends on older completion-marker targets. Missing ELF mappings appear as numeric tags.
 - Idle gaps are observations. Concurrent activity can suggest where to investigate, but the trace cannot establish why a unit waited. A gap marked `window edge` may extend outside the capture.
 
 In the 30-record projection example, the window spans 9028 cycles. The PCORE runs for 2456 cycles, including a partial interval and a shared interval. The one fully attributable run at `vlm.m:305` takes 787 cycles. The PCORE stays busy from 1772 to 2655 across launches at `vlm.m:305` and `vlm.m:308`. Those 883 cycles appear once in PCORE utilization and are excluded from both source totals.
@@ -323,7 +370,7 @@ make -C SW DEBUG=yes all
 riscv32-unknown-elf-gdb SW/build/ztachip.elf
 ```
 
-3. Use the usual [OpenOCD startup procedure](../../Documentation/GettingStarted.md) to connect and load the new firmware. Use the **same ELF** for GDB. A different build can map the same ID to a different instruction. Reset the hardware when switching builds, or clear old history once before executing the new program.
+3. Use `make debug TARGET=fpga` with your build options to [start OpenOCD and load the new firmware](../toolchain/README.md). Use the **same ELF** for GDB. A different build can map the same ID to a different instruction. Reset the hardware when switching builds, or clear old history once before executing the new program.
 4. In a fresh Python 3 enabled GDB session, load the updated script. If GDB starts in `SW/src`, use `source ../../tools/gdb/zta.py`. For MicroPython, use the matching `firmware.elf`. Keep the generated `.m.c` files and the original `.m` files. For a relocated tree, use `set substitute-path OLD NEW`.
 
 ## Inspect a transfer
@@ -373,6 +420,16 @@ This excerpt comes from the RTL testbench replayed through RISC-V GDB. The testb
 
 Search `vlm.m.c` for `// vlm.m:760` or use `zta break vlm.m:760`. For optimized builds, a single macro can span multiple ranges or be optimized away. The script checks the actual generated line and reports ambiguous or missing locations. Use a clean `DEBUG=yes` build for source stepping.
 
+### Reading transfer timing
+
+Run `zta status` and look for `DP first writes       available`. Regenerate Verilator or synthesize and program the FPGA to enable the new LOG. Existing application ELFs and LOG_IDs still work.
+
+In a vector-add run, `vector_add.m:24` issued at clock 1420 and showed `[first DP write 1468, pending 48 cycles]`. The wait includes startup and earlier queued transactions. The DP accepted the first write after 48 clocks (0.384 µs at 125 MHz). A DDR write may remain buffered downstream. Use the Verilator AXI trace for external bus activity.
+
+The LOG watches the cumulative destination count that was already outstanding at dispatch. It records the first increment from that position. PCORE and scratch each have one counter per HART. Both HARTs use the same ordered DDR write counter. Only the newest waiting dispatch per counter is tracked. Superseded starts, missing markers and events cut off by a wrap or a logging interruption remain unknown. A marker can share a timed record or take one additional record in the 127-entry ring.
+
+The decoder also recognizes older bitstreams with end markers or busy events alone. Individual transfer durations require paired end markers. Engine statistics continue to use the sampled busy bits.
+
 - VM is the hardware context, V the vector width and X the precision multiplier. Shared bus activity can cover several transfers, so bus edges have no individual source label.
 - Repeated PCORE launches on a busy VM get separate rows. A final `PCORE idle` applies to the whole busy interval when the launch history is incomplete or overlapping. FPU labels identify the command launching the sequence.
 - Time starts at the first displayed timed sample. A 17-bit timestamp wraps every 131072 clocks. Gaps of a full wrap or more, including time spent stopped in GDB, cannot be recovered. The decoder uses the preceding retained timed sample when available to interpret the start of a short view.
@@ -397,11 +454,11 @@ A 512 × 144-bit dual-port RAM stores four pages of 128 entries. The newest 127 
 
 | Byte address | Operation |
 | --- | --- |
-| `0x80001c04` | Read live status. High half 0x5A33, bit 10 activity hint, 9 implemented, 8 recording, 7 overwritten, 6–0 count. |
+| `0x80001c04` | Read live status. High half 0x5A33, bit 14 first writes, 13 compact capture, 12 and 11 legacy monitor fault and completion support, 10 activity hint, 9 implemented, 8 recording, 7 overwritten, 6–0 count. |
 | `0x80001c08` | Read the same status and capture a new snapshot atomically. |
-| `0x80001c0c` | Write 0x5A330001 to clear, 0x5A330002 to resume or 0x5A330003 to pause. |
-| `0x80000400 + 4 * age` | For ages 1–127, read a snapshot word and latch its auxiliary words. Age 1 is newest. Invalid ages return zero. Timed word bits 30 and 31 mark VM0 and VM1 PCORE launches. |
-| `0x80000610` | Snapshot timestamp in bits 31–15, reserved zero in bit 14 and activity in bits 13–0, or the raw PRINT argument. |
+| `0x80001c0c` | Write 0x5A330001 to clear, 0x5A330002 to resume or 0x5A330003 to pause. 0x5A330004 selects compact benchmark capture and 0x5A330005 restores full capture. Reset defaults to full capture. |
+| `0x80000400 + 4 * age` | For ages 1–127, read a snapshot word and latch its auxiliary words. Age 1 is newest. Invalid ages return zero. With status bit 14 set, timed word bits 21–25 mark first writes to PCORE 0/1, scratch 0/1 and DDR respectively. GDB subtracts four clocks of observer latency. Older status bit 11 selects the previous completion format. Bits 30 and 31 mark VM0 and VM1 PCORE launches. |
+| `0x80000610` | Snapshot timestamp in bits 31–15, transfer history discontinuity in bit 14 and activity in bits 13–0, or the raw PRINT argument. |
 | `0x80000614` | Transfer ID in the low half. |
 | `0x80000618` / `0x8000061c` | PCORE and FPU IDs respectively. VM0 low, VM1 high. |
 | `0x80000400` | Advance the firmware cursor. Its separate auxiliary words are at 0x80000600 through 0x8000060c. |
@@ -415,6 +472,6 @@ The first GDB test command works without hardware or an ELF and replays reconstr
 ```sh
 python3 tools/gdb/tests/check_log_ids.py
 sh tools/gdb/tests/run.sh
-gdb-multiarch -nx -batch -x tools/gdb/test_zta.py
-gdb-multiarch -nx -batch SW/build/ztachip.elf -x tools/gdb/test_zta.py
+/opt/ztachip/current/riscv/bin/riscv32-unknown-elf-gdb -nx -batch -x tools/gdb/test_zta.py
+/opt/ztachip/current/riscv/bin/riscv32-unknown-elf-gdb -nx -batch SW/build/ztachip.elf -x tools/gdb/test_zta.py
 ```

@@ -1,3 +1,49 @@
+# ZTACHIP
+
+## First installation on a Linux machine
+
+On an x86-64 Ubuntu desktop, use a checkout in your home folder. Install Git first if necessary.
+
+```sh
+git clone https://github.com/ztachip/ztachip.git
+cd ztachip
+sudo ./install-toolchain.sh
+```
+
+Run the installer **only on your first ZTACHIP setup on this machine**.
+A normal Git pull or a second checkout can use the existing installation.
+Running the installer again **replaces everything under `/opt/ztachip`**.
+To verify the tools without changing them, run `./install-toolchain.sh --check`.
+
+## Optional VS Code setup
+
+The command-line tools are ready to use. To add the IDE later, [download VS Code](https://code.visualstudio.com/download)
+and install the Ubuntu x64 `.deb` package. From the repository root, run the
+following commands as your regular user without sudo.
+
+```sh
+code --install-extension ms-vscode.cpptools
+code --install-extension ./tools/vscode/ztachip.vsix --force
+code .
+```
+
+The first command installs Microsoft C/C++ for debugging. The second installs
+the [bundled ZTACHIP extension](tools/vscode/ztachip.vsix). You can also
+[install it from the VS Code menus](tools/vscode/README.md#install-or-update).
+
+In VS Code, open the **Z** chip and choose a program and target. For a first test
+without hardware, choose **Kernel test → simple → HW simulator**.
+
+When you connect a programmed FPGA, check [USB access](tools/toolchain/README.md#connect-the-default-board)
+and select **FPGA → JTAG → Test connection**. The default profile starts
+OpenOCD for you. Configure serial output under **JTAG → UART port** when needed.
+Return to **Project** and press **F5** to debug.
+
+See [installation and board setup](tools/toolchain/README.md),
+[VS Code](tools/vscode/README.md) or the [Make commands](SW/hal/README.md).
+
+---
+
 # Run two HARTs on one AXI bus
 
 The example runs an INT16 vector addition on the simulated RISC-V and four PCOREs.
@@ -5,61 +51,22 @@ It checks every output and plots the actual AXI handshakes alongside PCORE execu
 Both profiles use the same firmware. The stress profile gives the simulated memory
 interface more bandwidth so that you can see what the two 128-bit AXI data channels can sustain.
 
-## 1. Choose your installation
-
-From the ztachip repository root in your Ubuntu VM, extract the ZIP into a separate folder.
-Adjust the path to the download if you saved it in the VirtualBox shared folder.
-
-```sh
-cd /media/sf_VM/ztachip
-unzip -o "$HOME/Downloads/ztachip-vector-add-axi.zip" -d /tmp/zta-add
-```
-
-**Existing setup with the standalone resize test.** If you already use
-`make verify KERNEL=resize`, run the following command. It copies only the
-`update/` tree into the checkout, replacing matching files. Keep a copy of any
-local simulator edits first. Your FPGA RTL, application, HAL sources and
-project Makefiles stay in place.
-
-```sh
-bash /tmp/zta-add/install.sh
-```
-
-**Fresh GitHub checkout or isolated trial.** From ztachip revision `bb7347f1`,
-choose a new directory and run these commands instead. The installer copies just
-the required checkout sources and adds the earlier Verilator build support inside
-the new directory. Use that directory as your working directory for the remaining steps.
-This private tree is for the vector-add example only. Leave `support/` out of your project.
-
-```sh
-bash /tmp/zta-add/install.sh --standalone "$HOME/zta-add-test"
-cd "$HOME/zta-add-test"
-```
-
-Both options use Linux x86-64, GNU Make, a C++17 compiler, Flex, Bison, Python 3,
-Verilator, Python-enabled GDB and the ztachip RV32 toolchain with newlib and libstdc++.
-The checkout supplies GHDL. If host tools are missing, install them with
-`sudo apt install build-essential flex bison verilator python3 gdb-multiarch unzip`.
-The default compiler prefix is `/opt/riscv/bin/riscv32-unknown-elf-`.
-For a different installation, set `export RISCV_PATH=/path/to/riscv` before running Make.
-
-## 2. Run both simulations
+## 1. Run both simulations
 
 ```sh
 make list-kernels
-make verify KERNEL=vector_add JOBS=2
-make verify KERNEL=vector_add JOBS=2 DDR="--profile gen1 --ddr-mt 1600 --ddr-width 64 --strict-axi"
+make verify TEST_KERNEL=simple JOBS=2
+make verify TEST_KERNEL=simple JOBS=2 DDR="--profile gen1 --ddr-mt 1600 --ddr-width 64 --strict-axi"
 ```
 
 The first invocation builds the RTL simulator and test firmware. The next run reuses them.
-The test selects `UNIT_TEST=yes` and `DEBUG=no` in a private build. Your normal
-`SW/makefile` settings can stay as they are. The launcher starts GDB automatically.
+The selected test runs in a separate standalone build. The launcher starts GDB automatically.
 
 Look for both lines in each run.
 
 ```text
 PCORE starts by HART (VM)   0 1 0 1 0 1 0 1 0 1
-PASS vector_add, 20480 INT16 sums checked
+PASS simple, 20480 INT16 sums checked
 ```
 
 The command returns a nonzero status if an output is wrong, a HART misses its turn,
@@ -77,14 +84,14 @@ with the other HART's AXI data. Performance numbers can vary with the toolchain.
 | Longest run with both channels transferring every cycle | 94 cycles | 256 cycles |
 | Useful AXI payload | 2.07 GB/s | 2.71 GB/s |
 
-## 3. Open your timelines
+## 2. Open your timelines
 
 Open these generated SVG files in a browser. You can also run the commands below
 from a graphical Ubuntu session.
 
 ```sh
-xdg-open tools/verilator/build/vector_add/axi-x32.svg
-xdg-open tools/verilator/build/vector_add/axi-x64.svg
+xdg-open tools/verilator/build/simple/axi-x32.svg
+xdg-open tools/verilator/build/simple/axi-x64.svg
 ```
 
 HART 0 is teal and HART 1 is orange. Zoom in to see individual beats.
@@ -100,10 +107,10 @@ At 125 MHz, each channel can carry 2 GB/s. Two reads per write limit this
 workload to 3 GB/s even with perfect scheduling. These are simulation measurements
 of AXI vector traffic. They exclude setup time and do not measure physical DDR throughput.
 
-## 4. Check the sums in GDB
+## 3. Check the sums in GDB
 
 ```sh
-make sim KERNEL=vector_add JOBS=2
+make sim TEST_KERNEL=simple JOBS=2
 ```
 
 GDB runs the same checks and stops at `vector_add_done`. At the prompt, enter
@@ -123,5 +130,5 @@ quit
 ```
 
 Compare the eight lanes of `z[0]` on each HART with its eight DDR values.
-HART 0 begins with 7,144 and HART 1 with 6,192. The [kernel walkthrough](update/tools/verilator/kernels/vector_add/README.md)
+HART 0 begins with 7,144 and HART 1 with 6,192. The [kernel walkthrough](SW/apps/simple/test/README.md)
 explains the block assignment and shows how to test your own variations.

@@ -1,5 +1,7 @@
 # Run a ztachip application
 
+Use the [ZTACHIP extension for VS Code](../../tools/vscode/README.md) for the graphical build, launch and debug workflow.
+
 Choose a platform with `TARGET` and an entry point with `MODE`. Run the
 commands from the repository root in a Linux shell.
 
@@ -23,7 +25,21 @@ make run TARGET=fpga TEST_KERNEL=all
 ```
 
 Use `make config` with the same options to see the entry point, flags and output
-path. `build` compiles, `run` launches and `debug` starts GDB. Setting
+path. `build` compiles, `run` launches and `debug` starts GDB. Use `make rebuild`
+with the same options to recompile both release and debug versions. Pass
+`DEBUG=yes` or `DEBUG=no` to rebuild just one. Standalone tests share one
+optimized image per kernel and target. Verilator also rebuilds its simulator.
+For FPGA this builds firmware only. Both FPGA variants use `-O3 -ggdb` for
+the RV32 application and kernels, including when you press F5. GDB can
+show some variables as optimized out or step over several lines at once.
+PC simulation keeps its usual debug settings.
+
+The two RV32 task stacks in `base/task.S` are spaced 2,048 bytes apart.
+The build checks generated kernel functions against a 1,920-byte stack
+budget, leaving space for two 64-byte context saves. This check covers
+individual functions. Nested calls also consume stack space.
+
+Setting
 `TEST_KERNEL` selects `MODE=standalone-kernel`. Omit it for the normal application
 or MicroPython. See the [test guide](../tests/README.md) and the
 [vector addition example](../apps/simple/test/README.md).
@@ -37,16 +53,19 @@ needed. Add extra source files or assets to the corresponding build rules.
 make debug TARGET=fpga MODE=bare-metal MAIN=path/to/main.cpp
 ```
 
-On FPGA, `run` and `debug` require a programmed board and a running
-[OpenOCD server](../../Documentation/GettingStarted.md#34-launch-openocd).
+On FPGA, program the board first. Both `run` and `debug` start the local
+[OpenOCD server](../../tools/toolchain/README.md) automatically.
 Both commands reset the CPU and load the ELF into RAM over GDB. The default
 is `OPENOCD=localhost:3333`. The FPGA UART is on the physical board.
 
 ## Setup
 
+For the first installation on an Ubuntu x86-64 machine, run
+`sudo ./install-toolchain.sh` at the repository root. Rerunning it replaces
+the entire toolchain. For a read-only check, use `./install-toolchain.sh --check`.
 Use GNU Make, Python 3 and a C++17 compiler. [PC simulation](../sim_pc/README.md)
 requires CMake 3.21+ and SDL2. RV32 builds use the ztachip toolchain under
-`/opt/riscv`, Flex, Bison and NumPy. For a different toolchain location add
+`/opt/ztachip/current/riscv` (legacy fallback `/opt/riscv`), Flex, Bison and NumPy. For a different toolchain location add
 `RISCV_PATH=/path/to/riscv`. The [Verilator setup](../../tools/verilator/README.md#setup)
 lists the RTL and GDB requirements. Use `JOBS=2` to limit parallel compilation.
 

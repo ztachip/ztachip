@@ -3,6 +3,7 @@
 
 from collections import deque
 import importlib.util
+import json
 from pathlib import Path
 
 import gdb
@@ -194,6 +195,160 @@ class SnapshotDevice(FakeDevice):
             self.flags &= ~256
 
 
+def check_completions(zta):
+    # Interleaved HARTs share physical buses. Timestamps straddle wrap.
+    def record(tick, src=None, dst=None, vm=0, ends=0, gap=False):
+        word = 3 if src is None else 1 | src << 2 | dst << 11 | vm << 20
+        return (word | ends << 21, ((131068 + tick) & 0x1ffff) << 15 | int(gap) << 14, 7, 0, 0)
+
+    def pair(rows, flags=0xb00):
+        entries = zta._SnapshotEntries(rows)
+        entries.flags = flags
+        return zta._transfer_ends(entries)
+
+    # Simultaneous independent ends plus an issue in one timed word.
+    rows = [record(0, 2, 0), record(2, 2, 0, 1), record(3, 0, 1),
+            record(6, 1, 2, ends=0x11), record(8, ends=0x0a),
+            record(9, ends=0x10), record(10, ends=0x04),
+            record(11, ends=0x02), record(13, ends=0x20)]
+    assert pair(rows) == {0: (4, 6), 2: (7, 9), 3: (4, 6), 6: (8, 11)}
+    assert pair(rows[1:], 0xb80) == {0: (5, 7), 1: (2, 4), 4: (6, 9)}
+    assert pair(rows, 0x300) == {}  # Legacy target.
+    assert pair(rows, 0xf00) == {}  # Pending work.
+    assert pair(rows, 0x1b00) == {}  # Broken marker invariant.
+    assert pair(rows, 0xa00) == {}  # Paused.
+    # A fill requires no matching read. An earlier read remains correctly paired.
+    fill = [record(0, 2, 1), record(2, 2, 1, 1), record(4, ends=0x10),
+            record(6, ends=0x08), record(8, ends=0x88)]
+    assert pair(fill) == {0: (2, 4), 2: (None, 6)}
+    assert pair([rows[0], record(1, gap=True)] + rows[1:]).get(0) is None
+    assert pair([rows[0], (2, 100, 0, 0, 0)] + rows[1:]).get(0) is None
+    assert pair([rows[0], record(3, ends=0x10)]) == {}
+    assert pair([rows[0], record(1, ends=0x02)]) == {}
+
+
+def check_first_writes(zta):
+    def row(clock, dst=None, hart=0, markers=0, gap=False):
+        word = 3 if dst is None else 1 | dst << 11 | hart << 20
+        stamp = (131069 + clock) & 0x1ffff
+        return (word | markers << 21, stamp << 15 | int(gap) << 14, 7, 0, 0)
+
+    def decode(rows, flags=0x4300):
+        entries = zta._SnapshotEntries(rows)
+        entries.flags = flags
+        return zta._first_writes(entries)
+
+    # All five counters, rollover, simultaneous markers and another issue.
+    rows = [row(0, 0), row(1, 0, 1), row(2, 1), row(3, 1, 1), row(4, 2),
+            row(19, 2, 1, 0x1f), row(30, markers=16)]
+    assert decode(rows) == {0: 15, 1: 15, 2: 15, 3: 15, 4: 15, 19: 26}
+    assert decode(rows, 0xb00) == {}  # old end markers
+    assert decode(rows, 0x300) == {}  # original busy snapshots
+    # Cutting the LOG at any record must never shift a pulse onto a later issue.
+    for i, start in enumerate([0, 1, 2, 3, 4, 19, 30]):
+        assert decode(rows[i:]) == {t-start: a-start for t, a in decode(rows).items() if t >= start}
+    assert decode([row(0, 2), row(8, 2, 1), row(20, markers=16)]) == {8: 16}
+    assert decode([row(0, 0), row(10, 0), row(12, markers=1),
+                   row(28, markers=1)]) == {0: 8, 10: 24}
+    assert decode([row(0, 0), row(1, markers=1), row(18, markers=1)]) == {0: 14}
+    for barrier in [row(3, gap=True), (2, 0, 0, 0, 0), (0, 0, 0, 0, 0)]:
+        assert decode([row(0, 0), barrier, row(10, markers=1)]) == {}
+    assert decode([row(0, 0), row(5, 1, gap=True), row(20, markers=5)]) == {5: 16}
+
+
+def check_pending(zta):
+    target, load_map = zta._target, zta._load_map
+    device = SnapshotDevice()
+    zta._target = lambda: device
+    zta._load_map = lambda name: {}
+
+    def report(args="--json"):
+        # No labels, terminal headings or warnings before or after the JSON.
+        output = run("zta profile pending " + args)
+        assert len(output.splitlines()) == 1
+        data = json.loads(output)
+        assert data["schema"] == "zta.pending.v1"
+        return data
+
+    def row(at, vm=None, marker=0, state=0x844, tag=7170):
+        # DDR V8 X2 -> PCORE V8 X1 across the 17-bit timer rollover.
+        word = 3 if vm is None else 1 | vm << 20 | (2 | 7 << 2 | 256) << 2 | 7 << 13
+        return (word | marker << 21, ((131070 + at) & 0x1ffff) << 15 | state, tag, 0, 0)
+
+    try:
+        for args in ("0", "128", "1 2", "bogus", "json --json"):
+            reject("zta profile pending " + args, "Usage")
+        assert "Usage" in report("--json 128")["error"]
+        assert not device.taken
+        device.flags |= zta._FIRST_WRITES
+        empty = report()
+        assert empty["window"]["records"] == 0 and empty["transfers"] == []
+        assert empty["summary"]["total_cycles"] is None and empty["warnings"]
+        device.flags |= zta._WRAPPED | zta._COMPACT
+        device.queue.extend([row(0, 0), row(5, 1), row(12, marker=3), row(14, 0),
+                             row(18, marker=1), row(21, 0), row(30, state=0)])
+        taken = device.taken
+        data = report("127 --json")
+        assert device.taken == taken + 1
+        assert data["window"]["wrapped"] and data["window"]["compact"]
+        assert data["window"]["cycles"] == 30 and len(data["warnings"]) == 3
+        assert data["first_writes"] and data["read_lead_cycles"] == 4
+        assert data["summary"] == dict(count=4, measured=3, missing=1, min_cycles=0,
+                                       max_cycles=8, avg_cycles=11/3, total_cycles=11)
+        assert [g["total_cycles"] for g in data["groups"]] == [8, 3]
+        first = data["groups"][0]
+        assert first["avg_cycles"] == 4 and first["source"] == "tag 7170" and first["hart"] == 0
+        assert first["log_id"] == 7170 and first["measured"] == 2 and first["missing"] == 1
+        tx = data["transfers"]
+        assert [t["pending_cycles"] for t in tx] == [8, 3, 0, None]
+        assert [t["estimated_read_pending_cycles"] for t in tx] == [4, 0, 0, None]
+        assert tx[0]["read_bus_bits"] == 128 and tx[0]["write_bus_bits"] == 64
+        assert tx[0]["read_data_bits"] == 16 and tx[0]["write_data_bits"] == 8
+        assert tx[0]["src"] == "DDR" and tx[0]["dst"] == "PCORE"
+        assert tx[0]["first_write_cycle"] == 8 and tx[0]["estimated_first_read_cycle"] == 4
+        assert tx[3]["first_write_cycle"] is None and tx[3]["estimated_first_read_cycle"] is None
+        assert report("json") == data
+        tail = report("--json 5")
+        assert tail["window"]["records"] == 5 and tail["window"]["available"] == 7
+        assert [t["pending_cycles"] for t in tail["transfers"]] == [0, None]
+        assert "3 measured, 1 unknown" in run("zta profile pending")
+        assert "first DP write 8, pending 8 cycles" in run("zta log")
+        zta._load_map = lambda name: {7170: "vector_add.m:24"}
+        device.flags &= ~zta._COMPACT
+        taken = device.taken
+        assert "3 measured, 1 unknown" in run("zta profile all")
+        assert device.taken == taken + 1
+        view = zta._activity_snapshot()
+        assert view["microseconds"][8] == 8e6 / view["hz"] and view["engines"]
+        for item, t in zip(view["items"], report()["transfers"]):
+            assert item["src"] == t["source"] == "vector_add.m:24"
+            read, write = item["bars"]
+            assert write.get("pending", {}).get("cycles") == t["pending_cycles"]
+            assert read.get("pending", {}).get("cycles") == t["estimated_read_pending_cycles"]
+        # Early source idle rules out the read estimate. Write measurement survives.
+        device.queue = deque([row(0, 0), row(1, state=4), row(21, marker=1, state=4)])
+        tx = report()["transfers"][0]
+        assert tx["pending_cycles"] == 17 and tx["estimated_read_pending_cycles"] is None
+        for gap in ((2, 0, 0, 0, 0), row(3, state=1 << 14)):
+            device.queue = deque([row(0, 0), gap, row(21, marker=1)])
+            assert report()["summary"]["total_cycles"] is None
+        # Both generations of pre-marker hardware, invalidated snapshot and legacy FIFO.
+        for flag in (0, zta._COMPLETIONS):
+            device.flags = 0x5a330300 | flag
+            data = report()
+            assert not data["first_writes"] and data["summary"]["missing"] == 1
+            assert data["groups"][0]["total_cycles"] is None and data["warnings"]
+        device.lost = True
+        assert "invalidated" in report()["error"]
+        assert not device.writes
+        device = FakeDevice()
+        device.queue.append(row(0, 0))
+        assert "snapshot hardware" in report()["error"]
+        assert len(device.queue) == 1 and not device.writes
+    finally:
+        zta._target, zta._load_map = target, load_map
+
+
 def check_snapshots(zta):
     assert list(zta._timeline([(3, 0, 0, 0, 0)])) == [
         (0, "-", "No active engines at first sample", 0)]
@@ -325,6 +480,66 @@ def resize_trace():
     assert not state
 
 
+def check_bus_usage(zta):
+    def row(at, state=0, src=None, dst=None, hart=0, marker=0, gap=False):
+        word = 3 if src is None else 1 | src << 2 | dst << 11 | hart << 20
+        stamp = (131070 + at) & 0x1ffff
+        return (word | marker << 21, stamp << 15 | int(gap) << 14 | state, 0, 0, 0)
+
+    def usage(records, flags=0x4300, bits=128):
+        entries = zta._SnapshotEntries(records)
+        entries.flags = flags
+        return zta._activity_data(entries, None, len(entries), {}, [], (125000000, "test", bits))["usage"]
+
+    # 80 busy clocks, but first write at 24 and estimated first read at 20.
+    # Neither pre-issue setup nor pending contributes to the numerator.
+    ddr64, ddr128, pcore128, scratch32 = 2 | 7 << 2, 2 | 7 << 2 | 256, 7 << 2 | 256, 1 | 3 << 2
+    records = [row(0, 0x804), row(2, 0x804, ddr64, pcore128),
+               row(28, 0x804, marker=1), row(80), row(100)]
+    u = usage(records)
+    assert u["DDR read"]["percent"] == u["PCORE write"]["percent"] == 80
+    assert u["DDR read"]["activeTime"] == dict(low=60, high=60)
+    assert u["PCORE write"]["activeTime"] == dict(low=56, high=56)
+    assert u["DDR read"]["bus"] == dict(bits=128, activeCycles=60, low=30, high=30, unknownCycles=0)
+    assert u["PCORE write"]["bus"]["low"] == 56
+    assert u["SRAM read"]["bus"]["low"] == 0
+    assert u["SRAM read"]["activeTime"] == dict(low=0, high=0)
+    assert "activeTime" not in u["FPU"] and "activeTime" not in u["PCORE"]
+    assert "bus" not in u["FPU"] and "bus" not in u["PCORE"]
+    assert usage(records, bits=64)["DDR read"]["bus"]["low"] == 60
+    assert usage(records, bits=64)["PCORE write"]["bus"]["high"] == 56
+    # A zero-length solid part gives a real zero, unlike a missing marker.
+    edge = records[:2] + [row(24), row(28, marker=1)]
+    assert usage(edge)["PCORE write"]["bus"]["low"] == 0
+    assert usage(records[:2] + records[3:])["DDR read"]["bus"]["low"] is None
+    assert usage(records, flags=0x300)["DDR read"]["bus"]["low"] is None
+    assert usage(records, flags=0x300)["DDR read"]["activeTime"] == dict(low=None, high=None)
+    # The second HART issues at 20, begins writing at 44 and takes over
+    # reads at 40. Its pending period must not erase the first HART's data.
+    mixed = [row(0, 0x810, ddr128, scratch32), row(10, 0x810, marker=4),
+             row(20, 0x910, ddr64, scratch32 | 256, 1), row(48, 0x910, marker=8),
+             row(70, 0x900), row(100)]
+    u = usage(mixed)
+    assert u["DDR read"]["activeTime"] == dict(low=98, high=98)
+    assert u["SRAM write"]["activeTime"] == dict(low=94, high=94)
+    assert u["DDR read"]["bus"]["low"] == 68  # (40-2) + (100-40)/2
+    assert u["SRAM write"]["bus"]["low"] == 37.5  # (44-6)/4 + (100-44)/2
+    # If the previous HART goes idle at 30, the gap until 44 stays excluded
+    # even though the next HART's busy bit is already high.
+    gap = mixed[:3] + [row(30, 0x900), row(48, 0x900, marker=8), row(100)]
+    assert usage(gap)["SRAM write"]["bus"]["low"] == 34  # (30-6)/4 + 56/2
+    assert usage(gap)["SRAM write"]["activeTime"] == dict(low=80, high=80)
+    # A lost issue must not inherit the next or previous transfer's width.
+    clipped = [row(0, 0x800), row(10), row(20, 0x804, ddr64, pcore128),
+               row(48, 0x804, marker=1), row(100)]
+    assert usage(clipped)["DDR read"]["bus"] == dict(bits=128, activeCycles=60, low=30, high=40, unknownCycles=10)
+    assert usage(clipped)["DDR read"]["activeTime"] == dict(low=60, high=70)
+    assert usage(clipped[:2])["DDR read"]["bus"]["low"] is None
+    for gap in ([row(50, 0x804, gap=True)], [(2, 0, 0, 0, 0), row(50, 0x804)]):
+        u = usage(records[:3] + gap + [row(100)])
+        assert u["DDR read"]["bus"] == dict(bits=128, activeCycles=30, low=15, high=65, unknownCycles=50)
+
+
 def check_profiles(zta):
     def report(command):
         return " ".join(run("zta profile" + command).split())
@@ -351,6 +566,7 @@ def check_profiles(zta):
         taken = device.taken
         result = report(" all 30")
         assert device.taken == taken + 1 and run("zta log 30") == before
+        assert "Engine Busy cycles % busy % active % bandwidth" in result
         for expected in ("9028 cycles", "PCORE 2456 27.2%", "FPU 1769 19.6%",
                          "DDR read 1189", "DDR write 737", "PCORE + DDR 425",
                          "VM0 + VM1 388", "All monitored units idle 6",
@@ -362,6 +578,10 @@ def check_profiles(zta):
             assert expected in result, (expected, result)
         assert "vlm.m:308 PCORE" not in result
         assert "PCORE 2456" in report(" 30")
+        usage = zta._activity_snapshot(30)["usage"]
+        assert set(usage) == set(zta._ENGINES)
+        assert usage["PCORE"] == dict(cycles=2456, percent=100.0 * 2456 / 9028)
+        assert usage["DDR read"]["cycles"] == 1189 and usage["DDR write"]["cycles"] == 737
         assert "FPU + DDR 0" in report(" overlap 30")
         assert "PCORE idle 786 -> 885 99 cycles" in report(" stalls 30")
         device.flags |= 128 | 256
@@ -373,6 +593,9 @@ def check_profiles(zta):
                          "resize.m:232 14", "0 -> 60 resize.m:226 (partial start)"):
             assert expected in result, (expected, result)
         assert "677 cycles" in report(" 20")
+        assert zta._activity_snapshot()["usage"]["PCORE"]["cycles"] == 2566
+        # The first launch was already busy for the first 67 captured cycles.
+        assert zta._activity_snapshot(20)["usage"]["PCORE"]["cycles"] == 67 + 358
         assert "resize.m:226 PCORE 2 179 179 179.0 358" in report(" source 20")
         # A timestamp wrap, PRINT, two VMs busy together and a repeated tag.
         zta._load_map = lambda name: {}
@@ -382,6 +605,12 @@ def check_profiles(zta):
                               (3, 2 << 15, 0, pair, 0)])
         result = report(" all")
         assert "3 timed. 4 cycles" in result and "PCORE 4 100.0%" in result
+        usage = zta._activity_snapshot()["usage"]
+        assert usage["PCORE"] == dict(cycles=4, percent=100.0)
+        assert usage["FPU"] == dict(cycles=0, percent=0.0)
+        device.flags |= zta._COMPACT
+        assert zta._activity_snapshot()["usage"] == {}
+        device.flags &= ~zta._COMPACT
         assert "VM0 + VM1 4 100.0%" in result and "tag 65535 PCORE 1 4" in result
         assert "tag 515, tag 515 (overlap" in result and "No .zta.trace" in result
         assert "Need two" in report(" 1")
@@ -396,6 +625,7 @@ def check_profiles(zta):
         assert "tag 516 FPU 1 1 1" in report(" source 2")
         device.queue = deque([(3, 0, 0, 0, 0), (3, 0, 0, 0, 0)])
         assert "Need two" in report("")
+        assert zta._activity_snapshot()["usage"] == {}
         device.queue.append((4, 0, 0, 0, 0))
         reject("zta profile", "Unknown trace")
         device.lost = True
@@ -761,7 +991,14 @@ reject("zta log on", "halt")
 check_registers(extension)
 check_ring(extension)
 check_snapshots(extension)
+check_completions(extension)
+check_first_writes(extension)
+check_pending(extension)
+gdb.write("ZTACHIP pending profile and JSON tests passed.\n")
+gdb.write("ZTACHIP first-write tests passed.\n")
 check_launches(extension)
+check_bus_usage(extension)
+gdb.write("ZTACHIP bus width and usage tests passed.\n")
 check_profiles(extension)
 check_inspection(extension)
 check_symbols(extension)

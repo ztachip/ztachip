@@ -1,0 +1,79 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#controls {
+    background: var(--sheet);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 9px;
+    border-bottom: 1px solid var(--edge);
+}
+#frame {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+}
+#expr { flex: 0 1 34%; font-family: var(--mono); }
+#add, #hex[aria-pressed=true] {
+    color: var(--vscode-button-foreground, white);
+    background: var(--vscode-button-background, #17699e);
+}
+#note { color: var(--muted); padding: 6px 10px; overflow-wrap: anywhere; }
+#note.error { color: var(--vscode-errorForeground, #ff9286); }
+#viewport { flex: 1; overflow: auto; }
+table {
+    width: 100%;
+    min-width: 590px;
+    table-layout: fixed;
+    border-spacing: 0;
+    text-align: left;
+    font-family: var(--mono);
+}
+th, td {
+    padding: 3px 10px;
+    height: 26px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    border-bottom: 1px solid color-mix(in srgb, var(--edge) 66%, transparent);
+}
+th {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    font: 600 12px var(--vscode-font-family, sans-serif);
+    background: var(--bg);
+    color: var(--muted);
+}
+th:first-child { width: 29%; }
+th:nth-child(4) { width: 120px; }
+th:last-child { width: 82px; }
+td:nth-child(2) { color: var(--vscode-debugTokenExpression-number, #b5cea8); }
+td:nth-child(3), td:nth-child(4) { color: var(--muted); }
+td.error { color: var(--vscode-errorForeground, #ff9286); }
+td.group {
+    background: var(--shade);
+    font: 600 12px var(--vscode-font-family, sans-serif);
+}
+td button {
+    max-width: 100%;
+    height: auto;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border: 0;
+    background: transparent;
+    vertical-align: middle;
+}
+td.group button { display: block; text-align: left; width: 100%; }
+td button.link { color: var(--link); white-space: nowrap; }
+td button.remove { color: var(--muted); float: right; width: 22px; font-size: 16px; }
+tr:hover { background: var(--hover); }
+@media (max-width: 595px) {
+    #controls { flex-wrap: wrap; }
+    #frame { flex: 1 1 100%; }
+    #expr { flex: 1 0 95px; }
+}

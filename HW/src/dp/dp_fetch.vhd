@@ -241,6 +241,9 @@ signal trace_count_r, trace_unread_r, trace_write_r : trace_index_t;
 signal snap_count_r, snap_write_r : trace_index_t;
 signal trace_page_r, trace_prev_r, snap_page_r, snap_prev_r : trace_page_t;
 signal trace_raddr, trace_waddr : std_logic_vector(log_depth_c+1 downto 0);
+signal trace_tail_r : std_logic_vector(4 downto 0);
+signal trace_first : std_logic_vector(4 downto 0);
+signal trace_draining, trace_gap_r, trace_compact_r : std_logic;
 signal trace_wrapped_r, trace_busy_r, trace_valid_r : std_logic;
 signal trace_capture, trace_clear, trace_control, trace_pop : std_logic;
 signal trace_status : std_logic_vector(31 downto 0);
@@ -1024,7 +1027,7 @@ load <= '1' when bus_write_r='1' and wregno=register_dp_template_c and wregno2_r
 -- Compute status from this sample, never the preceding delta cycle.
 -- The high word contains 17 timestamp bits and 15 status bits, except
 -- for PRINT, whose two original words are preserved verbatim.
-process(log_time_r,log1_valid_in,log1_in,log2_valid_in,log2_in,task_busy_in,
+process(trace_first,trace_gap_r,trace_compact_r,log_time_r,log1_valid_in,log1_in,log2_valid_in,log2_in,task_busy_in,
         pcore_source_busy_r,sram_source_busy_r,ddr_source_busy_r,sink_pcore_busy_r,
         sink_sram_busy_r,sink_ddr_busy_r,fpu_running_vm_in,
         log_status_last_r,print_indication_rr,print_param_rr,task_launch_r)
@@ -1052,8 +1055,9 @@ else
    sample(host_width_c+log_status_ddr_read_busy_c) := ddr_source_busy_r;
    sample(host_width_c+log_status_fpu0_running_c) := fpu_running_vm_in(0);
    sample(host_width_c+log_status_fpu1_running_c) := fpu_running_vm_in(1);
-   -- Bit 14 is reserved. Instruction FIFO level changes are not log events.
-   sample(host_width_c+log_status_reserved_c) := '0';
+   -- A paused logger may have missed issues or first writes. The
+   -- decoder must never pair through the first resumed sample.
+   sample(host_width_c+log_status_reserved_c) := trace_gap_r or (log1_valid_in and log2_valid_in);
 
    sample(2*host_width_c-1 downto host_width_c+log_status_max_c) := std_logic_vector(log_time_r(log_timestamp_c-1 downto 0));
    if log1_valid_in='1' then
@@ -1067,9 +1071,10 @@ else
    else
       sample(host_width_c-1 downto 0) := (others=>'0');
       sample(log_type_t'length-1 downto 0) := log_type_status_c;
-      if task_launch_r/="00" or
-         sample(host_width_c+log_status_max_c-1 downto host_width_c) /=
-         log_status_last_r(host_width_c+log_status_max_c-1 downto host_width_c) then
+      if trace_first/="00000" or trace_gap_r='1' or task_launch_r/="00" or
+         sample(45 downto 44)/=log_status_last_r(45 downto 44) or
+         sample(33 downto 32)/=log_status_last_r(33 downto 32) or
+         (trace_compact_r='0' and sample(43 downto 34)/=log_status_last_r(43 downto 34)) then
          -- Log entry about change in status (transfer completion | pcore execution completion)
          log_wrreq <= '1';
       else
@@ -1079,6 +1084,8 @@ else
    -- A new task can be accepted while the same VM is still busy. Mark
    -- each launch in two reserved bits of timed records, including transfers.
    -- PRINT uses these bits for its format address and must stay unchanged.
+   -- A first-write pulse may coincide with a new issue or task launch.
+   sample(25 downto 21) := trace_first;
    sample(31 downto 30) := task_launch_r;
 end if;
 log_write <= sample;
@@ -1090,7 +1097,10 @@ end process;
 -- to 0x80001c0c controls the logger directly, outside the DP queue.
 log_enable_r <= not log_paused_r;
 log_wrreq2 <= log_wrreq and log_enable_r;
-trace_status <= x"5A33" & "00000" & trace_busy_r & '1' & log_enable_r &
+-- Bit 14 identifies this format. Bits 11 and 12 belong to older
+-- bitstreams with end markers. Allow the monitor pipeline to drain.
+trace_draining <= '1' when trace_busy_r='1' or trace_tail_r/="00000" else '0';
+trace_status <= x"5A33" & "01" & trace_compact_r & "00" & trace_draining & '1' & log_enable_r &
                 trace_wrapped_r & std_logic_vector(trace_count_r)
                 when LOG_ENABLED else x"5A330000";
 trace_capture <= '1' when bus_read_r='1' and rregno=register_dp_instruction_fifo_avail_c
@@ -1100,6 +1110,90 @@ trace_control <= '1' when bus_write_r='1' and wregno=register_dp_instruction_fif
 trace_clear <= '1' when trace_control='1' and bus_writedata_r(15 downto 0)=x"0001" else '0';
 
 GEN_LOG: IF LOG_ENABLED GENERATE
+    -- Observe the existing counters only. The cumulative count immediately
+    -- before dispatch is the position of this transfer's first write.
+    -- Streams 0/1: PCORE, 2/3: scratch, 4: DDR (both HARTs in order).
+    -- Only the newest waiting issue per stream is tracked. A newer issue
+    -- supersedes an unobserved start rather than sharing its marker.
+    first_write: for i in 0 to 4 generate
+        constant groups_c : integer := (dp_counter_t'length+2)/3;
+        subtype padded_t is unsigned(3*groups_c-1 downto 0);
+        signal issued, accepted, issued_r, target_r, actual_r, prev_r : dp_counter_t;
+        signal target_pad, prev_pad : padded_t;
+        signal equal_r : std_logic_vector(groups_c-1 downto 0);
+        signal capture_r, arm_r, waiting_r, moved_r : std_logic;
+    begin
+        local_pcore: if i<2 generate
+            issued <= pcore_sink_counter_r(i);
+            accepted <= pcore_sink_counter_in(i);
+        end generate;
+        local_sram: if i=2 or i=3 generate
+            issued <= sram_sink_counter_r(i-2);
+            accepted <= sram_sink_counter_in(i-2);
+        end generate;
+        shared_ddr: if i=4 generate
+            issued <= ddr_sink_counter_r;
+            accepted <= ddr_sink_counter_in;
+        end generate;
+
+        -- Isolate the counter loads and register three-bit comparisons
+        -- separately. No debug result feeds the issue or wait logic.
+        target_pad <= resize(target_r,padded_t'length);
+        prev_pad <= resize(prev_r,padded_t'length);
+        process(clock_in)
+        begin
+            if rising_edge(clock_in) then
+                issued_r <= issued;
+                actual_r <= accepted;
+                prev_r <= actual_r;
+                if capture_r='1' then
+                    target_r <= issued_r;
+                end if;
+                for j in 0 to groups_c-1 loop
+                    if prev_pad(3*j+2 downto 3*j)=target_pad(3*j+2 downto 3*j) then
+                        equal_r(j) <= '1';
+                    else
+                        equal_r(j) <= '0';
+                    end if;
+                end loop;
+                -- At most one vector advances the counter in one clock.
+                if actual_r(ddr_vector_depth_c downto 0)/=prev_r(ddr_vector_depth_c downto 0) then
+                    moved_r <= '1';
+                else
+                    moved_r <= '0';
+                end if;
+            end if;
+        end process;
+
+        -- Write accepted at T, counter sampled at T+1, comparison at
+        -- T+2, pulse at T+3, LOG record at T+4. GDB removes this offset.
+        process(clock_in,reset_in)
+        begin
+            if reset_in='0' then
+                capture_r <= '0';
+                arm_r <= '0';
+                waiting_r <= '0';
+                trace_first(i) <= '0';
+            elsif rising_edge(clock_in) then
+                capture_r <= '0';
+                if instruction_valid_r/="00" and instruction_r.dest_bus_id=i/2 and
+                   (i=4 or (i mod 2=0 and instruction_r.vm='0') or
+                           (i mod 2=1 and instruction_r.vm='1')) then
+                    capture_r <= '1';
+                end if;
+                arm_r <= capture_r;
+                trace_first(i) <= '0';
+                if waiting_r='1' and moved_r='1' and equal_r=(equal_r'range=>'1') then
+                    trace_first(i) <= '1';
+                    waiting_r <= '0';
+                end if;
+                if arm_r='1' then
+                    waiting_r <= '1';
+                end if;
+            end if;
+        end process;
+    end generate;
+
     process(clock_in, reset_in)
     begin
         if reset_in='0' then
@@ -1195,6 +1289,9 @@ GEN_LOG: IF LOG_ENABLED GENERATE
             trace_count_r <= (others=>'0');
             trace_unread_r <= (others=>'0');
             trace_wrapped_r <= '0';
+            trace_tail_r <= (others=>'0');
+            trace_compact_r <= '0';
+            trace_gap_r <= '0';
             trace_busy_r <= '0';
             trace_valid_r <= '0';
             snap_page_r <= "00";
@@ -1202,9 +1299,20 @@ GEN_LOG: IF LOG_ENABLED GENERATE
             snap_write_r <= (others=>'0');
             snap_count_r <= (others=>'0');
         elsif rising_edge(clock_in) then
+            -- The vector-add verifier needs the entire run in 127 records.
+            -- Compact capture suppresses only memory-busy-only changes.
+            if trace_control='1' and bus_writedata_r(15 downto 1)="000000000000010" then
+                trace_compact_r <= not bus_writedata_r(0);
+            end if;
+            trace_tail_r <= trace_tail_r(3 downto 0) & trace_busy_r;
+            if log_paused_r='1' then
+                trace_gap_r <= '1';
+            elsif print_indication_rr='0' then
+                trace_gap_r <= '0';
+            end if;
             -- Activity hint for bounded polling at a breakpoint. A stuck
             -- engine must never prevent a snapshot from being inspected.
-            if dp_fifo_empty='0' or valids/="00" or task_r='1' or
+            if trace_first/="00000" or dp_fifo_empty='0' or valids/="00" or task_r='1' or
                instruction_valid_r/="00" or instruction_valid_rr/="00" or
                fpu_busy_vm/="00" or print_indication_rr='1' or
                log_write(45 downto 32)/="00000000000000" then

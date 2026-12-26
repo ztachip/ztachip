@@ -1,0 +1,258 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+body {
+    background: var(--sheet);
+    overflow: hidden;
+    --line: var(--edge);
+}
+.row,
+header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+header {
+    justify-content: space-between;
+    margin-bottom: 16px;
+    min-height: 22px;
+    flex-wrap: wrap;
+}
+h2 {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+    margin: 0;
+}
+section {
+    min-height: 0;
+    flex: 1;
+    overflow: auto;
+}
+#settings {
+    padding: 14px 12px;
+}
+#config {
+    display: grid;
+    gap: 11px;
+}
+#config label {
+    display: grid;
+    grid-template-columns: 74px minmax(0, 1fr);
+    gap: 6px;
+    align-items: center;
+}
+#config select {
+    width: 100%;
+}
+#config select:disabled {
+    opacity: 0.62;
+}
+#buildActions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 14px;
+}
+#settings button {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    height: 31px;
+    padding: 0 10px;
+    font-weight: 500;
+}
+#buildActions button {
+    justify-content: center;
+}
+#settings svg {
+    width: 17px;
+    height: 17px;
+    flex: none;
+    stroke: currentColor;
+    stroke-width: 1.65;
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+#settings hr {
+    margin: 16px 0 12px;
+    border: 0;
+    border-top: 1px solid var(--edge);
+}
+.session {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 24px;
+    gap: 6px;
+    margin-bottom: 10px;
+}
+#runState {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+}
+#runState::before {
+    content: '';
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--signal, var(--muted));
+}
+#runState[data-phase="running"] {
+    --signal: var(--vscode-charts-green, #56c991);
+}
+#runState:is([data-phase="paused"], [data-phase="breakpoint"]) {
+    --signal: var(--vscode-charts-yellow, #eab85b);
+}
+#runState:is([data-phase="starting"], [data-phase="connecting"], [data-phase="loading"], [data-phase="restart"], [data-phase="stop"]) {
+    --signal: var(--vscode-progressBar-background, #60aff7);
+}
+@media (prefers-reduced-motion: no-preference) {
+    #runState:is([data-phase="running"], [data-phase="starting"], [data-phase="connecting"], [data-phase="loading"], [data-phase="restart"])::before {
+        animation: sessionPulse 1.6s ease-in-out infinite;
+    }
+}
+@keyframes sessionPulse {
+    50% { opacity: .46; }
+}
+#execution {
+    display: grid;
+    gap: 6px;
+}
+#execution button {
+    justify-content: flex-start;
+    white-space: normal;
+    text-align: left;
+}
+#execution kbd {
+    margin-left: auto;
+    font: 11px var(--vscode-font-family, sans-serif);
+    opacity: .75;
+    white-space: nowrap;
+}
+#break svg { color: var(--vscode-debugIcon-pauseForeground, #eab85b); }
+#debug svg, #run svg, #continue svg { color: var(--vscode-debugIcon-startForeground, #72ce92); }
+#stop svg { color: var(--vscode-debugIcon-stopForeground, #ef8585); }
+#restart svg { color: var(--vscode-debugIcon-restartForeground, #72ce92); }
+@media (max-width: 315px) {
+    #execution kbd { display: none; }
+}
+@media (max-width: 236px) {
+    #settings button { height: 40px; padding: 0 5px; gap: 5px; }
+    #buildActions { gap: 4px; }
+}
+#problem {
+    margin: 10px 0;
+    overflow-wrap: anywhere;
+    color: var(--vscode-errorForeground, #e99484);
+}
+.strip {
+    padding: 4px 8px;
+    color: var(--muted);
+    font-size: 12px;
+    height: 32px;
+    flex: none;
+}
+.strip button {
+    height: 24px;
+    padding: 2px 6px;
+}
+.flex {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+#serial {
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+}
+#serial .strip {
+    border-bottom: 1px solid var(--edge);
+}
+#rx {
+    display: block;
+    flex: 0 0 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: white;
+    box-shadow: 0 0 0 1px #0006;
+    opacity: 0;
+}
+#rx.receiving {
+    animation: receive 1s steps(1) infinite;
+}
+@keyframes receive {
+    0% { opacity: 1; }
+    50% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+    #rx.receiving {
+        opacity: 1;
+        animation: none;
+    }
+}
+#console {
+    flex: 1;
+    min-height: 0;
+    background: var(--bg);
+    padding: 5px 1px 5px 6px;
+    overflow: hidden;
+}
+#console .xterm {
+    height: 100%;
+}
+@media (max-width: 252px) {
+    #config label {
+        grid-template-columns: 65px minmax(0, 1fr);
+    }
+}
+section[aria-disabled='true'] {
+    filter: grayscale(1);
+    opacity: 0.55;
+}
+
+#boardTabs {
+    display: flex;
+    border-bottom: 1px solid var(--edge);
+    margin: -8px 0 14px;
+    gap: 12px;
+}
+#settings #boardTabs button, #settings #jtagPane .link {
+    padding: 0 3px;
+    color: var(--muted);
+    background: transparent;
+    border: none;
+    border-radius: 0;
+}
+#settings #boardTabs button[aria-selected="true"] {
+    color: var(--fg);
+    box-shadow: inset 0 -2px var(--accent);
+}
+#settings #jtagPane .link {
+    color: var(--link);
+    font-size: 12px;
+    height: 24px;
+}
+#settings #jtagPane .link:hover { text-decoration: underline; }
+#jtagPane label { display: grid; gap: 4px; margin: 0 0 12px; }
+#jtagPane :is(select, input) { width: 100%; }
+#jtagPane .hint, #fileName {
+    overflow-wrap: anywhere;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.55;
+    margin: 10px 0;
+}
+#jtagPane h2 + label { margin-top: 12px; }
+#fileName { font-family: var(--mono); margin: 0; color: var(--fg); }
+#jtagPane .row { margin: 0 0 12px; }
+#jtagPane #browse { margin-bottom: 12px; }
+#jtagPane #test { width: 100%; justify-content: center; }
+#jtagPane #testReport.failed { color: var(--vscode-errorForeground, #ff9286); }
+#binaryName { overflow-wrap: anywhere; color: var(--fg); font-family: var(--mono); }

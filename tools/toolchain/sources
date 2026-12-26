@@ -1,0 +1,5 @@
+# sha256  cache name  upstream archive. Keep the OpenOCD and Jim Tcl commits paired.
+ca37cf7626d1ad3504426056d501fe8755923c4cbb6305522f25726fbf03599f riscv.tar.gz https://github.com/ztachip/ztachip/releases/download/AI_agents/riscv.tar.gz
+285e141c36f88b2e9357654c5f77d1f8fb29cc25132698fe35bb30d787f38e87 py38.tar.gz https://github.com/astral-sh/python-build-standalone/releases/download/20241002/cpython-3.8.20%2B20241002-x86_64-unknown-linux-gnu-install_only.tar.gz
+9e84928436fe5fdc61c6f4953e3848ae30a33e8db0cac2c2801508f08dbcb6f4 ocd.tar.gz https://codeload.github.com/SpinalHDL/openocd_riscv/tar.gz/a0220ad302589de0e9ed41344ccf5a87118cf54b
+ecfc7e9139c3282a3a0a905b2e7f9726b6b88e03e1adf1f54d7637a5915744c4 jim.tar.gz https://codeload.github.com/msteveb/jimtcl/tar.gz/70b007b63669a709b0e8aef34a22658047815cc2

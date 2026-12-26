@@ -1,7 +1,8 @@
 JOBS ?= 4
 VERILATOR ?= verilator
-GDB ?= gdb-multiarch
-CROSS ?= riscv32-unknown-elf-
+include ../toolchain.mk
+GDB ?= $(SIM_GDB)
+CROSS ?= $(CROSS_BIN)
 DDR ?= --profile gen1
 HW := ../../HW
 CPU := $(HW)/riscv/xilinx_jtag/riscv.v
