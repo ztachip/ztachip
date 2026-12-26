@@ -1,218 +1,411 @@
 [&#8592; Home](index.md)
 
-# Getting started with ZTACHIP on the Arty A7-100T
+<div class="intro">
+<div>
+
+# Run ZTACHIP on the Arty A7-100T
 
 <a id="getting-started-with-ztachip-on-an-fpga"></a>
 <a id="getting-started-with-ztachip-on-an-fpga-or-pc"></a>
 <a id="getting-started-running-a-visionai-demo-on-artix-7-fpga"></a>
+<a id="getting-started-with-ztachip-on-the-arty-a7-100t"></a>
 
-Use **Visual Studio Code** to run camera demos on a **Digilent Arty A7-100T**. Choose [Bare metal](#5-run-bare-metal) for the built-in C++ demos or [MicroPython](#6-run-micropython) to run a script from the editor.
+**Start with the camera demo.** Watch the Arty detect objects, trace edges, mark corners and show motion on a VGA monitor. Leave Ethernet unplugged for this first run.
 
-<div style="border-left:4px solid #168276;background:#eef8f5;padding:12px 16px;border-radius:4px"><strong>First run?</strong> Follow steps 1–3. For a quick camera test, go straight to <a href="#6-run-micropython">MicroPython edge detection</a>. For the chatbot, set up <a href="#4-set-up-vlm-and-llm-files-with-tftp">TFTP</a> first.</div>
+Choose [Bare metal](#run-bare-metal) for the built-in C++ program or [MicroPython](#run-micropython) to run the same demo from a script.
 
-## 1. Install the software
+</div>
+<div class="photo">
+<img src="images/sim_pc_overview.png" width="410" alt="Sample four-view output with cat detections, edge outlines, corner points and motion.">
+<span>Sample output with two test images. Your board uses live video.</span>
+</div>
+</div>
 
+<div class="quick">
+
+**Already set up?** Open `~/ztachip` in VS Code, choose **Bare metal** and **FPGA**, then press `Ctrl+F5`.
+
+</div>
+
+## Setup
+
+### What you need
+
+- **Board** — [Digilent Arty A7-100T](https://digilent.com/shop/arty-a7-100t-artix-7-fpga-development-board/) and a Micro-USB data cable.
+- **Camera** — 18-pin OV7670 module with the [pinout shown below](#connect-the-board) and 18 jumper wires.
+- **Display** — [Pmod VGA](https://digilent.com/shop/pmod-vga-video-graphics-array/), VGA cable and monitor.
+- **Computer** — Ubuntu Desktop 24.04 LTS on x86-64, with internet access for installation. On Windows, you can run Ubuntu in [Oracle VirtualBox](https://www.virtualbox.org/).
+
+Reserve at least 6 GB for the toolchain, plus space for builds. If the board needs a new ZTACHIP design, you’ll also need [Vivado](Vivado.md). Only the [chatbot](#download-the-zuf-files) needs Ethernet and the two model files.
+
+### Install the tools
+
+<a id="1-install-the-software"></a>
 <a id="1-software-build-procedure"></a>
 <a id="33-download-and-build-openocd"></a>
 
-Use **Ubuntu Desktop 24.04 LTS, x86-64**, with internet access. Reserve at least 6 GB for the toolchain plus space for builds, models and Vivado. On Windows, you can run Ubuntu in [Oracle VirtualBox](https://www.virtualbox.org/wiki/Downloads). Run the commands below in Ubuntu Terminal.
+#### 1. Install Visual Studio Code first
 
-**1. Install VS Code first.** Download the [Linux x64 .deb](https://code.visualstudio.com/download) and save it as `code.deb` in Downloads.
+Download the [Linux x64 .deb from Microsoft](https://code.visualstudio.com/download) and save it as `code.deb` in `Downloads`. In Ubuntu, press `Ctrl+Alt+T` to open Terminal. If VS Code is installed, skip the line containing `code.deb`.
 
 ```bash
 sudo apt update
-sudo apt install git usbutils "$HOME/Downloads/code.deb"
+sudo apt install git usbutils curl
+sudo apt install "$HOME/Downloads/code.deb"
 code --install-extension ms-vscode.cpptools
 ```
 
-**2. Get ZTACHIP.** Keep the project on the Ubuntu disk, in your home folder.
+#### 2. Install ZTACHIP and enable USB access
+
+Keep the project in your Ubuntu home directory. Accept the missing Ubuntu packages when prompted. The installer downloads the RISC-V tools and sets up OpenOCD.
 
 ```bash
 cd ~
 git clone https://github.com/ztachip/ztachip.git
 cd ~/ztachip
-```
-
-**3. Install the tools and enable Arty USB access.** Accept the missing Ubuntu packages when prompted. Wait for `ZTACHIP toolchain ready`.
-
-```bash
 sudo ./install-toolchain.sh
 sudo ./tools/openocd/setup-usb.sh
 ./install-toolchain.sh --check
 ```
 
-You only need this setup once. Running the installer again replaces the toolchain under `/opt/ztachip`. Use `--check` alone to verify it. If the Arty is already connected, unplug and reconnect it to apply USB permissions.
+<div class="check">
 
-**4. Install the ZTACHIP extension and open the project.** Run these commands as your regular user.
+**Check the last lines.** Look for `OpenOCD with VexRiscv and FTDI OK`. Use `--check` to verify an existing installation. Running the installer again replaces the toolchain in `/opt/ztachip`.
+
+</div>
+
+#### 3. Install the ZTACHIP extension and open the project
+
+Use your regular account for VS Code. Open the root folder, `~/ztachip`.
 
 ```bash
+cd ~/ztachip
 code --install-extension ./tools/vscode/ztachip.vsix --force
 code .
 ```
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>5. Open the ZTACHIP panel.</strong> Trust the checkout if prompted. Select the chip icon on the left. You should see <strong>Project</strong>, <strong>Program</strong> and <strong>Target</strong>. If the icon is hidden, press <code>Ctrl+Shift+P</code> and choose <strong>ZTACHIP: Open Project Panel</strong>.</div>
-<img src="images/arty/chip.png" width="39" alt="ZTACHIP icon" style="border-radius:4px">
+<div class="action">
+<div><strong>Open ZTACHIP</strong> Trust the checkout if prompted. Click the chip icon on the left. The <strong>Project</strong> tab should show <strong>Program</strong> and <strong>Target</strong>.</div>
+<img src="images/arty/chip.png" width="38" alt="ZTACHIP">
 </div>
 
-## 2. Connect and program the Arty
+<details>
+<summary>The ZTACHIP icon is missing</summary>
 
-<a id="2-fpga-build-procedure"></a>
-<a id="31-preparing-the-hardware"></a>
-
-**1. Disconnect power.** Plug the [Pmod VGA](https://digilent.com/shop/pmod-vga-video-graphics-array/) into the two headers shown on the [Arty A7-100T](https://digilent.com/shop/arty-a7-artix-7-fpga-development-board/). Connect a VGA monitor. Wire the **18-pin OV7670 camera** to the other two headers.
-
-<div style="margin:12px 0 16px;text-align:center;color:#475569;font-size:14px">
-<img src="images/arty/board.jpg" width="304" alt="Arty A7-100T with the camera on the upper two headers, Pmod VGA on the lower two and USB at the bottom." style="display:block;margin:0 auto 4px;border-radius:7px">
-<span>Use the USB data cable for both program loading and the serial console.</span>
-</div>
-
-**2. Check every camera wire.** Match each yellow number on the Arty (left) to the same number on the camera (right). The photo shows the back of the camera. Check the pinout of your module before applying power.
-
-<div style="margin:12px 0 16px;text-align:center;color:#475569;font-size:14px">
-<img src="images/arty/wiring.png" width="810" alt="Matching wires 1 to 18 on the Arty headers and the back of the OV7670 camera module." style="display:block;margin:0 auto 4px;border-radius:7px">
-</div>
-
-**3. Connect the USB cable** to the Arty’s PROG/UART port and power the board. Select VGA on the monitor. If the matching ZTACHIP design is already loaded, continue to [Check the connection](#3-check-the-connection).
-
-<a id="23-build-and-flash-the-fpga-image"></a>
-
-<details open>
-<summary style="color:#0b4b81"><strong>First time with this board? Load the ZTACHIP design in Vivado.</strong></summary>
-
-The FPGA needs a hardware design before VS Code can load an app. Install [AMD Vivado](https://www.xilinx.com/support/download.html) with **Artix-7** support and cable drivers. Give Vivado access to the USB device.
-
-**A. Create the project.** In the Vivado **Tcl Console** on Linux, run the following commands once. To reopen it later, use `ztachip.xpr` in the same folder.
-
-```tcl
-cd [file normalize ~/ztachip/HW/examples/GHRD]
-set argv linux
-source create_project.tcl
-```
-
-If Vivado runs on Windows, use a Windows copy of the same checkout. Change the first line to `cd {C:/work/ztachip/HW/examples/GHRD}` using your own path and the second to `set argv {}`.
-
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>B. Select Run Synthesis.</strong> Find it in the Flow Navigator.</div>
-<img src="images/arty/synthesis.png" width="193" alt="Run Synthesis" style="border-radius:4px">
-</div>
-
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>C. Select Run Implementation.</strong> Confirm with <strong>OK</strong> when synthesis finishes.</div>
-<img src="images/arty/implement.png" width="199" alt="Run Implementation" style="border-radius:4px">
-</div>
-
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>D. Select Generate Bitstream.</strong> Confirm with <strong>OK</strong> when implementation finishes.</div>
-<img src="images/arty/bitstream.png" width="194" alt="Generate Bitstream" style="border-radius:4px">
-</div>
-
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>E. Select Open Hardware Manager.</strong> Confirm when the bitstream is ready.</div>
-<img src="images/arty/manager.png" width="235" alt="Open Hardware Manager" style="border-radius:4px">
-</div>
-
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>F. Select Open target.</strong> Choose <strong>Auto Connect</strong>. The device list should include <code>xc7a100t</code>.</div>
-<img src="images/arty/target.png" width="106" alt="Open target" style="border-radius:4px">
-</div>
-
-**G. Load the design.** Right-click the FPGA, choose **Program Device** and select `ztachip.runs/impl_1/main.bit` under `HW/examples/GHRD`. Confirm that programming succeeds and the **DONE** LED lights. Keep the board powered. Repeat this step after a power cycle.
-
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>Optional · Keep the design across power cycles.</strong> <strong>This overwrites the existing flash image.</strong> Use <strong>Add Configuration Memory Device</strong> to select the flash fitted to your board revision. Choose <strong>Program Configuration Memory Device</strong> with <code>ztachip.runs/impl_1/main.bin</code>. If missing, enable <code>-bin</code> under <strong>Project Settings → Bitstream</strong> and regenerate. After verification, select QSPI boot and power-cycle the board.</div>
-<img src="images/arty/flash.png" width="259" alt="Program Configuration Memory Device" style="border-radius:4px">
-</div>
+Press `Ctrl+Shift+P` and choose **ZTACHIP: Open Project Panel**. If it is missing, open Extensions with `Ctrl+Shift+X`. Check that ZTACHIP is enabled for this workspace, then run **Developer: Reload Window** from the Command Palette.
 
 </details>
 
-## 3. Check the connection
+### Connect the board
 
+<a id="2-connect-and-program-the-arty"></a>
+<a id="31-preparing-the-hardware"></a>
+
+<div class="pair">
+<div>
+
+**Disconnect power before wiring.** Use the printed labels on the Arty to identify the four Pmod headers.
+
+**1. Connect the display.** Plug the Pmod VGA across **JA and JB**. Attach the VGA cable to your monitor and select the VGA input.
+
+**2. Connect the camera.** Use **JC and JD**. Follow the numbered photo below. Check module orientation and power pins before applying power.
+
+**3. Attach USB.** Connect the Arty’s **PROG/UART** port to the computer with a data cable. It carries both the application download and the serial console.
+
+Keep **Ethernet unplugged** for the first run.
+
+</div>
+<div class="photo">
+<img src="images/arty/board.jpg" width="266" alt="Camera wired to the upper headers, VGA attached to the lower headers and USB plugged in below the Arty.">
+</div>
+</div>
+
+<div class="photo">
+<img src="images/arty/wiring.png" width="856" alt="Matching points for all 18 wires on the Arty camera headers and the back of the OV7670 module.">
+<span>Match each yellow number on the Arty (left) with the same number on the back of the camera (right). The numbers identify wires. Check that your module has this pinout.</span>
+</div>
+
+<a id="2-fpga-build-procedure"></a>
+<a id="23-build-and-flash-the-fpga-image"></a>
+
+<div class="route">
+
+#### Is the ZTACHIP design already on the FPGA?
+
+**New board or a different design?** [Build and program the FPGA in Vivado](Vivado.md), then return to the connection check below. Vivado installs the hardware design. VS Code loads the application.
+
+**Already programmed?** Power on the Arty. If you saved ZTACHIP in flash, the board loads it automatically. Check that the **DONE** LED lights, then continue below.
+
+</div>
+
+### Check the connection
+
+<a id="3-check-the-connection"></a>
 <a id="3-running-the-demos"></a>
 <a id="32-open-the-serial-port"></a>
 <a id="34-launch-openocd"></a>
 
-**1. In Vivado, close the hardware target.** Close any other serial terminal. Keep the cable plugged in. In VirtualBox, attach the Digilent USB device to Ubuntu. Check that Ubuntu sees it.
+Close the hardware target in Vivado and any serial terminal using the board. Leave USB connected. In VirtualBox, attach the Digilent USB device to the Ubuntu guest. In Ubuntu Terminal, run the following check.
 
 ```bash
 lsusb -d 0403:6010
 ```
 
-Look for a line containing `0403:6010`. If nothing appears, check the USB data cable and USB passthrough before continuing.
+A line containing `0403:6010` confirms that Ubuntu sees the adapter. If the command prints nothing, [check USB access](#troubleshooting).
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>2. Choose the board in Project.</strong> Set <strong>Program</strong> to <strong>Bare metal</strong> and <strong>Target</strong> to <strong>FPGA</strong>. The <strong>JTAG</strong> tab appears.</div>
-<img src="images/arty/config.png" width="270" alt="Program set to Bare metal and Target set to FPGA" style="border-radius:4px">
+<div class="pair">
+<div>
+
+<div class="action">
+<div><strong>1. Select FPGA</strong> In <strong>ZTACHIP → Project</strong>, choose <strong>Bare metal</strong> and set <strong>Target</strong> to <strong>FPGA</strong>. The <strong>JTAG</strong> tab appears.</div>
+<img src="images/arty/config.png" width="265" alt="Bare metal on FPGA">
 </div>
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>3. Open JTAG.</strong> Keep <strong>ZTACHIP · Digilent</strong>, <strong>Auto</strong> for the adapter, <strong>30 MHz</strong> for the clock and <strong>Auto</strong> for UART. If several boards appear, select yours by serial number.</div>
-<img src="images/arty/jtabs.png" width="52" alt="JTAG tab" style="border-radius:4px">
+<div class="action">
+<div><strong>2. Open JTAG</strong> Keep <strong>ZTACHIP · Digilent</strong>, <strong>Auto</strong> for the adapter, <strong>30 MHz</strong> for the clock and <strong>Auto</strong> for UART. With multiple boards, choose yours by serial number.</div>
+<img src="images/arty/jtabs.png" width="54" alt="JTAG tab">
 </div>
 
-<div style="margin:12px 0 16px;text-align:center;color:#475569;font-size:14px">
-<img src="images/arty/jtag.png" width="318" alt="Example JTAG settings for the Digilent adapter and UART with automatic OpenOCD." style="display:block;margin:0 auto 4px;border-radius:7px">
-<span>Example serial port /dev/ttyUSB1 at 115200 baud, 8N1. Your port may differ.</span>
+<div class="action">
+<div><strong>3. Click Test connection</strong> VS Code starts OpenOCD automatically. The test reads the program counter (PC) and can pause a running application.</div>
+<img src="images/arty/test.png" width="255" alt="Test connection">
 </div>
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>4. Click Test connection.</strong> VS Code starts OpenOCD automatically. Look for <code>Connected to</code> and a RISC-V program counter value. This test can reset or halt the board.</div>
-<img src="images/arty/test.png" width="257" alt="Test connection" style="border-radius:4px">
+<div class="action">
+<div><strong>4. Return to Project</strong> Continue when you see <strong>Connected to</strong> followed by an address and a <strong>PC</strong> value.</div>
+<img src="images/arty/project.png" width="62" alt="Project tab">
 </div>
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>5. Return to Project.</strong> For the chatbot, continue with <a href="#4-set-up-vlm-and-llm-files-with-tftp">TFTP</a>. For a camera test without models, skip to <a href="#6-run-micropython">MicroPython</a>.</div>
-<img src="images/arty/project.png" width="66" alt="Project tab" style="border-radius:4px">
+</div>
+<div class="photo">
+<img src="images/arty/jtag.png" width="295" alt="Default JTAG settings for the Digilent Arty, including automatic UART selection.">
+<span>The serial port name may differ on your computer.</span>
+</div>
 </div>
 
-**If the test fails**, check that the Arty still has the ZTACHIP design loaded. Close any manually started OpenOCD instance. For `LIBUSB_ERROR_ACCESS`, repeat the USB setup in [step 1](#1-install-the-software), then reconnect the board. Reload `main.bit` if it lost power.
+## First example
 
-## 4. Set up VLM and LLM files with TFTP
+### Run bare metal
 
+<a id="5-run-bare-metal"></a>
+<a id="36-upload-the-software-image-with-gdb"></a>
+<a id="361-bare-metal-mode"></a>
+<a id="37-start-the-image-transfer"></a>
+
+The quickest way to see the camera working is to run the built-in C++ demo. There’s no script to load. The program starts in [SW/src/main.cpp](../SW/src/main.cpp).
+
+<div class="action">
+<div><strong>1. Check the project settings</strong> <strong>Program</strong> should be <strong>Bare metal</strong> and <strong>Target</strong> should be <strong>FPGA</strong>.</div>
+<img src="images/arty/config.png" width="265" alt="Bare metal on FPGA">
+</div>
+
+<div class="action">
+<div><strong>2. Click Run Without Debugging</strong> Or press <code>Ctrl+F5</code>. VS Code builds the application, loads it over USB and starts it. Wait for <strong>Running</strong>.</div>
+<img src="images/arty/run.png" width="259" alt="Run Without Debugging">
+</div>
+
+<div class="check">
+
+**Look at the VGA monitor.** You may see `Download models. Please wait...`. With Ethernet disconnected, the program skips the chatbot after the request times out and goes straight to the four-view demo.
+
+</div>
+
+<div class="result">
+<div class="photo">
+<img src="images/arty/monitor.jpg" width="319" alt="Four camera tiles on the VGA monitor during the bare-metal demo.">
+<span>Four views on the Arty’s VGA output.</span>
+</div>
+<div>
+
+**Top left** — Object detection. Recognized objects get boxes and labels.
+
+**Top right** — Edge detection. Outlines appear in white.
+
+**Bottom left** — Harris corners. Look for marks on sharp corners.
+
+**Bottom right** — Optical flow. Wave a hand to see motion. A still scene can look black.
+
+</div>
+</div>
+
+<div class="action">
+<div><strong>3. Try the individual views</strong> Press and release any user button, <strong>BTN0</strong> through <strong>BTN3</strong>, to cycle through object detection, edges, corners and optical flow. With Ethernet unplugged, the cycle returns to four views after skipping the chatbot.</div>
+<img src="images/arty/buttons.png" width="96" alt="Arty user buttons">
+</div>
+
+<div class="action">
+<div><strong>4. Click Stop Running</strong> End the VS Code session before switching programs. The board can continue running until you load the next application.</div>
+<img src="images/arty/stop.png" width="259" alt="Stop Running">
+</div>
+
+<details>
+<summary>Where are Build and the C++ source?</summary>
+
+<div class="action">
+<div><strong>Build without running</strong> Click <strong>Build</strong> in <strong>Project</strong>. Look for <strong>SUCCESS</strong> in <strong>Terminal</strong>. If it reports <strong>FAILED</strong>, start with the first error in that window.</div>
+<img src="images/arty/build.png" width="126" alt="Build">
+</div>
+
+Open [SW/src/vision_ai.cpp](../SW/src/vision_ai.cpp) to see how the demo generates each view.
+
+<div class="photo">
+<img src="images/arty/bare-metal.png" width="860" alt="Bare metal and FPGA selected in the ZTACHIP panel beside the C++ entry point in VS Code.">
+</div>
+
+</details>
+
+### Run MicroPython
+
+<a id="6-run-micropython"></a>
+<a id="15-micropython-integration-recommended"></a>
+<a id="362-micropython-mode-recommended"></a>
+
+Run the same four views with [advanced_example.py](../micropython/examples/advanced_example.py). Keep the camera and monitor connected. You can use the same FPGA design and leave Ethernet unplugged.
+
+<div class="action">
+<div><strong>1. Choose MicroPython</strong> In <strong>Project</strong>, change <strong>Program</strong> to <strong>MicroPython</strong>. Keep <strong>Target</strong> on <strong>FPGA</strong>.</div>
+<img src="images/arty/micro.png" width="265" alt="MicroPython on FPGA">
+</div>
+
+<div class="action">
+<div><strong>2. Click Run Without Debugging</strong> The first build downloads the MicroPython source. Wait for <strong>Running</strong>.</div>
+<img src="images/arty/run.png" width="259" alt="Run Without Debugging">
+</div>
+
+<div class="action">
+<div><strong>3. Find the prompt</strong> Open <strong>ZTA Serial</strong> in the bottom panel. Click inside it and press <code>Enter</code> once if needed. Wait for <code>&gt;&gt;&gt;</code>.</div>
+<img src="images/arty/serial-tab.png" width="101" alt="ZTA Serial tab">
+</div>
+
+<div class="action"><div><strong>4. Copy the whole script</strong> In VS Code, press <code>Ctrl+P</code>. Enter <code>micropython/examples/advanced_example.py</code> and press <code>Enter</code>. Click in the editor, then press <code>Ctrl+A</code> and <code>Ctrl+C</code>.</div></div>
+
+<div class="action">
+<div><strong>5. Click Paste &amp; Run</strong> The button is at the top right of <strong>ZTA Serial</strong>. The script runs on the board as soon as the transfer finishes.</div>
+<img src="images/arty/paste.png" width="96" alt="Paste & Run">
+</div>
+
+<div class="check">
+
+**Check the VGA monitor.** You should see the same four views as in Bare metal. Move something in front of the camera to check the motion view.
+
+</div>
+
+<div class="photo">
+<img src="images/arty/micropython.png" width="890" alt="VS Code showing advanced_example.py open, MicroPython running on FPGA and the Paste and Run button above an empty serial prompt.">
+<span>Copy from the editor above. Send the script from ZTA Serial below.</span>
+</div>
+
+<div class="action">
+<div><strong>6. Return to the prompt</strong> Press a user button once. The script exits and <code>&gt;&gt;&gt;</code> returns. You can edit and resend the script without rebuilding MicroPython.</div>
+<img src="images/arty/buttons.png" width="96" alt="Arty user buttons">
+</div>
+
+<div class="action">
+<div><strong>7. End the session</strong> Click <strong>Stop Running</strong> before switching back to Bare metal.</div>
+<img src="images/arty/stop.png" width="259" alt="Stop Running">
+</div>
+
+<details>
+<summary>How to send the script with the keyboard</summary>
+
+Click in **ZTA Serial** at `>>>`. Press `Ctrl+E` and wait for `===`. Paste the script, then press `Ctrl+D` to execute it. Press `Ctrl+C` to cancel paste mode.
+
+</details>
+
+## Advanced example
+
+### Download the ZUF files
+
+<a id="4-set-up-vlm-and-llm-files-with-tftp"></a>
 <a id="35-demo-preparation"></a>
 
-The chatbot uses a **large language model (LLM)** for text and a **vision-language model (VLM)** for camera questions. Bare metal and MicroPython use the same two files. Skip this section for [edge detection](#6-run-micropython).
+**Ask the board about a camera image.** The Bare metal chatbot uses a language model for text and a vision encoder to interpret the picture. The FPGA loads both files over Ethernet. Use the prebuilt SmolVLM2-256M files from the [VLM_SUPPORT release on GitHub](https://github.com/ztachip/ztachip/releases/tag/VLM_SUPPORT).
 
-**1. Generate the files once.** Use 64-bit Python 3.12 in Ubuntu and a fresh `generated` folder. The generator downloads the pinned SmolVLM2-256M checkpoint. For a local checkpoint, see the [model instructions](../SW/apps/llm/models/README.md).
+**Download both files** to `~/Downloads` on Ubuntu. Keep the names and capitalization exactly as shown. You can also find these links under **Assets** on the release page.
+
+<div class="downloads">
+<a href="https://github.com/ztachip/ztachip/releases/download/VLM_SUPPORT/TEXT_ZTA.ZUF"><strong>TEXT_ZTA.ZUF</strong><span>Language model (LLM) and tokenizer</span><small>121,099,489 bytes</small></a>
+<a href="https://github.com/ztachip/ztachip/releases/download/VLM_SUPPORT/VISION_ZTA_Z.ZUF"><strong>VISION_ZTA_Z.ZUF</strong><span>Vision encoder and projector for the VLM</span><small>105,502,337 bytes</small></a>
+</div>
+
+<details>
+<summary>Download both files from Ubuntu Terminal instead</summary>
 
 ```bash
-sudo apt install python3-venv
-cd ~/ztachip/SW/apps/llm/models
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -r requirements.txt
-python generate_zuf.py --out-dir generated --embedding INT8 --fp16-subnormals off
+mkdir -p ~/Downloads
+cd ~/Downloads
+release=https://github.com/ztachip/ztachip/releases/download/VLM_SUPPORT
+curl -fLO "$release/TEXT_ZTA.ZUF"
+curl -fLO "$release/VISION_ZTA_Z.ZUF"
 ```
 
-**2. Connect Ethernet.** Leave USB connected. Run a separate Ethernet cable from the Arty to a dedicated network port on the computer serving the files. In that port’s IPv4 settings, choose **Manual**.
+</details>
 
-| Device | IPv4 address | Setting |
+<details>
+<summary>Verify the downloads or use a local model checkpoint</summary>
+
+Run this check on Ubuntu. Both filenames should report `OK`. If either fails, download that file again before starting TFTP.
+
+```bash
+cd ~/Downloads
+sha256sum -c <<'ZUF'
+e1f83c78d6ea15be695d6ca4af1de8f10d7f127a1ae6fbb40b96df185c5b1d44  TEXT_ZTA.ZUF
+4db3efdb5718723a9892661557a77899a36d8268f767b2c13586032523cda66c  VISION_ZTA_Z.ZUF
+ZUF
+```
+
+To build the files yourself from SmolVLM2-256M, follow the [ZUF generator instructions](../SW/apps/llm/models/README.md). Use `--target zta` and `--verify-known` for the reference model. Copy the two ZUF outputs from `SW/apps/llm/models/generated/` to `~/Downloads`.
+
+</details>
+
+### Start the TFTP server
+
+The Arty uses **USB** to load the program and **Ethernet** to fetch the two model files from a TFTP file server. Leave both cables connected during the chatbot demo.
+
+#### 1. Set the computer’s Ethernet address
+
+Connect the Arty directly to a dedicated wired port on your computer. In Ubuntu, open **Settings → Network** and click the gear beside **Wired**. Open **IPv4**. Select **Manual**, enter the address and netmask below, leave the gateway blank and apply. Reconnect the wired interface.
+
+| Device | IPv4 address | How to set it |
 | --- | --- | --- |
-| TFTP computer | `10.10.10.10` | Mask `255.255.255.0`, no gateway |
-| Arty | `10.10.10.99` | Set by the demo firmware |
+| TFTP computer | `10.10.10.10` | Netmask `255.255.255.0` (prefix `/24`) |
+| Arty A7 | `10.10.10.99` | Already set by the demo firmware |
 
-If the Windows host serves the files, set the address on Windows. If Ubuntu serves them in a VM, bridge the VM’s network adapter to that Ethernet port and set the address inside Ubuntu. Only the server should own `10.10.10.10`.
+<details>
+<summary>Using Windows with an Ubuntu VM or an existing TFTP server?</summary>
 
-**3. Put both files directly in the TFTP root.** Keep the exact names and case. Configure your TFTP server to listen on `10.10.10.10` and allow TFTP on this private link.
+Choose **one** computer to serve the files.
 
-| File in `generated/` | What it contains |
-| --- | --- |
-| `TEXT_ZTA.ZUF` | Language model and tokenizer |
-| `VISION_ZTA_Z.ZUF` | Vision encoder and projector |
+- **Ubuntu guest** — bridge a network adapter to the physical Ethernet port. Assign `10.10.10.10` inside Ubuntu and continue below.
+- **Windows host** — assign `10.10.10.10` to the Windows Ethernet port. Bind your TFTP server to that address and place both files directly in its download folder. Keep the Digilent USB device attached to Ubuntu for VS Code.
 
-<details open>
-<summary style="color:#0b4b81"><strong>Ubuntu example · Start a temporary TFTP server</strong></summary>
+If a server is already running, skip the Ubuntu server commands. Allow TFTP on the private link and use a server that supports large file transfers with block number rollover.
 
-If you need a server, run these commands in the same terminal. Find the Ethernet interface with address `10.10.10.10/24`.
+</details>
+
+#### 2. Put both files in the server’s root folder
+
+On Ubuntu, run these commands once with internet access. The server will expose only the files in `/srv/tftp/ztachip`.
 
 ```bash
 sudo apt install dnsmasq-base
 sudo install -d -m 755 /srv/tftp/ztachip
-sudo install -m 644 generated/TEXT_ZTA.ZUF generated/VISION_ZTA_Z.ZUF /srv/tftp/ztachip/
+cd ~/Downloads
+sudo install -m 644 TEXT_ZTA.ZUF VISION_ZTA_Z.ZUF /srv/tftp/ztachip/
+ls -l /srv/tftp/ztachip
+```
+
+Check that both filenames and sizes match the [downloads](#download-the-zuf-files). The board requests these names directly, with no subfolder.
+
+#### 3. Start the server before running the chatbot
+
+Find the interface with address `10.10.10.10/24`. Its name appears in the first column.
+
+```bash
 ip -br -4 address
 ```
 
-Replace `enp3s0` below with that interface name. This starts only the file service on the selected interface.
+Replace `enp3s0` in the first line with that interface name. Run this block each time you need to start the server.
 
 ```bash
 IFACE=enp3s0
@@ -221,126 +414,97 @@ sudo dnsmasq --keep-in-foreground --conf-file=/dev/null --port=0 \
   --enable-tftp="$IFACE" --tftp-root=/srv/tftp/ztachip
 ```
 
-</details>
+<div class="check">
 
-**4. Keep the server running.** Leave its terminal open while using the chatbot. During startup, look for requests from `10.10.10.99` for both filenames. A brief first request reads the file header. If you see “file not found”, check the folder and capitalization.
+**Leave this terminal open.** An idle server waits for the Arty. When you launch the chatbot, look for requests from `10.10.10.99`. Press `Ctrl+C` in this terminal when you’re finished with the server.
 
-## 5. Run Bare metal
+</div>
 
-<a id="36-upload-the-software-image-with-gdb"></a>
-<a id="361-bare-metal-mode"></a>
-<a id="37-start-the-image-transfer"></a>
+### Use the chatbot
+
 <a id="38-run-the-program"></a>
 
-The C++ application starts with the chatbot. Start the [TFTP server](#4-set-up-vlm-and-llm-files-with-tftp) first to try it. If the model download fails, the program advances to the camera demos after the timeout.
+Keep Ethernet connected and the [TFTP server](#start-the-tftp-server) running.
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>1. Choose Bare metal and FPGA.</strong> In <strong>ZTACHIP → Project</strong>, check both fields. To see the entry point, press <code>Ctrl+P</code> and open <code>SW/src/main.cpp</code>.</div>
-<img src="images/arty/config.png" width="270" alt="Program set to Bare metal and Target set to FPGA" style="border-radius:4px">
+<div class="action">
+<div><strong>1. Return to Bare metal</strong> Stop any active session. Select <strong>Bare metal</strong> and <strong>FPGA</strong> in <strong>Project</strong>.</div>
+<img src="images/arty/config.png" width="265" alt="Bare metal on FPGA">
 </div>
 
-<div style="margin:12px 0 16px;text-align:center;color:#475569;font-size:14px">
-<img src="images/arty/bare-metal.png" width="858" alt="VS Code showing the ZTACHIP Project panel set to Bare metal and FPGA beside SW/src/main.cpp." style="display:block;margin:0 auto 4px;border-radius:7px">
+<div class="action">
+<div><strong>2. Click Run Without Debugging</strong> The chatbot starts first. This time, the board should find both files on the server.</div>
+<img src="images/arty/run.png" width="259" alt="Run Without Debugging">
 </div>
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>2. Click Build.</strong> Wait for <strong>SUCCESS</strong> in the VS Code <strong>Terminal</strong>. If you see <strong>FAILED</strong>, fix the first error before continuing.</div>
-<img src="images/arty/build.png" width="127" alt="Build" style="border-radius:4px">
+Watch **ZTA Serial** for `Loading model file VISION_ZTA_Z.ZUF` and `Loading model file TEXT_ZTA.ZUF`. The transfer counters show progress. Wait for the blinking cursor on the VGA monitor.
+
+<div class="action">
+<div><strong>3. Ask a text question</strong> Click in <strong>ZTA Serial</strong> and type <code>What is a robot?</code>. Press <code>Enter</code> and read the answer on the monitor.</div>
+<img src="images/arty/serial-tab.png" width="101" alt="ZTA Serial tab">
 </div>
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>3. Click Run Without Debugging.</strong> The shortcut is <code>Ctrl+F5</code>. Watch <strong>Loading</strong> change to <strong>Running</strong>. The VGA monitor shows <code>Download models. Please wait...</code> while the board fetches the files.</div>
-<img src="images/arty/run.png" width="262" alt="Run Without Debugging" style="border-radius:4px">
+#### Ask about an image
+
+Point the camera at an object. Type `$IMAGE` on a line by itself in ZTA Serial and press `Enter`.
+
+Wait for **Ask something about the image** on the monitor. Enter `What do you see?` and press `Enter`.
+
+<div class="note">
+
+**Wait for the cursor before typing.** Any keystroke during image processing or answer generation cancels the operation. Follow-up questions reuse the captured image. Enter `$IMAGE` again to take a new picture.
+
 </div>
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>4. Try the chatbot.</strong> When the chatbot is ready, click <strong>ZTA Serial</strong> in the bottom panel. Type <code>What is a robot?</code> and press <code>Enter</code>. Watch the VGA monitor for the answer.</div>
-<img src="images/arty/serial-tab.png" width="95" alt="ZTA Serial tab" style="border-radius:4px">
+<div class="action">
+<div><strong>Return to the camera demo</strong> Press and release a user button to see the four views again. <a href="https://www.youtube.com/watch?v=032UpIU4tdA">Watch the demo video</a>.</div>
+<img src="images/arty/buttons.png" width="96" alt="Arty user buttons">
 </div>
 
-**5. Ask about the camera image.** Point the camera at an object. Type `$IMAGE` in ZTA Serial and press `Enter`. Wait for **Ask something about the image** on the monitor. Then enter `What do you see?` and press `Enter`.
+## Help
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>6. Switch demos.</strong> Press and release any of the four white pushbuttons on the Arty. From the chatbot, one press opens the four-view display. Press again to cycle through object detection, edge detection, Harris corners, optical flow and back to the chatbot.</div>
-<img src="images/arty/buttons.png" width="96" alt="Arty pushbuttons BTN0 to BTN3" style="border-radius:4px">
-</div>
+### Troubleshooting
 
-<div style="margin:12px 0 16px;text-align:center;color:#475569;font-size:14px">
-<img src="images/arty/monitor.jpg" width="310" alt="VGA monitor showing four simultaneous views of a camera scene." style="display:block;margin:0 auto 4px;border-radius:7px">
-<span>The four-view demo on a VGA monitor.</span>
-</div>
+<details>
+<summary>Ubuntu cannot find the board or reports LIBUSB_ERROR_ACCESS</summary>
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>7. Click Stop Running.</strong> End the VS Code session before switching to MicroPython.</div>
-<img src="images/arty/stop.png" width="262" alt="Stop Running" style="border-radius:4px">
-</div>
+If `lsusb -d 0403:6010` prints nothing, check board power and the USB **data** cable. In VirtualBox, select **Devices → USB** and attach the Digilent device to Ubuntu.
 
-## 6. Run MicroPython
+For `LIBUSB_ERROR_ACCESS`, run `sudo ./tools/openocd/setup-usb.sh` from `~/ztachip`. Reconnect USB or reattach the device to the guest. If the board lost power, wait for the **DONE** LED to light.
 
-<a id="15-micropython-integration-recommended"></a>
-<a id="362-micropython-mode-recommended"></a>
+</details>
 
-Load the interpreter once per session. You can then run different scripts without rebuilding the firmware.
+<details>
+<summary>Test connection fails, or loading stops</summary>
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>1. Choose MicroPython and FPGA.</strong> In <strong>ZTACHIP → Project</strong>, change <strong>Program</strong> to <strong>MicroPython</strong> and keep <strong>Target</strong> on <strong>FPGA</strong>.</div>
-<img src="images/arty/micro.png" width="270" alt="Program set to MicroPython and Target set to FPGA" style="border-radius:4px">
-</div>
+Close Vivado’s hardware target and any manually started OpenOCD instance. A lit DONE LED confirms configuration but cannot identify the design. Confirm that the matching [ZTACHIP bitstream](Vivado.md) is loaded. In **JTAG**, select **Open last OpenOCD log**, then retry **Test connection**. If the processor no longer responds, power-cycle the board and reload the design as needed.
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>2. Click Build.</strong> The first build downloads the MicroPython source. Wait for <strong>SUCCESS</strong> in <strong>Terminal</strong>.</div>
-<img src="images/arty/build.png" width="127" alt="Build" style="border-radius:4px">
-</div>
+</details>
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>3. Click Run Without Debugging.</strong> Wait for <strong>Running</strong>.</div>
-<img src="images/arty/run.png" width="262" alt="Run Without Debugging" style="border-radius:4px">
-</div>
+<details>
+<summary>ZTA Serial is missing or there is no prompt</summary>
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>4. Open ZTA Serial.</strong> Look for the <code>&gt;&gt;&gt;</code> prompt. If the tab is hidden, press <code>Ctrl+Shift+P</code> and choose <strong>ZTACHIP: Open Serial</strong>. Press <code>Enter</code> once if needed.</div>
-<img src="images/arty/serial-tab.png" width="95" alt="ZTA Serial tab" style="border-radius:4px">
-</div>
+Wait for **Running**. Press `Ctrl+Shift+P` and select **ZTACHIP: Open Serial**. Close any other terminal using the board’s serial port. Check **JTAG → UART port** and choose **Auto** for a single Arty. The board uses 115200 baud, 8N1, no flow control. Only MicroPython shows `>>>`. Click inside the terminal and press `Enter`.
 
-**5. Check the interpreter.** Copy both lines below to the clipboard.
+</details>
 
-```python
-import zta
-print("ZTACHIP is ready")
-```
+<details>
+<summary>The monitor is blank or the edges do not move</summary>
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>Click Paste &amp; Run.</strong> The button is at the upper right of <strong>ZTA Serial</strong>. Expect <code>ZTACHIP is ready</code> followed by a new <code>&gt;&gt;&gt;</code> prompt.</div>
-<img src="images/arty/paste.png" width="94" alt="Paste &amp; Run" style="border-radius:4px">
-</div>
+Check the VGA input on the monitor. In MicroPython, confirm you sent the whole script using **Paste & Run**. The `>>>` prompt by itself does not start the camera. With power disconnected, [check the Pmod locations and camera wiring](#connect-the-board).
 
-<div style="margin:12px 0 16px;text-align:center;color:#475569;font-size:14px">
-<img src="images/arty/micropython.png" width="880" alt="MicroPython selected for the FPGA, with edge_detection.py open and example output in ZTA Serial." style="display:block;margin:0 auto 4px;border-radius:7px">
-<span>Example session with the script in the editor and the board’s prompt below it.</span>
-</div>
+</details>
 
-**6. Open the edge detection example.** Press `Ctrl+P`, enter `micropython/examples/edge_detection.py` and press `Enter`. In the editor, use `Ctrl+A` then `Ctrl+C` to copy the entire script.
+<details>
+<summary>The chatbot skips to camera demos or reports “Could not load model file”</summary>
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>7. Click Paste &amp; Run in ZTA Serial.</strong> The VGA monitor should show live outlines and the processing time in milliseconds. Move an object in front of the camera and watch the edges move.</div>
-<img src="images/arty/paste.png" width="94" alt="Paste &amp; Run" style="border-radius:4px">
-</div>
+Check the [server terminal](#start-the-tftp-server). No requests usually means the wrong network interface, a blocked transfer or a disconnected cable. For a missing file, check that the two original filenames are directly in the TFTP root. For a transfer that always stops partway through, check large-file support.
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>8. Return to the prompt.</strong> Press and release a white Arty pushbutton. Wait for <code>&gt;&gt;&gt;</code> before sending another script.</div>
-<img src="images/arty/buttons.png" width="96" alt="Arty pushbuttons BTN0 to BTN3" style="border-radius:4px">
-</div>
+The board first reads a short header, then requests the whole file. Some servers report that first request as aborted. Check that the full transfer follows and that the chatbot reaches its prompt.
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>9. Optional · Run the chatbot.</strong> Start <a href="#4-set-up-vlm-and-llm-files-with-tftp">TFTP</a>. Open <code>micropython/examples/chatbot.py</code>, copy the whole script and click <strong>Paste &amp; Run</strong>. After the models load, enter a question in <strong>ZTA Serial</strong> or type <code>$IMAGE</code> and press <code>Enter</code>. This script describes the picture automatically.</div>
-<img src="images/arty/paste.png" width="94" alt="Paste &amp; Run" style="border-radius:4px">
-</div>
+</details>
 
-<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:14px 0">
-<div style="flex:1 1 310px;min-width:0"><strong>10. Click Stop Running.</strong> This disconnects the serial port. The program continues running on the board.</div>
-<img src="images/arty/stop.png" width="262" alt="Stop Running" style="border-radius:4px">
-</div>
+#### Next time
 
-**To paste manually**, click inside ZTA Serial at `>>>`. Press `Ctrl+E`. When `===` appears, paste the script and press `Ctrl+D` to run it. Use `Ctrl+C` to cancel paste mode.
+Power on the Arty, [check the DONE LED](Vivado.md#check-startup) and run `code ~/ztachip` in Ubuntu Terminal. Start TFTP only if you’re using the chatbot. Choose the program in VS Code and click **Run Without Debugging**. VS Code builds any changed files first.
 
-See the [MicroPython user guide](../micropython/MicropythonUserGuide.md) for more examples and [AI-assisted development](AI.md) for the development workflow.
+[MicroPython guide](../micropython/MicropythonUserGuide.md) · [AI-assisted application development](AI.md)

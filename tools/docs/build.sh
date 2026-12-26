@@ -12,6 +12,7 @@ python3 tools/docs/mdhtml.py Documentation/html \
     Documentation/index.md \
     Documentation/AI.md \
     Documentation/GettingStarted.md \
+    Documentation/Vivado.md \
     Documentation/Overview.md \
     Documentation/HardwareDesign.md \
     Documentation/ztachip_programmer_guide.md \

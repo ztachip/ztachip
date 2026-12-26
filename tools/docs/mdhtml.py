@@ -17,6 +17,7 @@ import os
 import shutil
 import re
 import sys
+from pathlib import Path
 from urllib.parse import quote
 
 # ------------------------------------------------------------------- style ----
@@ -78,7 +79,7 @@ def slug(title):
 
 
 # ------------------------------------------------------------------ blocks ----
-def render(md):
+def render(md, label_code=False):
     out, i, lines = [], 0, md.split('\n')
     while i < len(lines):
         line = lines[i]
@@ -92,7 +93,8 @@ def render(md):
                 i += 1
             i += 1
             code = '\n'.join(body)
-            out.append(f'<pre><code>{highlight(code, lang)}</code></pre>')
+            attr = f' data-lang="{lang}"' if label_code else ''
+            out.append(f'<pre{attr}><code>{highlight(code, lang)}</code></pre>')
             continue
 
         # raw html passes straight through
@@ -725,6 +727,49 @@ REDIRECT_PAGE = '''<!DOCTYPE html>
 </html>
 '''
 
+def arty_page(body, page, home):
+    """Render the two linked Arty guides as searchable, printable instructions."""
+    here = os.path.basename(page)
+    guides = (('GettingStarted.md', 'Getting started'), ('Vivado.md', 'FPGA build'))
+    links = []
+    for name, label in guides:
+        current = ' aria-current="page"' if name == here else ''
+        href = doc_names.get(name, name[:-3] + '.html')
+        links.append(f'<a href="{href}"{current}>{label}</a>')
+
+    outline = ['<a href="#top">Overview</a>']
+    for level, hid, text in re.findall(r'<h([23]) id="([^"]+)">(.*?)</h\1>', body):
+        if level == '2':
+            outline.append(f'<strong>{text}</strong>')
+        else:
+            text = re.sub('<[^>]+>', '', text)
+            outline.append(f'<a href="#{hid}">{text}</a>')
+
+    script = Path(__file__).with_name('arty.js').read_text(encoding='utf-8')
+    return f"""
+    <a class="skip" href="#content">Skip to the guide</a>
+    <header>
+      <nav aria-label="Documentation">
+        <a class="brand" href="{home}" aria-label="ZTACHIP documentation home">
+          {HERO_LOGO} ZTACHIP
+        </a>
+        {''.join(links)}
+        <a class="repo" href="https://github.com/ztachip/ztachip">GitHub</a>
+      </nav>
+    </header>
+    <div class="reader" id="top">
+      <aside>
+        <details open>
+          <summary>On this page</summary>
+          <nav aria-label="On this page">{''.join(outline)}</nav>
+        </details>
+      </aside>
+      <main id="content">{body}</main>
+    </div>
+    <script>{script}</script>
+    """
+
+
 out_dir = sys.argv[1]
 os.makedirs(os.path.join(out_dir, MEDIA), exist_ok=True)
 sources = sys.argv[2:]
@@ -774,9 +819,10 @@ for src in sources:
     md = re.sub(r'<details>\s*\n<summary><b>Contents</b></summary>.*?</details>',
                 '', md, flags=re.S)
 
-    body = render(md)
+    arty = os.path.basename(src) in ('GettingStarted.md', 'Vivado.md')
+    body = render(md, label_code=arty)
     # the launcher is the navigation; it needs no panel of its own
-    panel = ('' if os.path.basename(src) == 'index.md'
+    panel = ('' if arty or os.path.basename(src) == 'index.md'
              else sidebar(body, html.escape(title)))
     extra_css = ''
     guide = os.path.basename(src) == 'AI.md'
@@ -786,7 +832,12 @@ for src in sources:
     elif guide:
         extra_css = GUIDE_CSS
 
-    if panel:
+    if arty:
+        body = arty_page(body, src, home)
+        extra_css = Path(__file__).with_name('arty.css').read_text(encoding='utf-8')
+        if os.path.basename(src) == 'GettingStarted.md' and 'AI.md' in doc_names:
+            body += PC_REDIRECT
+    elif panel:
         if PAGED and not guide:
             body, step = paginate(body), PAGED_JS
         else:
@@ -794,13 +845,12 @@ for src in sources:
         body = (f'<div class="layout">{panel}'
                 f'<div class="main">{nav_bar(home)}{body}</div></div>'
                 f'{NAV_JS}{step}')
-        if os.path.basename(src) == 'GettingStarted.md' and 'AI.md' in doc_names:
-            body += PC_REDIRECT
     else:
         body = f'<div class="page">{body}</div>'
     dest = os.path.join(out_dir, doc_names[os.path.basename(src)])
     open(dest, 'w', encoding='utf-8').write(
-        PAGE.format(title=html.escape(title), css=CSS, side=SIDE + extra_css,
+        PAGE.format(title=html.escape(title), css=CSS,
+                    side=('' if arty else SIDE) + extra_css,
                     favicon=FAVICON, body=body))
     print(f'  {dest}')
 

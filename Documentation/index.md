@@ -9,7 +9,7 @@ Build a C++ application on your PC with an AI agent. Accelerate one kernel at a 
 
 ### [Getting Started with ztachip on an FPGA](GettingStarted.md)
 
-Build the vision and AI demos for the Digilent Arty A7, program the FPGA and run the demos. Includes benchmarks, porting instructions and RTL simulation.
+Run the four-view camera demo on the Arty A7-100T with VS Code. Try Bare metal and MicroPython, then add a visual chatbot.
 
 ### [Technical Overview](Overview.md)
 
