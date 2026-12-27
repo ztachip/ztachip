@@ -65,11 +65,14 @@ def inline(text):
                   lambda m: f'<img src="{m.group(2)}" alt="{m.group(1)}">', text)
     text = re.sub(r'\[([^\]]+)\]\(([^)]+)\)',
                   lambda m: f'<a href="{m.group(2)}">{m.group(1)}</a>', text)
-    text = re.sub(r'`([^`]+)`', lambda m: f'<code>{m.group(1)}</code>', text)
+    # Restore literal asterisks in code spans after emphasis, e.g. tbreak *main.
+    def code_span(m):
+        return '<code>' + m.group(1).replace('*', '\0') + '</code>'
+    text = re.sub(r'`([^`]+)`', code_span, text)
     text = re.sub(r'\*\*([^*]+)\*\*', r'<strong>\1</strong>', text)
     text = re.sub(r'(?<![*\w])\*([^*]+)\*(?!\*)', r'<em>\1</em>', text)
     text = text.replace('&lt;br&gt;', '<br>')
-    return text
+    return text.replace('\0', '*')
 
 
 def slug(title):
@@ -582,8 +585,16 @@ GUIDE_CSS = """
     border-bottom:0; }
 .main h3 { margin-top:32px; }
 .main h1 + p { font-size:19px; }
-.main img { display:block; margin:12px auto; }
-.main img[src$=".svg"] { width:100%; }
+.agent-links { display:flex; flex-wrap:wrap; gap:8px; margin:20px 0; }
+.agent-links a { background:#edf4fa; color:#0b4778; font-weight:600; font-size:15px;
+    border:1px solid #c5daea; border-radius:6px; padding:6px 11px; text-decoration:none; }
+.agent-links a:hover, .agent-links a:focus-visible { background:#dcecf9; text-decoration:underline; }
+.agent-start { padding:10px 20px; background:#eff9f7; border-radius:6px;
+    border-left:4px solid #138577; margin:20px 0; }
+.agent-start p:first-child { color:#075a52; font-size:19px; }
+.main .snippet pre { white-space:pre; }
+.main .snippet > div { background:#203d58; color:white; border:0; }
+.main .snippet button { min-width:76px; }
 .main pre { background:#102942; border:0; padding:16px; line-height:1.4; }
 .main pre code { color:#ecf7fb; }
 .main table { font-size:16px; width:100%; }
@@ -606,15 +617,20 @@ body.nav-hidden .main [id] { scroll-margin-top:54px; }
     .main h1 { font-size:clamp(23px,7.3vw,31px); }
     .main h2 { font-size:22px; }
     .main h1 + p { font-size:17px; }
+    .agent-links a { font-size:14px; padding:5px 8px; }
+    .agent-start { padding:6px 12px; }
     .main table { font-size:14px; }
     .main th, .main td { padding:6px; }
     .main td:first-child:has(code) { width:36%; }
     .main code { font-size:13px; }
     .main pre { padding:12px; }
+    .main .snippet pre { white-space:pre-wrap; }
 }
 @media print {
-    .navbar, .side { display:none; }
+    .navbar, .side, .agent-links, .snippet button { display:none; }
     .main { padding:0; max-width:none; }
+    .main .snippet > div { background:white; color:black; }
+    .main .snippet pre { white-space:pre-wrap; }
     .main pre { white-space:pre-wrap; background:white; }
     .main pre code { color:black; }
     h1,h2,h3,h4 { break-after:avoid; }
@@ -630,7 +646,7 @@ PC_REDIRECT = """
     function followPCLink() {
         if (document.getElementById(location.hash.slice(1))) return;
         if (/^#4(-running-ztachip-in-pc-simulation-mode|[1-9][0-9]?-(?!porting-))/.test(location.hash)) {
-            location.replace('AI.html' + location.hash);
+            location.replace('AI-Agents.html#22-pc-sim-and-headless-tests');
         }
     }
     window.addEventListener('hashchange', followPCLink);
@@ -650,10 +666,10 @@ def build_landing(body):
     out = [f'<div class="hero">{HERO_LOGO}{hero.group(1)}{hero.group(2)}</div>',
            '<div class="cards">']
     for href, title, desc in cards:
-        if href == 'AI.html':
+        if href == 'AI-Agents.html':
             out.append(f'<a class="feature" href="{href}">'
                        f'<span><strong>{title}</strong><small>{desc}</small></span>'
-                       '<span class="action">Build with AI <span aria-hidden="true">&#8594;</span></span></a>')
+                       '<span class="action">Open CLI guide <span aria-hidden="true">&#8594;</span></span></a>')
             continue
         # the guide that gets a reader running is highlighted
         cls = 'card start' if 'GettingStarted' in href else 'card'
@@ -711,6 +727,7 @@ MEDIA = 'media'
 # The Pages workflow adds the legacy overview.html redirect on Linux.
 # Writing it here would overwrite Overview.html on case-insensitive drives.
 REDIRECTS = {
+    'AI.html': 'AI-Agents.html',
     'hardware_design.html': 'HardwareDesign.html',
     'programmer_guide.html': 'ztachip_programmer_guide.html',
     'visionai_guide.html': 'visionai_programmer_guide.html',
@@ -794,8 +811,9 @@ for src in sources:
                 '', md, flags=re.S)
 
     arty = os.path.basename(src) in ('GettingStarted.md', 'Vivado.md')
-    body = render(md, label_code=arty)
-    if arty:
+    guide = os.path.basename(src) == 'AI-Agents.md'
+    body = render(md, label_code=arty or guide)
+    if arty or guide:
         # Keep reference pages separate from the reader's progress.
         body = re.sub(r'<a href="(?=https?://|[\w.-]+\.html)',
                       '<a target="_blank" rel="noopener noreferrer" href="', body)
@@ -807,7 +825,6 @@ for src in sources:
         body = re.sub(r'(<h[34] id="[^"]+">)5\.(\d+)(?:\.\d+)? ',
                       r'\1Tutorial \2 - ', body)
     extra_css = ''
-    guide = os.path.basename(src) == 'AI.md'
     if os.path.basename(src) == 'index.md':
         body = build_landing(body)
         extra_css = LANDING_CSS
@@ -823,11 +840,15 @@ for src in sources:
                 f'<div class="main">{nav_bar(home)}{body}</div></div>'
                 f'{NAV_JS}{step}')
         if arty:
-            # Add screenshot and command helpers to the standard documentation layout.
+            # Add the tutorial navigation and screenshot viewer.
             extra_css = Path(__file__).with_name('arty.css').read_text(encoding='utf-8')
             script = Path(__file__).with_name('arty.js').read_text(encoding='utf-8')
             body += f'<script>{script}</script>'
-        if os.path.basename(src) == 'GettingStarted.md' and 'AI.md' in doc_names:
+        if arty or guide:
+            extra_css += Path(__file__).with_name('snippets.css').read_text(encoding='utf-8')
+            script = Path(__file__).with_name('snippets.js').read_text(encoding='utf-8')
+            body += f'<script>{script}</script>'
+        if getting_started and 'AI-Agents.md' in doc_names:
             body += PC_REDIRECT
     else:
         body = f'<div class="page">{body}</div>'

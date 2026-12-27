@@ -10,7 +10,7 @@ set -e
 rm -rf Documentation/html
 python3 tools/docs/mdhtml.py Documentation/html \
     Documentation/index.md \
-    Documentation/AI.md \
+    Documentation/AI-Agents.md \
     Documentation/GettingStarted.md \
     Documentation/Vivado.md \
     Documentation/Overview.md \

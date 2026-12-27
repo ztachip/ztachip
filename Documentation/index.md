@@ -3,9 +3,9 @@
 A multicore, data-aware, embedded RISC-V accelerator for edge vision and AI inference.
 Fully open source — hardware and software — under the Apache 2.0 license.
 
-### [From C++ to FPGA with AI](AI.md)
+### [Command-line guide for AI agents](AI-Agents.md)
 
-Build a C++ application on your PC with an AI agent. Accelerate one kernel at a time and check the results in VS Code with GDB.
+Develop and debug kernels autonomously in the cloud with the same Make and GDB tools that power the ZTACHIP extension for VS Code.
 
 ### [Getting Started with ztachip on an FPGA](GettingStarted.md)
 

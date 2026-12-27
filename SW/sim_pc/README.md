@@ -114,5 +114,6 @@ The [HAL guide](../hal/README.md) describes the shared interface and device capa
   uintptr_t on the host, while job IDs stay 32 bits. The SPU lookup tables
   come from the same builder as the board. Timings reflect the host CPU.
 
-See [From C++ to FPGA with AI](../../Documentation/AI.md#2-run-the-pc-simulator)
-for model export, VS Code and troubleshooting instructions.
+See the [command-line guide for AI agents](../../Documentation/AI-Agents.md#22-pc-sim-and-headless-tests)
+for headless tests and the [PC Sim tutorial](../../Documentation/GettingStarted.md#55-simulate-ztachip-on-pc)
+for the VS Code workflow.
