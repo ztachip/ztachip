@@ -681,6 +681,8 @@ See the [ZTACHIP Programmer Guide](https://ztachip.github.io/ztachip_programmer_
 
 **AI agents can implement and validate kernels autonomously in the cloud without an FPGA board.**
 
+AI agents use the command-line interface (CLI) to build and test C/C++ reference kernels in **PC Sim** without opening VS Code. The [Command-line guide for AI agents](https://ztachip.github.io/AI-Agents.html#22-pc-sim-and-headless-tests) shows how to run tests without a display and debug with GDB.
+
 </div>
 
 ##### How the PC Sim HAL works
@@ -743,7 +745,9 @@ For more on kernel functions and how they work together in a graph, see the [Vis
 
 <div class="check">
 
-**AI agents can develop and validate kernels autonomously in the cloud without an FPGA board.** After testing the C/C++ reference kernels in **PC Sim**, an agent can accelerate one kernel at a time. From the command line, it can run each accelerated kernel in the **HW simulator**, compare outputs for the same inputs and fix mismatches.
+**AI agents can develop and validate kernels autonomously in the cloud without an FPGA board.** After testing the C/C++ reference kernels in **PC Sim**, an agent can accelerate one kernel at a time. It can run each accelerated kernel in the **HW simulator**, compare outputs for the same inputs and fix mismatches.
+
+AI agents use the command-line interface (CLI) without opening VS Code. The [Command-line guide for AI agents](https://ztachip.github.io/AI-Agents.html) shows how to build with Make and debug with GDB.
 
 </div>
 
