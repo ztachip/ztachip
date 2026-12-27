@@ -102,7 +102,7 @@ def render(md, label_code=False):
                                      '</details', '<summary', '</summary', '<ul',
                                      '</ul', '<li', '</li', '<b>', '<p ', '</p',
                                      '<table', '</table', '<tr', '<td', '<th',
-                                     '<span', '<img')):
+                                     '<span', '<img', '<h4 ')):
             out.append(line)
             i += 1
             continue
@@ -295,7 +295,11 @@ PAGER = True
 # from heading to heading.
 PAGED = True
 
-PAGED_JS = """
+def paged_js(remember=False):
+    # Save each visit for the guide's Back button. Other books keep one URL.
+    stamp = ("if (location.hash !== '#' + el.id) history.pushState({guide: true}, '', '#' + el.id);"
+             if remember else "history.replaceState(null, '', '#' + el.id);")
+    return """
 <script>
 (function () {
     var secs = [].slice.call(document.querySelectorAll('.main .sec')),
@@ -306,7 +310,7 @@ PAGED_JS = """
         plabel = document.getElementById('pgprevlbl'),
         nlabel = document.getElementById('pgnextlbl'),
         count = document.getElementById('pgcount'),
-        page = {},                       // heading id -> page holding it
+        page = """ + ('{"": 0}' if remember else '{}') + """,                       // heading id -> page holding it
         cur = 0;
     if (secs.length < 2) { return; }
     secs.forEach(function (s, i) {
@@ -333,7 +337,7 @@ PAGED_JS = """
     }
     function stamp(el) {
         if (el && el.id) {
-            try { history.replaceState(null, '', '#' + el.id); } catch (e) { }
+            try { """ + stamp + """ } catch (e) { }
         }
     }
     // label the pager with its destinations, and dim it at either end
@@ -503,20 +507,21 @@ PAGER_BAR = (
     '</nav>')
 
 
-def paginate(body):
+def paginate(body, subsections=False):
     """Split the document into pages: one per chapter and per section.
 
-    Sub-subsections stay with the section they belong to. A chapter heading
+    The tutorials can page through individual subsections. A chapter heading
     with no text of its own shares a page with the section that follows it,
     so paging never lands on a page holding nothing but a title.
     """
-    parts = re.split(r'(<h[23] id="[^"]+">)', body)
+    levels = '234' if subsections else '23'
+    parts = re.split(rf'(<h[{levels}] id="[^"]+">)', body)
     if len(parts) < 4:                            # one section: nothing to page
         return body
     pages = []
     for i in range(1, len(parts), 2):
         chunk = parts[i] + parts[i + 1]
-        own = re.sub(r'^<h[23][^>]*>.*?</h[23]>', '', chunk, flags=re.S)
+        own = re.sub(rf'^<h[{levels}][^>]*>.*?</h[{levels}]>', '', chunk, flags=re.S)
         own = re.sub(r'<[^>]+>', '', own).strip()
         if pages and not pages[-1][1]:            # previous page was title-only
             pages[-1] = (pages[-1][0] + chunk, own)
@@ -623,6 +628,7 @@ PC_REDIRECT = """
 <script>
 (function () {
     function followPCLink() {
+        if (document.getElementById(location.hash.slice(1))) return;
         if (/^#4(-running-ztachip-in-pc-simulation-mode|[1-9][0-9]?-(?!porting-))/.test(location.hash)) {
             location.replace('AI.html' + location.hash);
         }
@@ -735,6 +741,17 @@ doc_names = {os.path.basename(s): os.path.basename(s)[:-3] + '.html' for s in so
 for src in sources:
     doc_dir = os.path.dirname(src)
     md = open(src, encoding='utf-8').read()
+    getting_started = os.path.basename(src) == 'GettingStarted.md'
+    if getting_started:
+        # Vivado.md remains the single source for both the standalone page and
+        # the optional build steps inside chapter 3. Both use the same media.
+        vivado = Path(src).with_name('Vivado.md').read_text(encoding='utf-8')
+        steps = re.split(r'^# .+$', vivado, maxsplit=1, flags=re.M)[1].strip()
+        # The five operations share one page and one entry in Contents.
+        steps = re.sub(r'^## (.+)$',
+                       lambda m: f'<h4 class="build-step" id="{slug(m[1])}">{inline(m[1])}</h4>',
+                       steps, flags=re.M)
+        md = md.replace('[FPGA programming procedure](Vivado.md)', steps)
     copied = {}
 
     def repo_path(path):
@@ -778,9 +795,17 @@ for src in sources:
 
     arty = os.path.basename(src) in ('GettingStarted.md', 'Vivado.md')
     body = render(md, label_code=arty)
+    if arty:
+        # Keep reference pages separate from the reader's progress.
+        body = re.sub(r'<a href="(?=https?://|[\w.-]+\.html)',
+                      '<a target="_blank" rel="noopener noreferrer" href="', body)
     # the launcher is the navigation; it needs no panel of its own
     panel = ('' if os.path.basename(src) == 'index.md'
              else sidebar(body, html.escape(title)))
+    if getting_started:
+        # Keep the 5.x section numbers in Contents and existing links intact.
+        body = re.sub(r'(<h[34] id="[^"]+">)5\.(\d+)(?:\.\d+)? ',
+                      r'\1Tutorial \2 - ', body)
     extra_css = ''
     guide = os.path.basename(src) == 'AI.md'
     if os.path.basename(src) == 'index.md':
@@ -790,8 +815,8 @@ for src in sources:
         extra_css = GUIDE_CSS
 
     if panel:
-        if PAGED and not guide:
-            body, step = paginate(body), PAGED_JS
+        if PAGED and not guide and os.path.basename(src) != 'Vivado.md':
+            body, step = paginate(body, subsections=getting_started), paged_js(remember=getting_started)
         else:
             step = PAGER_JS if PAGER else ''
         body = (f'<div class="layout">{panel}'
