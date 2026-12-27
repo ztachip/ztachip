@@ -3,10 +3,6 @@
 A multicore, data-aware, embedded RISC-V accelerator for edge vision and AI inference.
 Fully open source — hardware and software — under the Apache 2.0 license.
 
-### [Command-line guide for AI agents](AI-Agents.md)
-
-Develop and debug kernels autonomously in the cloud with the same Make and GDB tools that power the ZTACHIP extension for VS Code.
-
 ### [Getting Started with ztachip on an FPGA](GettingStarted.md)
 
 Run the four-view camera demo on the Arty A7-100T with VS Code. Try Bare metal and MicroPython, then add a visual chatbot.
@@ -44,3 +40,7 @@ How to build those same applications from Python, using the same graph of nodes
 and tensors. The simplest way to use ztachip: a few lines of Python drive the
 accelerator at full speed, with no hardware knowledge required, just Python
 skills.
+
+### [Command-line guide for AI agents](AI-Agents.md)
+
+Develop and debug kernels autonomously in the cloud with the same Make and GDB tools that power the ZTACHIP extension for VS Code.

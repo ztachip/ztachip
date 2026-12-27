@@ -556,21 +556,9 @@ FAVICON = 'data:image/svg+xml,' + quote(logo('#454f5f', '#2fd3c0'))
 
 
 LANDING_CSS = """
-.feature { grid-column:1/-1; display:flex; align-items:center; gap:22px;
-    color:#0b2545; background:#ebfaf7; border:1px solid #80d0c3;
-    border-radius:12px; padding:22px 24px; text-decoration:none; }
-.feature strong, .feature small { display:block; }
-.feature strong { font-size:26px; line-height:1.25; margin:0 0 6px; }
-.feature small { font-size:16px; line-height:1.5; max-width:600px; }
-.feature .action { flex:none; padding:16px 24px; font-weight:bold; border-radius:8px;
-    background:#0b2545; color:white; margin-left:auto; }
-.feature .action span { color:#2fd3c0; margin-left:10px; }
-.feature:hover .action, .feature:focus-visible .action { background:#00645b; }
 @media(max-width:740px) {
     .page { padding:14px; }
     .cards { grid-template-columns:minmax(0,1fr); margin-top:16px; }
-    .feature { display:block; padding:18px; }
-    .feature .action { display:block; margin-top:16px; text-align:center; }
     .hero { padding:24px 16px; }
     .hero h1 { font-size:28px; }
 }
@@ -666,11 +654,6 @@ def build_landing(body):
     out = [f'<div class="hero">{HERO_LOGO}{hero.group(1)}{hero.group(2)}</div>',
            '<div class="cards">']
     for href, title, desc in cards:
-        if href == 'AI-Agents.html':
-            out.append(f'<a class="feature" href="{href}">'
-                       f'<span><strong>{title}</strong><small>{desc}</small></span>'
-                       '<span class="action">Open CLI guide <span aria-hidden="true">&#8594;</span></span></a>')
-            continue
         # the guide that gets a reader running is highlighted
         cls = 'card start' if 'GettingStarted' in href else 'card'
         out.append(f'<a class="{cls}" href="{href}">'
