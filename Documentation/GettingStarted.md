@@ -25,11 +25,7 @@ You can customize every layer of the ZTACHIP AI stack, including the processor, 
 
 **Build with AI agents**
 
-You define the task. AI agents can write and test your application autonomously, then refine it with your feedback.
-
-**FPGA or ASIC**
-
-Deploy on an FPGA for small production runs or have your design fabricated as an ASIC.
+You define the task and review the results. AI agents can write and test kernels autonomously, then refine the application with your feedback.
 
 </div>
 </div>
@@ -38,8 +34,21 @@ Deploy on an FPGA for small production runs or have your design fabricated as an
 </div>
 </div>
 
+<div class="stack-fig">
+<div><h2 class="stack-title"><strong>ZTACHIP</strong> gives you control over every layer</h2></div>
+<div class="photo">
+<img src="images/arty/ztachip-stack.webp" width="1961" height="802" alt="Customize the hardware for an FPGA or ASIC. Compile accelerated kernels with the ZTACHIP compiler, connect them in a C/C++ graph and run it from MicroPython. Use an AI harness to build a physical AI brain.">
+<span class="zoom-cue">Tap the diagram to enlarge it.</span>
+</div>
+</div>
+
+<div class="chip-options">
+<div><strong>FPGA</strong> You can reprogram the chip as your design evolves. This makes it a good fit for prototypes and small production runs.</div>
+<div><strong>ASIC</strong> Once the design is stable, you can have it fabricated as a custom chip. At high volumes, this can lower the cost per device.</div>
+</div>
+
 <div class="alternatives">
-<a href="#before-you-start">Let get started</a>
+<a href="#before-you-start">Let’s get started</a>
 </div>
 
 ## Before you start
@@ -48,19 +57,21 @@ Deploy on an FPGA for small production runs or have your design fabricated as an
 <a id="what-you-need"></a>
 <a id="setup"></a>
 
-Use **Ubuntu Desktop 24.04 LTS** on an x86-64 computer or virtual machine. You’ll need internet access and at least **6 GB** for the tools, plus space for builds.
+Use **Ubuntu Desktop 24.04 LTS (x86-64)** with internet access. Reserve at least **6 GB** for the toolchain, plus space for Ubuntu packages, builds and models. Allow extra space for Vivado if you build the FPGA image.
 
-On Windows, run Ubuntu in [Oracle VirtualBox](https://www.virtualbox.org/). Install VS Code and the tools inside Ubuntu.
+On Windows, run Ubuntu in [Oracle VirtualBox](https://www.virtualbox.org/). Install VS Code and the ZTACHIP tools inside Ubuntu. Keep the project in your Ubuntu home folder, outside the VM’s shared folders.
 
-Choose **Install first time** for a new setup. If you already have the toolchain and `~/ztachip`, choose **Upgrade only**.
+- **First install** sets up the tools on a new computer or VM. Choose it even if you already cloned the project but haven’t installed the toolchain.
+- **Upgrade only** updates an existing checkout and VS Code extension. It reuses the installed toolchain.
 
 <div class="alternatives">
-<a href="#1-install-the-tools">Install first time</a>
+<a href="#1-install-or-update-ztachip">First install</a>
 <a href="#upgrade-only">Upgrade only</a>
 </div>
 
-## 1. Install the tools
+## 1. Install or update ZTACHIP
 
+<a id="1-install-the-tools"></a>
 <a id="2-install-the-tools"></a>
 <a id="install-the-tools"></a>
 <a id="1-install-the-software"></a>
@@ -71,71 +82,103 @@ Choose **Install first time** for a new setup. If you already have the toolchain
 
 <a id="1-install-visual-studio-code-first"></a>
 
-**1. Install Visual Studio Code.** Download the [Linux x64 .deb package](https://code.visualstudio.com/download) and save it as `~/Downloads/code.deb`. Press `Ctrl+Alt+T` to open Ubuntu Terminal. If VS Code is already installed, omit the `code.deb` command.
+##### First install
+
+**1. Install VS Code and Git.** Press `Ctrl+Alt+T` to open Ubuntu Terminal. Use your regular account and run each block in order. Stop if a command fails.
 
 ```bash
 sudo apt update
-sudo apt install git usbutils curl
+sudo apt install git curl usbutils
+```
+
+If you need VS Code, download the [Linux x64 .deb](https://code.visualstudio.com/download), rename it to `code.deb` in your Downloads folder and install it with the following command.
+
+```bash
 sudo apt install "$HOME/Downloads/code.deb"
-code --install-extension ms-vscode.cpptools
+```
+
+**2. Get the project.** Skip this block if you already cloned ZTACHIP into `~/ztachip`.
+
+```bash
+git clone https://github.com/ztachip/ztachip.git ~/ztachip
 ```
 
 <a id="2-install-ztachip-and-enable-usb-access"></a>
 
-**2. Install ZTACHIP.** The installer downloads the RISC-V tools and OpenOCD. Type `y` if prompted to install missing packages. A fresh installation replaces the contents of `/opt/ztachip`.
+**3. Install the toolchain once per machine or VM.** The [installer](../install-toolchain.sh) downloads the RISC-V tools and builds OpenOCD. If asked to install missing Ubuntu packages, type `y`. Wait for `ZTACHIP toolchain ready`.
+
+<div class="note">
+
+**Skip this command if the toolchain is already installed.** A successful reinstall replaces everything in `/opt/ztachip` without a separate deletion prompt.
+
+</div>
 
 ```bash
-cd ~
-git clone https://github.com/ztachip/ztachip.git
-cd ~/ztachip
-sudo ./install-toolchain.sh
-./install-toolchain.sh --check
+cd ~/ztachip && sudo ./install-toolchain.sh
 ```
 
-**3. Enable USB access for the Arty.** Run this once for your Ubuntu account. Reconnect the board if it was already plugged in.
+**4. Enable Arty USB access.** Run the [USB setup script](../tools/openocd/setup-usb.sh) once per Ubuntu system. It grants the active desktop user access to the Digilent adapter. If the Arty is already connected, reconnect it or reattach it to the VM afterward.
 
 ```bash
-sudo ./tools/openocd/setup-usb.sh
+cd ~/ztachip && sudo ./tools/openocd/setup-usb.sh
 ```
 
 </div>
 
-<div class="method" id="upgrade-only">
+<div class="method">
 
-**Update an existing installation.** Stop any builds and debug sessions. In Ubuntu Terminal, check for local changes.
+##### Upgrade only
 
-```bash
-cd ~/ztachip
-git status --short
-```
-
-Commit or stash any changes before updating. With a clean working tree, update the project and check the installed toolchain.
+**1. Check your working tree.** Stop builds, running applications and debug sessions. In Ubuntu Terminal, run the following as your regular user.
 
 ```bash
-git pull --ff-only
-./install-toolchain.sh --check
+cd ~/ztachip && git status --short --branch
 ```
+
+In a standard clone, the first line starts with `## master...origin/master`. If files appear below it, review and set aside your changes before pulling. If you use `git stash`, reapply your changes after verifying the update.
+
+**2. Update the project.** A normal update needs neither `sudo` nor a new toolchain installation.
+
+```bash
+cd ~/ztachip && git pull --ff-only
+```
+
+Continue if Git updates the files or reports `Already up to date.` If Git refuses to fast-forward, stop and resolve the branch differences first.
+
+**Check whether the FPGA design changed.** If the pull changes the hardware design for your board, follow Section 3 to rebuild and program it. Pulling the code does not update the board’s flash.
 
 </div>
 
 <div class="check">
 
-**Check the toolchain.** The `--check` output should include `OpenOCD with VexRiscv and FTDI OK` and the active toolchain path.
+**Verify the installed tools.** Run this check without `sudo`. No board is required.
+
+```bash
+cd ~/ztachip && ./install-toolchain.sh --check
+```
+
+Look for the GCC/G++ and GDB versions, `OpenOCD with VexRiscv and FTDI OK` and an `Active toolchain:` path. This checks the installed tools without updating them. If it fails, resolve the error before continuing.
 
 </div>
 
 <a id="3-install-the-ztachip-extension-and-open-the-project"></a>
 
-**Install or update the VS Code extension.** Run this as your regular Ubuntu user.
+**Install or update the VS Code extensions.** Use your regular account without `sudo`. You can skip the first command if Microsoft C/C++ is already installed. Run the second command on first setup and whenever the bundled ZTACHIP extension changes.
 
 ```bash
-cd ~/ztachip
-code --install-extension ./tools/vscode/ztachip.vsix --force
+code --install-extension ms-vscode.cpptools
+cd ~/ztachip && code --install-extension ./tools/vscode/ztachip.vsix --force
+```
+
+**Check both extensions.** The output should include `ms-vscode.cpptools` and `ztachip.ztachip`, each followed by its version.
+
+```bash
+code --list-extensions --show-versions
 ```
 
 <div class="route">
 
-**Is your hardware ready?** Choose **Yes** if your Arty A7-100T already has the matching ZTACHIP design in flash and the camera and VGA monitor are connected.
+**Is your hardware ready?** Choose **Yes, open ZTACHIP** if the Arty A7-100T boots the matching design from flash and the camera and VGA monitor are connected. Otherwise, choose **No, set up hardware**.
 
 </div>
 
@@ -209,13 +252,13 @@ The ZTACHIP extension adds a project panel to the left side of VS Code. Use it t
 <img src="images/arty/vscode-project.png" width="960" data-focus="14 28" alt="Full VS Code window with the ZTACHIP Project panel on the left and the source editor on the right.">
 </div>
 
-**1. Open the project** from Ubuntu Terminal. If VS Code asks about workspace trust, review and approve the folder.
+**1. Open the project folder** from Ubuntu Terminal as your regular user. If VS Code asks about workspace trust, review the folder and confirm you trust it before proceeding.
 
 ```bash
 code ~/ztachip
 ```
 
-If the project was open during an upgrade, press `Ctrl+Shift+P` and run **Developer: Reload Window**.
+If the project was already open when you installed or updated the extension, press `Ctrl+Shift+P` and run **Developer: Reload Window**.
 
 <div class="action">
 <div><strong>2. Click the Z chip.</strong> In the Activity Bar at the far left, click the icon outlined in yellow below. The <strong>ZTACHIP</strong> panel opens.</div>
@@ -259,7 +302,7 @@ Run the built-in C++ application on your Arty. Leave Ethernet unplugged for this
 **Before launching**, power the Arty and connect it by USB. Close any open Vivado hardware target and serial terminal using the board. In VirtualBox, attach **Devices → USB → Digilent USB Device** to Ubuntu.
 
 <div class="action">
-<div><strong>1. Choose Bare metal</strong> Set <strong>Program</strong> to <strong>Bare metal</strong> and <strong>Target</strong> to <strong>FPGA</strong>. Leave the <strong>JTAG</strong> settings at their defaults. VS Code starts OpenOCD and selects the serial port automatically.</div>
+<div><strong>1. Choose Bare metal</strong> Set <strong>Program</strong> to <strong>Bare metal</strong> and <strong>Target</strong> to <strong>FPGA</strong>. Leave the <strong>JTAG</strong> settings at their defaults. The extension starts OpenOCD at launch. With one recognized Digilent board, it also selects the serial port automatically.</div>
 <img src="images/arty/config.png" width="320" data-focus="62 55" alt="Under Project, choose Bare metal in Program and FPGA in Target.">
 </div>
 
@@ -309,7 +352,7 @@ Run the built-in C++ application on your Arty. Leave Ethernet unplugged for this
 <img src="images/arty/build.png" width="320" data-focus="26 86" alt="Build is the hammer button to the left of Rebuild, below Target.">
 </div>
 
-The application starts in `SW/src/main.cpp`. Open `SW/src/vision_ai.cpp` to see how it generates each view.
+The application starts in [SW/src/main.cpp](../SW/src/main.cpp). See [SW/src/vision_ai.cpp](../SW/src/vision_ai.cpp) for the code that generates each camera view.
 
 <div class="photo instruction">
 <img src="images/arty/bare-metal.png" width="860" data-focus="10 28" alt="The Build button in the Project tab and the open SW/src/main.cpp editor tab in VS Code.">
@@ -346,7 +389,7 @@ Start MicroPython on the Arty, then send [advanced_example.py](../micropython/ex
 <a id="send-the-script"></a>
 
 <div class="action">
-<div><strong>4. Copy the whole script</strong> In VS Code, press <code>Ctrl+P</code>, type <code>micropython/examples/advanced_example.py</code> and press <code>Enter</code>. Click inside the editor, then press <code>Ctrl+A</code> and <code>Ctrl+C</code> to copy the entire file.</div>
+<div><strong>4. Copy the whole script</strong> In VS Code, press <code>Ctrl+P</code>, type <a href="../micropython/examples/advanced_example.py">micropython/examples/advanced_example.py</a> and press <code>Enter</code>. Click inside the editor, then press <code>Ctrl+A</code> and <code>Ctrl+C</code> to copy the entire file.</div>
 <img src="images/arty/quick-open.png" width="470" data-focus="21 76" alt="VS Code Quick Open showing advanced_example.py in the micropython/examples folder.">
 </div>
 
@@ -359,7 +402,7 @@ Start MicroPython on the Arty, then send [advanced_example.py](../micropython/ex
 
 - Click inside **ZTA Serial** at the `>>>` prompt.
 - Press `Ctrl+E` to enter paste mode. Wait for `===`.
-- Press `Ctrl+V` to paste the script. Wait until the last line, `zta.DeleteAll()`, appears.
+- Press `Ctrl+V` to paste the script. Wait until the last line, [zta.DeleteAll()](../micropython/examples/advanced_example.py#L68), appears.
 - Press `Ctrl+D` to run the script. To cancel before running, press `Ctrl+C` instead.
 
 <div class="photo instruction">
@@ -467,9 +510,9 @@ python3 SW/apps/llm/models/upgrade_zuf.py ~/Downloads/VISION_ZTA_Z.ZUF ~/Downloa
 
 ##### Build ZUF files from Hugging Face
 
-The generator downloads a fixed revision of SmolVLM2-256M from Hugging Face and converts it into the two FPGA model files. The first download is about 1 GB.
+The [ZUF generator](../SW/apps/llm/models/generate_zuf.py) downloads a fixed revision of SmolVLM2-256M from Hugging Face and converts it into the two FPGA model files. The first download is about 1 GB.
 
-**1. Set up Python.** In Ubuntu Terminal, use 64-bit Python 3.11 or later. Ubuntu 24.04 includes Python 3.12, the version used to test the generator.
+**1. Set up Python.** In Ubuntu Terminal, use 64-bit Python 3.10 or later. Ubuntu 24.04 includes Python 3.12, the version used to test the generator. Install the [required packages](../SW/apps/llm/models/requirements.txt) in a virtual environment.
 
 ```bash
 sudo apt install python3-venv
@@ -514,7 +557,7 @@ VS Code sends the program over **USB**. The Arty then uses **Ethernet** to reque
 
 <a id="721-prepare-the-tftp-server"></a>
 
-**1. Prepare the TFTP folder.** In Ubuntu Terminal, install the server and copy both files into its download folder. If you already run a TFTP server, put the two files directly in its root folder.
+**1. Prepare the TFTP folder.** Choose one computer to serve the files. For the Ubuntu server, run this block in Ubuntu Terminal. If you use a Windows host or an existing TFTP server instead, skip the block and copy both files from `~/Downloads/ztachip-models` into that server’s TFTP root.
 
 ```bash
 sudo apt install dnsmasq-base
@@ -537,7 +580,7 @@ Connect the Arty directly to a dedicated wired port on your computer. In Ubuntu,
 | TFTP computer | `10.10.10.10` |
 | Arty A7 (set by firmware) | `10.10.10.99` |
 
-**In VirtualBox**, choose one computer to serve the files.
+**In VirtualBox**, configure the address on the computer running the server.
 
 - **Ubuntu guest** — bridge a network adapter to the physical Ethernet port. Assign `10.10.10.10` inside Ubuntu and continue below.
 - **Windows host** — assign `10.10.10.10` to the Windows Ethernet port. Bind your TFTP server to that address and place both files directly in its download folder. Keep the Digilent USB device attached to Ubuntu for VS Code.
@@ -565,7 +608,7 @@ sudo dnsmasq --keep-in-foreground --conf-file=/dev/null --port=0 \
 
 <div class="check">
 
-**Leave this terminal open through Tutorial 4.** Expect requests from `10.10.10.99` when the chatbot starts.
+**Keep the TFTP server running through Tutorial 4.** If you started it in Ubuntu Terminal, leave that window open. Expect requests from `10.10.10.99` when the chatbot starts.
 
 </div>
 
@@ -639,19 +682,27 @@ Click **Stop Running** when finished. If you started the Ubuntu TFTP server, pre
 
 <a id="tutorial-5-pc-sim-camera-demo"></a>
 
-A **kernel function** uses the FPGA to accelerate one operation. A **graph** connects kernel functions to form an application.
+A **kernel function** performs one operation, such as detecting edges. A **graph** connects kernels to form an application.
 
-See the [ZTACHIP Programmer Guide](https://ztachip.github.io/ztachip_programmer_guide.html) for kernel design and the [Vision-AI Guide](https://ztachip.github.io/visionai_programmer_guide.html#21-graph-structure) for graphs.
+See the [ZTACHIP Programmer Guide](https://ztachip.github.io/ztachip_programmer_guide.html) for kernel design and the [VisionAI Stack Programmer’s Guide](https://ztachip.github.io/visionai_programmer_guide.html#21-graph-structure) for graphs.
 
-**PC Sim** runs the C/C++ reference kernels. Use the **HW simulator** to check accelerated kernels against those results.
+**PC Sim** runs the C/C++ reference versions of the kernels on your computer. The **HW simulator** runs the FPGA-accelerated versions so you can compare their results with the reference.
 
 <div class="check">
 
-**AI agents can implement and validate kernels autonomously in the cloud without real hardware.**
+**AI agents can implement and validate kernels autonomously in the cloud without an FPGA board.**
+
+AI agents use the command-line interface (CLI) to build and test C/C++ reference kernels in **PC Sim** without opening VS Code. The [Command-line guide for AI agents](https://ztachip.github.io/AI-Agents.html#22-pc-sim-and-headless-tests) shows how to run tests without a display and debug with GDB.
 
 </div>
 
-In this demo, PC Sim uses two photos as camera input and displays the results in a window.
+##### How the PC Sim HAL works
+
+The [hardware abstraction layer (HAL)](../SW/hal/hal.h#L56-L69) lets the demo use the same device calls on the PC and the Arty. [SW/hal/pc/hal.c](../SW/hal/pc/hal.c#L16-L30) starts the simulator. [SW/sim_pc/base/sim_pc.c](../SW/sim_pc/base/sim_pc.c) implements the simulated devices.
+
+- **[Camera](../SW/sim_pc/base/sim_pc.c#L176-L200)** — The selected photo supplies each camera frame. Press `F2` to switch between the two sample photos.
+- **[Display](../SW/sim_pc/base/sim_pc.c#L110-L156)** — The simulator shows each processed frame in a desktop window.
+- **[Pushbutton](../SW/sim_pc/base/sim_pc.c#L306-L314)** — The simulator turns each `F1` keystroke into one press of the Arty pushbutton.
 
 <div class="action">
 <div><strong>1. Choose PC Sim</strong> Set <strong>Program</strong> to <strong>Bare metal</strong>, then set <strong>Target</strong> to <strong>PC Sim</strong>. You should see <strong>Project Properties</strong> with no JTAG tab.</div>
@@ -665,7 +716,9 @@ In this demo, PC Sim uses two photos as camera input and displays the results in
 
 <div class="note">
 
-**Open the camera demo.** Click inside the simulator and press `F1` once at the VLM prompt or model error screen. To retry the chatbot, put the [named PC models](visionai_programmer_guide.md#43-create-smolvlm2-models) in the configured `ZTA_MODELS` directory and press `R`.
+**Open the camera demo.** Click inside the simulator and press `F1` once at the VLM prompt or model error screen. YOLOv10n uses the bundled `SW/fs/Y10N.ZUF`.
+
+**To run the chatbot**, [generate the PC models](visionai_programmer_guide.md#43-create-smolvlm2-models) with `--target sim_pc`. PC Sim looks for `TEXT_SIM_PC.ZUF` and `VISION_SIM_PC.ZUF` in `SW/apps/llm/models/generated_pc` by default. For another directory, set `ZTA_MODELS` to its absolute path before starting PC Sim. Press `R` at the model error screen to retry.
 
 </div>
 
@@ -683,30 +736,33 @@ In this demo, PC Sim uses two photos as camera input and displays the results in
 | `F2` | Switches between `camera.bmp` and `camera2.bmp` in `SW/sim_pc`. The cat on the left moves six pixels. |
 | `Esc` | Closes the simulator and ends the run. |
 
-**Try the motion detector.** From the four views, press `F1` four times, pausing after each press. You’ll see object detection, edges, corners and finally **MotionDetect**. Now tap `F2`. A colored outline of the moving cat flashes briefly, then the screen goes black. Each tap of `F2` repeats the effect.
+**Try the motion detector.** From the four views, press `F1` four times, pausing after each press. You’ll see object detection, edges, corners and finally the motion detection view. Now tap `F2`. A colored outline of the moving cat flashes briefly, then the screen goes black. Each tap of `F2` repeats the effect.
 
 <div class="photo instruction">
-<img src="images/arty/pc-motion.png" width="480" data-focus="28 48" alt="MotionDetect immediately after F2. Colored streaks trace the cat on the left while the stationary cat on the right stays black.">
+<img src="images/arty/pc-motion.png" width="480" data-focus="28 48" alt="Motion detection immediately after F2. Colored streaks trace the cat on the left while the stationary cat on the right stays black.">
 </div>
 
-**5. Finish.** Press `Esc` in the simulator. Wait for **Stopped** in the ZTACHIP panel before changing the program or target.
+**5. Try MicroPython.** Press `Esc` in the simulator and wait for **Stopped** in the ZTACHIP panel. Select **MicroPython** and **PC Sim**, then click **Run Without Debugging**.
 
-**Try MicroPython.** Select **MicroPython** and **PC Sim**, then click **Run Without Debugging**. Open `micropython/examples/advanced_example.py` in VS Code and copy the entire script. At `>>>` in **ZTA Serial**, click **Paste & Run**. Click inside the simulator. `F2` still switches images. In this script, `F1` ends the demo and returns you to `>>>`. Click **Stop Running** before continuing.
+Copy the entire [micropython/examples/advanced_example.py](../micropython/examples/advanced_example.py) script from VS Code or click **Copy raw file** on GitHub. At `>>>` in **ZTA Serial**, click **Paste & Run**. Click inside the simulator. `F2` still switches images. In this script, `F1` ends the demo and returns you to `>>>`. Click **Stop Running** before continuing.
 
 ### 5.6 Debug kernel functions with the HW simulator
 
 <a id="tutorial-6-debugging-kernel-functions-with-the-hw-simulator"></a>
 
-Test a vector addition kernel in the HW simulator. Trace the result from a processing core (PCORE) to external memory (DDR).
+The [simple kernel](../SW/apps/simple/kernels/vector_add.p#L7-L13) adds two vectors of signed 16-bit integers element by element.
 
-**Open `SW/apps/simple/`** to find the kernel and its test.
+Follow one sum, `6144 + 1000 = 7144`, from a processing core (PCORE) to external memory (DDR). Then [check all 20,480 sums](../SW/apps/simple/test/test.cpp#L44-L48) against the [C++ reference](../SW/apps/simple/reference/vector_add_ref.h#L7-L10).
 
-| File | What to look for |
-| --- | --- |
-| `reference/vector_add_ref.h` | `kernel_ref_vector_add` computes the expected sums. |
-| `kernels/vector_add.m` | The RISC-V code moves blocks of `x` and `y` from DDR to the PCOREs, starts the addition and writes `z` back to DDR. |
-| `kernels/vector_add.p` | `vadd::add()` runs on the PCOREs. Each thread adds four vectors of eight signed 16-bit numbers. |
-| `test/test.cpp` | `run_simple()` submits the job, waits for completion and compares all 20,480 sums with the reference. |
+For more on kernel functions and how they work together in a graph, see the [VisionAI Stack Programmer’s Guide](https://ztachip.github.io/visionai_programmer_guide.html#21-graph-structure).
+
+<div class="check">
+
+**AI agents can develop and validate kernels autonomously in the cloud without an FPGA board.** After testing the C/C++ reference kernels in **PC Sim**, an agent can accelerate one kernel at a time. It can run each accelerated kernel in the **HW simulator**, compare outputs for the same inputs and fix mismatches.
+
+AI agents use the command-line interface (CLI) without opening VS Code. The [Command-line guide for AI agents](https://ztachip.github.io/AI-Agents.html) shows how to build with Make and debug with GDB.
+
+</div>
 
 #### 5.6.1 Build and set a breakpoint
 
@@ -716,20 +772,20 @@ Test a vector addition kernel in the HW simulator. Trace the result from a proce
 </div>
 
 <div class="action">
-<div><strong>2. Break when the result is ready</strong> Press <code>Ctrl+P</code>, enter <code>SW/apps/simple/test/test.cpp</code> and press <code>Enter</code>. Find <code>vector_add_done()</code>. Click just left of the line number beside <code>asm volatile("nop");</code> or place the cursor there and press <code>F9</code>. A red dot appears on line 29 in this version.</div>
+<div><strong>2. Break when the result is ready</strong> Press <code>Ctrl+P</code>, enter <a href="../SW/apps/simple/test/test.cpp">SW/apps/simple/test/test.cpp</a> and press <code>Enter</code>. In <a href="../SW/apps/simple/test/test.cpp#L28-L30">vector_add_done()</a>, place the cursor on <a href="../SW/apps/simple/test/test.cpp#L29"><code>asm volatile("nop");</code></a> and press <code>F9</code>. A red dot appears beside line 29 in this version.</div>
 <img src="images/arty/hw-editor.png" width="700" data-focus="18 51" alt="A red breakpoint in the editor gutter beside the nop inside vector_add_done() on line 29.">
 </div>
 
-**This is the completion point.** The accelerator can still be working when `vector_add()` returns. The test waits for the job to finish and flushes the data cache before calling `vector_add_done()`. At this point all output is available in DDR and the CPU has yet to compare it.
+**Why this breakpoint works.** The accelerator may still be running when [vector_add()](../SW/apps/simple/kernels/vector_add.m#L38-L43) returns. The [test](../SW/apps/simple/test/test.cpp#L39-L43) waits for completion and flushes the data cache before reaching your breakpoint. The results are now in DDR, ready for the CPU to check.
 
 <div class="action">
-<div><strong>3. Start debugging</strong> Click <strong>Start Debugging</strong> or press <code>F5</code>. The first stop is <code>main()</code> in <code>SW/tests/runner.cpp</code>. Press <code>F5</code> again to continue to your breakpoint.</div>
+<div><strong>3. Start debugging</strong> Click <strong>Start Debugging</strong> or press <code>F5</code>. The first stop is <a href="../SW/tests/runner.cpp#L62">main()</a> in <a href="../SW/tests/runner.cpp">SW/tests/runner.cpp</a>. Press <code>F5</code> again to continue to your breakpoint.</div>
 <img src="images/arty/hw-debug.png" width="320" data-focus="37 70" alt="Start Debugging under Execution in the ZTACHIP panel.">
 </div>
 
 <div class="check">
 
-**Check the stop.** VS Code highlights the line in `vector_add_done()`. Wait for **Break · test.cpp:29** in the bottom panel. Stay paused while you inspect Activity and memory.
+**Check the stop.** VS Code highlights the [breakpoint in vector_add_done()](../SW/apps/simple/test/test.cpp#L28-L30). Wait for **Break · [test.cpp:29](../SW/apps/simple/test/test.cpp#L29)** in the bottom panel. Stay paused while you inspect Activity and memory.
 
 </div>
 
@@ -739,7 +795,7 @@ If the panel is hidden, press `Ctrl+J`. Look for **ZTA Activity** and **ZTA Watc
 
 Open **ZTA Activity** at the bottom of VS Code. Time runs from left to right. The two hardware contexts, **HART 0** (blue) and **HART 1** (orange), alternate blocks so one can move data while the other computes.
 
-**Select the orange PCORE write near clock 3,721.** The matching DDR read lights up. Both bars belong to the instruction at `vector_add.m:22` that loads `x`. Your clock numbers may differ.
+**Select the orange PCORE write near clock 3,721.** The matching DDR read lights up. Both bars belong to the instruction that loads the first input at [vector_add.m:22](../SW/apps/simple/kernels/vector_add.m#L22-L23). Your clock numbers may differ.
 
 <div class="photo instruction">
 <img src="images/arty/hw-activity.png" width="930" data-focus="71 40" alt="ZTA Activity showing the selected HART 1 transfer from DDR to PCORE. The diamond marks issue. The light dashed section precedes the solid orange section.">
@@ -762,14 +818,14 @@ Hover over the paired **DDR read**. Its first data is estimated four clocks earl
 
 ##### Read the rows and percentages
 
-| Rows | What happens in `simple` |
+| Rows | What happens in [simple](../SW/apps/simple/kernels/vector_add.m#L12-L36) |
 | --- | --- |
-| **DDR read → PCORE write** | Two transfers load `x` and `y` for each block. |
-| **PCORE execution** | Each short bar is a launch of `vadd::add()`. |
-| **PCORE read → DDR write** | The result `z` returns to external memory. |
+| **DDR read → PCORE write** | Two transfers [load the input vectors](../SW/apps/simple/kernels/vector_add.m#L22-L25) for each block. |
+| **PCORE execution** | Each short bar shows one call to [vadd::add()](../SW/apps/simple/kernels/vector_add.p#L7-L13). |
+| **PCORE read → DDR write** | The kernel [writes the result back to DDR](../SW/apps/simple/kernels/vector_add.m#L33-L34). |
 | **FPU execution** and **Scratch read/write** | These rows stay at 0% because this integer kernel uses neither unit. |
 
-**Time and Bandwidth exclude the pending portion.** Both percentages use the whole captured window, even when you zoom.
+**Time and Bandwidth exclude the pending portion.** Both are estimates over the whole captured window, even when you zoom.
 
 - **Time** measures the share of clocks spent computing or transferring data in that row. Rows can overlap.
 - **Bandwidth** also accounts for transfer width. A 64-bit transfer on a 128-bit bus at 60% active time gives 30% estimated bandwidth.
@@ -780,25 +836,25 @@ Hover over the paired **DDR read**. Its first data is estimated four clocks earl
 
 </div>
 
-Use **+** and **−** to zoom. **Double-click** a labeled bar to open `vector_add.m.c`. Here, `ZTA_TRANSFER_22()` points back to `vector_add.m:22`. Edit the original `.m` source.
+Use **+** and **−** to zoom. **Double-click a labeled bar** to open the generated C code in VS Code. For this transfer, the generated call [ZTA_TRANSFER_22()](../SW/apps/simple/kernels/vector_add.m#L22-L23) points back to [vector_add.m:22](../SW/apps/simple/kernels/vector_add.m#L22). Edit the original source there.
 
 #### 5.6.3 Inspect PCORE, Scratch and DDR
 
 To interpret core, thread and memory values, see the [ZTACHIP Programmer Guide](https://ztachip.github.io/ztachip_programmer_guide.html).
 
-Stay paused at `vector_add_done()` and open **ZTA Watch** at the bottom of VS Code.
+Stay paused at [vector_add_done()](../SW/apps/simple/test/test.cpp#L28-L30) and open **ZTA Watch** at the bottom of VS Code.
 
-**1. Inspect a PCORE.** Select **PCORE**. Set **.p object** to `vadd`, **Memory** to **Private**, and **Core**, **Thread** and **HART** to `0`. Each row holds one vector. Columns `0` through `7` are its eight lanes.
+**1. Inspect a PCORE.** Select **PCORE**. Set **.p object** to [vadd](../SW/apps/simple/kernels/vector_add.p#L3-L7), **Memory** to **Private**, and **Core**, **Thread** and **HART** to `0`. Each row holds one vector. Columns `0` through `7` are its eight lanes.
 
 <div class="photo instruction">
 <img src="images/arty/hw-pcore.png" width="845" data-focus="20 48" alt="ZTA Watch showing private vadd vectors on core 0, thread 0, HART 0. Lane 0 shows x[0] = 6144, y[0] = 1000 and z[0] = 7144.">
 </div>
 
-Read down column `0`. You should see `x[0] = 6144`, `y[0] = 1000` and `z[0] = 7144`. Try column `1` as a second check. The sum is `6145 + 2000 = 8145`.
+Read down column `0`. The [first vector addition](../SW/apps/simple/kernels/vector_add.p#L9) gives `6144 + 1000 = 7144`. Check column `1` the same way. You should see `6145 + 2000 = 8145`.
 
-Choose **All** under **Core** or **Thread** to compare workers. **Shared** variables belong to a core, so there is no thread selector for them. The available choices depend on the `.p` object.
+Choose **All** under **Core** or **Thread** to compare workers. **Shared** variables belong to a core, so there is no thread selector for them. The available choices depend on the selected object.
 
-**2. Find the same result in DDR.** Select **DDR**. Enter `data.z[16384]` in the address field, choose `i16` for signed 16-bit values, set **Count** to `8` and click **Read**. Read again after each new stop.
+<p class="watch-step"><strong>2. Find the same result in DDR.</strong> Select <strong>DDR</strong>. Enter <a href="../SW/apps/simple/test/test.cpp#L7-L12"><code>data.z[16384]</code></a> in the address field, choose <code>i16</code> for signed 16-bit values, set <strong>Count</strong> to <code>8</code> and click <strong>Read</strong>. Read again after each new stop.</p>
 
 <div class="photo instruction">
 <img src="images/arty/hw-ddr.png" width="845" data-focus="20 73" alt="DDR read of eight signed 16-bit values starting at data.z[16384]. The first values are 7144, 8145 and 9146.">
@@ -806,13 +862,13 @@ Choose **All** under **Core** or **Thread** to compare workers. **Shared** varia
 
 <div class="check">
 
-**Compare all eight lanes.** Repeat the read with `data.expected[16384]`. Both rows should match `z[0]` exactly.
+<p class="watch-step"><strong>Compare all eight lanes.</strong> Repeat the read with <a href="../SW/apps/simple/test/test.cpp#L14-L25"><code>data.expected[16384]</code></a>. Both rows should match the eight lanes of <a href="../SW/apps/simple/kernels/vector_add.p#L9"><code>z[0]</code></a> exactly.</p>
 
 `7144  8145  9146  3147  4148  5149  6150  7151`
 
 </div>
 
-**How to find the index.** The ten blocks are numbered 0 through 9. HART 0 takes the even blocks. Its last block is 8, and each block contains 2,048 elements. Core 0, thread 0 starts at `8 × 2048 = 16384`. Reading `data.z` alone starts at the first block.
+**How to find the index.** The test numbers its [ten blocks](../SW/apps/simple/kernels/vector_add.h#L5-L15) from 0 through 9. HART 0 takes the even blocks, so its last block is 8. Each block contains 2,048 elements. Core 0, thread 0 starts at `8 × 2048 = 16384`. Reading [data.z](../SW/apps/simple/test/test.cpp#L10) alone starts at the first block.
 
 **3. Inspect Scratch.** Select **Scratch**. Enter byte offset `0`, choose `x32`, set **Count** to `8` and click **Read**. This displays eight 32-bit words, starting at offset `0x00000000`. Both Scratch and DDR use **Count** for the number of values.
 
@@ -820,12 +876,12 @@ Choose **All** under **Core** or **Thread** to compare workers. **Shared** varia
 <img src="images/arty/hw-scratch.png" width="845" data-focus="14 66" alt="Scratch memory read starting at byte offset 0 with x32 and Count 8. The grid shows eight hexadecimal words in 32 bytes.">
 </div>
 
-`simple` transfers data directly between DDR and the PCOREs. The Scratch contents are incidental. A different kernel can use this memory for intermediate results. If its workspace pointer is in scope, you can also enter a field such as `ws->scale[0]`.
+<p class="watch-step">The <a href="../SW/apps/simple/kernels/vector_add.m#L21-L34">simple kernel</a> transfers data directly between DDR and the PCOREs, so Scratch holds no results from this test. For kernels that use Scratch, you can enter a field such as <a href="../SW/apps/llm/kernels/vlm.m#L176-L182"><code>ws-&gt;scale[0]</code></a> when its pointer is in scope.</p>
 
 #### 5.6.4 Verify all results
 
 <div class="action">
-<div><strong>1. Resume the test</strong> Return to <code>test.cpp</code> and click the red dot on line 29 to remove the breakpoint. Click <strong>Continue Debugging</strong> or press <code>F5</code>. The CPU now compares all 20,480 output values with the reference.</div>
+<div><strong>1. Resume the test</strong> Return to <a href="../SW/apps/simple/test/test.cpp#L29">test.cpp</a> and click the red dot on line 29 to remove the breakpoint. Click <strong>Continue Debugging</strong> or press <code>F5</code>. The CPU now <a href="../SW/apps/simple/test/test.cpp#L44-L48">checks all 20,480 results</a> against the reference.</div>
 <img src="images/arty/hw-continue.png" width="320" data-focus="40 50" alt="Continue Debugging highlighted in the ZTACHIP panel.">
 </div>
 
@@ -840,10 +896,97 @@ Choose **All** under **Core** or **Thread** to compare workers. **Shared** varia
 <img src="images/arty/hw-stop.png" width="320" data-focus="37 48" alt="Stop Debugging with a red square in the ZTACHIP panel.">
 </div>
 
-If the debugger stops at `kernel_failed()`, inspect `kernel_error_index`, `kernel_expected` and `kernel_actual` in VS Code’s **Watch** view. Use the index to compare `data.z` and `data.expected` in **ZTA Watch → DDR**.
+If the debugger stops at [kernel_failed()](../SW/tests/runner.cpp#L17-L19), inspect [kernel_error_index](../SW/tests/runner.cpp#L29), [kernel_expected](../SW/tests/runner.cpp#L30) and [kernel_actual](../SW/tests/runner.cpp#L31) in VS Code’s **Watch** view. Use the index to compare [data.z](../SW/apps/simple/test/test.cpp#L46) and [data.expected](../SW/apps/simple/test/test.cpp#L45) in **ZTA Watch → DDR**.
 
 <div class="check">
 
 **A pass means all 20,480 sums matched the C++ reference.**
 
+</div>
+
+## 6. From idea to product
+
+Imagine a robot that sorts objects on a workbench. You decide what it should do and judge the result. AI agents can help design the system, write code and run tests.
+
+<div class="pair product-step">
+<div>
+
+##### 1. Define the task
+
+**You define success.** The robot must place the orange cube in the blue tray, leave the blue ball alone and stay still when there’s no cube.
+
+<p class="examples"><strong>Examples</strong> <span><a href="GettingStarted.md#53-bare-metal-visual-chatbot">Tutorial 3</a> · Visual chat</span> <span><a href="GettingStarted.md#54-visual-chatbot-integrated-with-micropython">Tutorial 4</a> · Acting on an AI response</span></p>
+
+</div>
+<div class="photo">
+<img src="images/arty/product-idea.webp" width="1080" height="720" alt="An inventor sketches a robot placing an orange cube in a blue tray.">
+</div>
+</div>
+
+<div class="pair product-step">
+<div>
+
+##### 2. Design the system together
+
+**You and an AI agent** choose a vision algorithm or model to locate the cube and tray. Together, identify the kernels it needs and define the hardware abstraction layer (HAL) for the camera, arm and gripper.
+
+**ZTACHIP’s hardware is flexible and extensible.** Choose [four or eight processing cores](../HW/src/config.vhd#L22-L30) to fit your FPGA. An AI agent can also design and implement a custom hardware interface for the gripper using your command and timing specifications.
+
+<p class="examples"><strong>Examples</strong> <span><a href="GettingStarted.md#51-bare-metal-camera-demo">Tutorial 1</a> · Camera input</span> <span><a href="GettingStarted.md#55-simulate-ztachip-on-pc">Tutorial 5</a> · HAL design</span></p>
+
+</div>
+<div class="photo">
+<img src="images/arty/product-design.webp" width="1080" height="720" alt="The inventor and a mint-green AI agent plan how a camera, a vision algorithm and a gripper work together.">
+</div>
+</div>
+
+<div class="pair product-step">
+<div>
+
+##### 3. Prove the idea in PC Sim
+
+**An AI agent helps you write and test** the C/C++ reference kernels and the simulated HAL. In PC Sim, use photos of the workbench with and without the cube. Have the simulated HAL record the arm and gripper commands.
+
+**You check the commands** for each scene and save the test inputs and expected outputs for each kernel.
+
+<p class="examples"><strong>Example</strong> <span><a href="GettingStarted.md#55-simulate-ztachip-on-pc">Tutorial 5</a> · PC Sim</span></p>
+
+</div>
+<div class="photo">
+<img src="images/arty/product-pc-sim.webp" width="1080" height="720" alt="An AI agent writes code while the inventor reviews the simulated robot’s response on screen.">
+</div>
+</div>
+
+<div class="pair product-step">
+<div>
+
+##### 4. Verify the kernels and hardware together
+
+**AI agents can work autonomously in the cloud** without an FPGA board. They convert each C/C++ reference kernel into an FPGA-accelerated version, replay the saved inputs and compare the simulated results with the reference outputs.
+
+**The HW simulator and the FPGA build use the same ZTACHIP register-transfer level (RTL) source code.** This lets agents verify hardware changes by rebuilding the simulator and testing the updated logic. For example, they can check the gripper commands and timing against your specifications, then rerun the kernel tests.
+
+<p class="examples"><strong>Example</strong> <span><a href="GettingStarted.md#56-debug-kernel-functions-with-the-hw-simulator">Tutorial 6</a> · Kernel testing in the HW simulator</span></p>
+
+</div>
+<div class="photo">
+<img src="images/arty/product-hw-sim.webp" width="1080" height="720" alt="Two AI agents compare the simulated FPGA result with the C++ reference and confirm that they match.">
+</div>
+</div>
+
+<div class="pair product-step">
+<div>
+
+##### 5. Test the real robot
+
+**You test the FPGA prototype in the lab.** Switch to the [FPGA HAL](../SW/hal/fpga/hal.c#L6-L17) and add drivers for the arm and gripper. Vary the lighting and move the cube. Check that only the cube reaches the tray and that the robot stays still when the cube is absent.
+
+If you’re building your own ASIC, complete chip verification and physical signoff. At **tapeout**, send the final layout to the foundry for fabrication. Repeat the lab tests on the first chips.
+
+<p class="examples"><strong>Examples</strong> <span><a href="GettingStarted.md#51-bare-metal-camera-demo">Tutorial 1</a> · Bare metal on FPGA</span> <span><a href="GettingStarted.md#52-micropython-camera-demo">Tutorial 2</a> · MicroPython on FPGA</span></p>
+
+</div>
+<div class="photo">
+<img src="images/arty/product-lab.webp" width="1080" height="720" alt="The inventor checks the physical robot as it places the cube in the tray and leaves the blue ball untouched.">
+</div>
 </div>

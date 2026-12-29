@@ -34,11 +34,16 @@ Documentation/html
 /SW/sim_pc/**/CMakeUserPresets.json
 /SW/sim_pc/**/compile_commands.json
 
-# Local Python environment and row-major model exports for SW/sim_pc.
+# Generated Python bytecode
+__pycache__/
+*.pyc
+
+# Local SmolVLM2 environment and generated FPGA and PC model files
 /SW/apps/llm/models/.venv/
-/SW/apps/llm/models/__pycache__/
+/SW/apps/llm/models/generated/
 /SW/apps/llm/models/generated_pc/
+/models/board/
+/models/pc/
 
 # Shared application builds
 /build/
-/SW/apps/llm/models/generated/
