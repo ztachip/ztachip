@@ -39,6 +39,9 @@ set_source_files_properties("${APPS}/llm/reference/llm_ref.c" PROPERTIES LANGUAG
 add_executable(sim_pc
     ../apps/gdi/gdi.cpp
     ../apps/equalize/equalize.cpp
+    ../apps/yolo/yolo.cpp
+    ../apps/yolo/attention.cpp
+    ../apps/yolo/reference/yolo_ref.cpp
     ../apps/nn/nn.cpp
     ../apps/nn/nn_add.cpp
     ../apps/nn/nn_concat.cpp
@@ -55,7 +58,6 @@ add_executable(sim_pc
     ../apps/llm/llm.cpp
     ../apps/llm/vision_encoder.cpp
     ../apps/llm/tokenizer.cpp
-    ../apps/llm/gguf/zuf.cpp
     ../apps/llm/reference/llm_ref.c)
 foreach(node canny color gaussian harris of resize)
     target_sources(sim_pc PRIVATE "${APPS}/${node}/${node}.cpp"
@@ -84,3 +86,13 @@ target_link_libraries(sim_pc PRIVATE zta_sim_pc)
 target_compile_definitions(sim_pc PRIVATE SIM_PC_FS_DIR="${SW}/fs")
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT sim_pc)
 set_target_properties(sim_pc PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+
+# Headless detector test. Use the same runtime and CPU kernels as sim_pc.
+add_executable(yolo_check EXCLUDE_FROM_ALL
+    ../apps/yolo/models/pc.cpp ../apps/yolo/yolo.cpp ../apps/yolo/attention.cpp
+    ../apps/llm/reference/llm_ref.c
+    ../apps/yolo/reference/yolo_ref.cpp ../apps/resize/resize.cpp
+    ../apps/resize/reference/resize_ref.c)
+target_include_directories(yolo_check PRIVATE "${SW}/src")
+target_link_libraries(yolo_check PRIVATE zta_sim_pc)
+target_sources(zta_sim_pc PRIVATE "${SW}/base/zuf.cpp")

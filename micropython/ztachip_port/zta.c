@@ -775,13 +775,8 @@ MP_DEFINE_CONST_OBJ_TYPE(
     );
 
 //----------------------------------------------------------
-// GraphNodeObjectDetection
-// This graph node performs object detection using TensorFlowLite
-// SSD-Mobinet.
-// It uses the Google SSD-Mobinet model as is without any retrainig
-// or modifications required
-//----------------------------------------------------------
-
+// GraphNodeObjectDetection uses the same named YOLOv10n ZUF as the C++ demo.
+// Python supplies the planar RGB tensor and retains the old six-field result.
 static mp_obj_t zta_GraphNodeObjectDetection_Print(mp_obj_t self_in) {
     zta_GraphNode_obj_t *self = MP_OBJ_TO_PTR(self_in);
     return mp_obj_new_bool(true);
@@ -789,71 +784,43 @@ static mp_obj_t zta_GraphNodeObjectDetection_Print(mp_obj_t self_in) {
 static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeObjectDetection_Print_obj, zta_GraphNodeObjectDetection_Print);
 
 static mp_obj_t zta_GraphNodeObjectDetection_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *args) {
-    zta_GraphNode_obj_t *self = mp_obj_malloc(zta_GraphNode_obj_t, type);
-    zta_Tensor_obj_t *tensorInput = MP_OBJ_TO_PTR(args[0]);
-    MPY_HANDLE tensorOutput0 = MPY_TENSOR_Create(eMPY_TensorTypeData);
-    MPY_HANDLE tensorOutput1 = MPY_TENSOR_Create(eMPY_TensorTypeData);
-    MPY_HANDLE tensorOutput2 = MPY_TENSOR_Create(eMPY_TensorTypeData);
-    MPY_HANDLE tensorOutput3 = MPY_TENSOR_Create(eMPY_TensorTypeData);
-    self->hwd=MPY_GraphNodeNeuralNet_Create(
-                                        "detect.tflite",
-                                        "labelmap.txt",
-                                        tensorInput->hwd,
-                                        4,
-                                        tensorOutput0,
-                                        tensorOutput1,
-                                        tensorOutput2,
-                                        tensorOutput3);
-    self->numTensor=4;
-    self->tensor[0]=tensorOutput0;
-    self->tensor[1]=tensorOutput1;
-    self->tensor[2]=tensorOutput2;
-    self->tensor[3]=tensorOutput3;
+    mp_arg_check_num(n_args,n_kw,1,1,false);
+    if(!mp_obj_is_type(args[0],&zta_type_Tensor))
+        mp_raise_TypeError(MP_ERROR_TEXT("Expected a planar RGB input tensor"));
+    zta_GraphNode_obj_t *self = mp_obj_malloc(zta_GraphNode_obj_t,type);
+    zta_Tensor_obj_t *input = MP_OBJ_TO_PTR(args[0]);
+    self->numTensor=0;
+    self->hwd=MPY_GraphNodeYolo_Create(input->hwd);
+    if(!self->hwd)
+        mp_raise_ValueError(MP_ERROR_TEXT("Y10N.ZUF requires YOLOv10n detection"));
     return MP_OBJ_FROM_PTR(self);
 }
 
-#define MAX_SSD_RESULT 5
+// Query the model once at setup. This keeps the script independent of
+// the exported resolution and prevents a stale 300x300 SSD resize.
+static mp_obj_t zta_GraphNodeObjectDetection_GetInputSize(mp_obj_t self_in) {
+    zta_GraphNode_obj_t *self=MP_OBJ_TO_PTR(self_in);
+    if(!self->hwd) mp_raise_ValueError(MP_ERROR_TEXT("Detector deleted"));
+    return mp_obj_new_int(MPY_GraphNodeYolo_Size(self->hwd));
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeObjectDetection_GetInputSize_obj, zta_GraphNodeObjectDetection_GetInputSize);
 
-// Getting the list of detected objects
-
-static mp_obj_t zta_GraphNodeObjectDetection_GetObjects(mp_obj_t self_in)
-{
-    zta_GraphNode_obj_t *self = MP_OBJ_TO_PTR(self_in);
-    mp_obj_tuple_t *tuple[MAX_SSD_RESULT];
-    int ssd_result_cnt;
-    int i;
-    int w,h;
-    const char *label;
-    int probability;
-    int x1,y1,x2,y2;
-    float *box_p=(float *)MPY_TENSOR_GetBuf(self->tensor[0]);
-    float *classes_p=(float *)MPY_TENSOR_GetBuf(self->tensor[1]);
-    float *probability_p=(float *)MPY_TENSOR_GetBuf(self->tensor[2]);
-    float *numDetect_p=(float *)MPY_TENSOR_GetBuf(self->tensor[3]);
-
-    w=MPY_DisplayWidth();
-    h=MPY_DisplayHeight();
-    ssd_result_cnt=numDetect_p[0];
-    if(ssd_result_cnt > MAX_SSD_RESULT)
-        ssd_result_cnt=MAX_SSD_RESULT;
-    if(ssd_result_cnt < 0)
-        ssd_result_cnt=0;
-    for(int i=0;i < ssd_result_cnt;i++) {
-        label=MPY_GraphNodeNeuralNet_GetLabel(self->hwd,(int)classes_p[i]);
-        probability=(int)(probability_p[i]*100);
-        x1=box_p[4*i+1]*w;
-        y1=box_p[4*i+0]*h;
-        x2=box_p[4*i+3]*w;
-        y2=box_p[4*i+2]*h;
-        tuple[i] = MP_OBJ_TO_PTR(mp_obj_new_tuple(6, NULL));
-        tuple[i]->items[0]=MP_OBJ_NEW_SMALL_INT(x1); // x1
-        tuple[i]->items[1]=MP_OBJ_NEW_SMALL_INT(y1); // y1
-        tuple[i]->items[2]=MP_OBJ_NEW_SMALL_INT(x2); // x2
-        tuple[i]->items[3]=MP_OBJ_NEW_SMALL_INT(y2); // y2
-        tuple[i]->items[4]=MP_OBJ_NEW_SMALL_INT(probability); // probability
-        tuple[i]->items[5]=mp_obj_new_str(label,strlen(label)); // label
+// Materialize only the small list of decoded boxes. All intermediate
+// feature maps and the immutable model remain owned by the C++ node.
+static mp_obj_t zta_GraphNodeObjectDetection_GetObjects(mp_obj_t self_in) {
+    zta_GraphNode_obj_t *self=MP_OBJ_TO_PTR(self_in);
+    if(!self->hwd) mp_raise_ValueError(MP_ERROR_TEXT("Detector deleted"));
+    mp_obj_t objects=mp_obj_new_list(0,NULL);
+    int values[5];
+    for(int i=0;;i++) {
+        const char *label=MPY_GraphNodeYolo_Result(self->hwd,i,values);
+        if(!label) break;
+        mp_obj_t fields[6];
+        for(int j=0;j<5;j++) fields[j]=MP_OBJ_NEW_SMALL_INT(values[j]);
+        fields[5]=mp_obj_new_str(label,strlen(label));
+        mp_obj_list_append(objects,mp_obj_new_tuple(6,fields));
     }
-    return mp_obj_new_list(ssd_result_cnt, (mp_obj_t *)tuple);
+    return objects;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeObjectDetection_GetObjects_obj, zta_GraphNodeObjectDetection_GetObjects);
 
@@ -866,6 +833,7 @@ static mp_obj_t zta_GraphNodeObjectDetection_Delete(mp_obj_t self_in) {
 static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeObjectDetection_Delete_obj, zta_GraphNodeObjectDetection_Delete);
 
 static const mp_rom_map_elem_t zta_GraphNodeObjectDetection_locals_dict_table[] = {
+    { MP_ROM_QSTR(MP_QSTR_GetInputSize), MP_ROM_PTR(&zta_GraphNodeObjectDetection_GetInputSize_obj) },
     { MP_ROM_QSTR(MP_QSTR_GetObjects), MP_ROM_PTR(&zta_GraphNodeObjectDetection_GetObjects_obj) },
     { MP_ROM_QSTR(MP_QSTR_Delete), MP_ROM_PTR(&zta_GraphNodeObjectDetection_Delete_obj) },
     { MP_ROM_QSTR(MP_QSTR_Print), MP_ROM_PTR(&zta_GraphNodeObjectDetection_Print_obj) },
@@ -900,6 +868,7 @@ static mp_obj_t zta_GraphNodeLLM_make_new(const mp_obj_type_t *type, size_t n_ar
                                     mp_obj_get_float(args[4]),
                                     mp_obj_get_int(args[5]),
                                     mp_obj_get_int(args[6]));
+    if(!self->hwd) mp_raise_ValueError(MP_ERROR_TEXT("Expected a SmolVLM2 text ZUF"));
     self->numTensor=0;
     return MP_OBJ_FROM_PTR(self);
 }
@@ -968,6 +937,7 @@ static mp_obj_t zta_GraphNodeVisionEncoder_make_new(const mp_obj_type_t *type, s
     zta_Tensor_obj_t *tensorOutput = MP_OBJ_TO_PTR(args[2]);
 
     self->hwd=MPY_GraphNodeVisionEncoder_Create(mp_obj_str_get_str(args[0]),tensorInput->hwd,tensorOutput->hwd);
+    if(!self->hwd) mp_raise_ValueError(MP_ERROR_TEXT("Expected a SmolVLM2 vision ZUF"));
     self->numTensor=0;
     return MP_OBJ_FROM_PTR(self);
 }
@@ -1111,6 +1081,7 @@ static mp_obj_t zta_Graph_make_new(const mp_obj_type_t *type, size_t n_args, siz
         nodeLst[i]=node->hwd;
     }
     self->hwd=MPY_Graph_Create(n_args,nodeLst);
+    if(!self->hwd) mp_raise_ValueError(MP_ERROR_TEXT("Graph verification failed. Check input dimensions and format"));
     return MP_OBJ_FROM_PTR(self);
 }
 

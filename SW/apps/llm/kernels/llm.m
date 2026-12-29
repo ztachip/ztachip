@@ -749,18 +749,16 @@ typedef struct
 
 // --------------------------------------------------------------------------
 // llm_dot_product_exe
+// The historical Gen1 BF16 YOLO attention layer took 24280 us at 320.
+// The 256 and 640 exports still use this worker for one query against K keys.
+// x1 is BF16 [N], x2 is BF16 [K][x2_dim], y is BF16 [K]. The row pitch
+// x2_dim counts 16-bit elements and must be at least N. For k=0..K-1,
+// y[k]=BF16_encode(scale*SUM(i=0..N-1) decode(x1[i])*decode(x2[k*x2_dim+i])).
 //
-// Attention score operation: x1 is BF16 [N], x2 is BF16 [K][x2_dim],
-// y is BF16 [K]; x2_dim is the row pitch in 16-bit elements, at least N.
-// Intended formula for k=0..K-1:
-//   y[k]=BF16_encode(scale*SUM(i=0..N-1) decode(x1[i])*decode(x2[k*x2_dim+i])).
-// This is one query against K key rows; no softmax. Partial sums are FP32,
-// with BF16 storage only after the last input chunk.
-// Internal dual-hart REQUEST_DOT_PRODUCT worker. Harts split key rows near
-// ceil(K/2); tiles contain up to 32 key rows and 64 channels. Each hart has
-// its own SCRATCH half. The current pid==0 cnt2 expression does not subtract
-// j on later key tiles; a short final tile on that hart needs care/padding.
-// This comment describes the intended reduction, not a correction of that tail.
+// Keep FP32 partial sums through the final chunk. Apply softmax separately.
+// Split near ceil(K/2). Each hart has its own SCRATCH half and processes
+// tiles of up to 32 key rows and 64 channels. Clip each tile to its own
+// range to avoid redundant work and overlapping stores on short tails.
 // --------------------------------------------------------------------------
 
 static void llm_dot_product_exe(void *_p,int pid)
@@ -789,7 +787,7 @@ static void llm_dot_product_exe(void *_p,int pid)
 
    for(j=(pid==0)?0:sz;j < ((pid==0)?sz:req->K);j+=DOT_PRODUCT_BATCH2)
    {
-      cnt2 = (pid==0)?sz:req->K-j;
+      cnt2 = ((pid==0)?sz:req->K)-j;
       if(cnt2 >= DOT_PRODUCT_BATCH2) {
          cnt2 = DOT_PRODUCT_BATCH2;
       }
@@ -846,7 +844,6 @@ static void llm_dot_product_exe(void *_p,int pid)
 // with BF16 storage only after the last input chunk.
 // Public wrapper dispatches llm_dot_product_exe, then queues BARRIER.
 // reqId is unused; caller owns buffers and waits before CPU reads results.
-// See worker notes for its existing first-hart short-tile limitation.
 // --------------------------------------------------------------------------
 
 void kernel_llm_dot_product_exe(int reqId,int N,int K,float16_t *x1,float16_t *_x2,int _x2_dim,float16_t *_y,float scale)
@@ -1382,120 +1379,48 @@ typedef struct
 
 // --------------------------------------------------------------------------
 // kernel_llm_softmax_exe
-//
-// In-place softmax over one contiguous BF16 row x[N]. For i=0..N-1:
-//   m=MAX(j=0..N-1) original_x[j]
-//   e[i]=exp(original_x[i]-m)
+// The historical Gen1 BF16 YOLO layer took 24280 us including QK and V.
+// The decoder and the 256 and 640 exports still use this in-place BF16 row.
+// For 0<N<=1024 and i=0..N-1, use the original x to compute
+//   m=MAX(j=0..N-1) x[j], e[i]=exp(x[i]-m),
 //   x[i]=e[i]/SUM(j=0..N-1) e[j].
-// Subtraction of m stabilizes the exponential. exponent and reciprocal supply
-// approximations; finite-precision results need not sum to exactly one.
-// Requires 0<N<=1024. Reductions round up to four and explicitly pad maxima
-// with a negative sentinel and sums with zeros. Uses a persistent malloc'ed
-// FP32 DDR exponential buffer that can grow between calls. This static buffer
-// is shared, so overlapping invocations must be serialized. Output is BF16.
+//
+// Keeping the row and FP32 exponentials in SCRATCH saves a DDR round trip.
+// Round reductions up to four. Pad max with a negative sentinel and sum
+// with zeros. Zero padding max breaks all-negative rows. The exponential,
+// reciprocal and final BF16 rounding can leave a sum slightly off one.
 // --------------------------------------------------------------------------
 
 void kernel_llm_softmax_exe(float16_t *x,int N)
 {
-   int i;
-   int cnt,cnt2;
-   uint32_t resp;
    softmax_ws *ws=0;
-   softmax_ws *ws2;
-   float max_val2;
-   float scale;
-   static float *scratch=0;
-   static int scratch_N=0;
+   int cnt2=((N+3)/4)*4;
 
-   assert(N<=SOFTMAX_BATCH);
-   if(!scratch || scratch_N < N) {
-      
-      // We need some memory for intermediate results
+   assert(N>0 && N<=SOFTMAX_BATCH);
+   assert(sizeof(softmax_ws)<=SRAM_SIZE);
 
-      if(scratch)
-         free(scratch);
-      scratch = (float *)malloc(N*sizeof(float));
-      scratch_N = N;
-   }
-   
-   // First find the max value
-   
-   for(i=0;i < N;i += SOFTMAX_BATCH) {
-      cnt = N-i;
-      if(cnt > SOFTMAX_BATCH)
-         cnt = SOFTMAX_BATCH;
-      cnt2 = ((cnt+3)/4)*4;
+   // Load once. Only the reductions see padded elements.
+   > DTYPE(INT16)SCRATCH((uint32_t)&ws->x[0],N)[:] <= DTYPE(INT16)MEM((uint32_t)x,N)[:];
+   > DTYPE(INT16)SCRATCH(((uint32_t)&ws->x[0])+2*N,8)[:] <= INT16(0xff7f);
+   >FPU.V.MAX(N=cnt2,y=(float *)&ws->max,x=(bfloat *)ws->x);
+   >BARRIER;
 
-      > DTYPE(INT16)SCRATCH((uint32_t)&ws->x[0],cnt)[:] <= DTYPE(INT16)MEM((uint32_t)x,N)[i:i+cnt-1];
-      
-      > DTYPE(INT16)SCRATCH(((uint32_t)&ws->x[0])+2*cnt,8)[:] <= INT16(0xff7f);
-      
-      // Find the maximum value. 
-      // A parameter of FPU.MAX is used to chain the FPU.MAX results together. Max from one batch passed to next batch
+   >FPU.V.MAC(N=N,y=(float *)ws->tmp1,A=(bfloat *)ws->x,c=(float *)&ws->max,x1=-1.0);
+   exponent(N,ws->tmp1,ws->tmp2,ws->tmp3,ws->tmp4,ws->tmp5,0.0f,2);
+   >BARRIER;
 
-      if(i==0) {
-         >FPU.V.MAX(N=cnt2,y=(float *)&ws->max,x=(bfloat *)ws->x);
-      } else {
-         >FPU.V.MAX(N=cnt2,A=(float *)&ws->max,y=(float *)&ws->max,x=(bfloat *)ws->x);
-      }
-      >BARRIER;
-   }
-
-   for(i=0;i < N;i += SOFTMAX_BATCH) {
-      cnt = N-i;
-      if(cnt > SOFTMAX_BATCH)
-         cnt = SOFTMAX_BATCH;
-      cnt2 = ((cnt+3)/4)*4;
-
-      > DTYPE(INT16)SCRATCH((uint32_t)&ws->x[0],cnt)[:] <= DTYPE(INT16)MEM((uint32_t)x,N)[i:i+cnt-1];
-
-      // temp1 = x - max
-      >FPU.V.MAC(N=cnt,y=(float *)ws->tmp1,A=(bfloat *)ws->x,c=(float *)&ws->max,x1=-1.0);
-      
-      // tmp2 = expf(tmp1)
-      exponent(cnt,
-               ws->tmp1,
-               ws->tmp2,
-               ws->tmp3,
-               ws->tmp4,
-               ws->tmp5,
-               0.0f,
-               2); 
-
-      > DTYPE(INT16)SCRATCH(((uint32_t)&ws->tmp2[0])+4*cnt,16)[:] <= INT16(0);
-
-      // Take the sum 
-      // A parameter of FPU.SUM is used to chain the FPU.SUM results together. Sum from one batch is passed to next batch
-
-      if(i==0) {
-         >FPU.V.SUM(N=cnt2,y=(float *)&ws->sum,x=(float *)ws->tmp2);
-      } else {
-         >FPU.V.SUM(N=cnt2,y=(float *)&ws->sum,x=(float *)ws->tmp2,A=(float *)&ws->sum);
-      }
-      >DTYPE(INT16)MEM((uint32_t)scratch,2*N)[2*i:2*i+2*cnt-1] <= DTYPE(INT16)SCRATCH(((uint32_t)&ws->tmp2[0]),2*cnt)[0:2*cnt-1];   
-
-      > BARRIER; 
-   }
-
-   // Calculate final results
+   > DTYPE(INT16)SCRATCH(((uint32_t)&ws->tmp2[0])+4*N,16)[:] <= INT16(0);
+   >FPU.V.SUM(N=cnt2,y=(float *)&ws->sum,x=(float *)ws->tmp2);
+   >BARRIER;
 
    reciprocal(1,&ws->sum,FPU_SET_W_FP32|FPU_SET_M_ADDR,&ws->scale,&ws->temp);
+   >BARRIER;
 
-   for(i=0;i < N;i += SOFTMAX_BATCH) {
-      cnt = N-i;
-      if(cnt > SOFTMAX_BATCH)
-         cnt = SOFTMAX_BATCH;
-
-      > DTYPE(INT16)SCRATCH((uint32_t)&ws->x[0],2*cnt)[:] <= DTYPE(INT16)MEM((uint32_t)scratch,2*N)[2*i:2*i+2*cnt-1];
-
-      // temp1 = x - max_val
-      >FPU.V.MAC(N=cnt,y=(bfloat *)ws->tmp1,C=(float *)&ws->scale,x1=(float *)ws->x);
-      
-      >DTYPE(INT16)MEM((uint32_t)x,N)[i:i+cnt-1] <= DTYPE(INT16)SCRATCH(((uint32_t)&ws->tmp1[0]),cnt)[0:cnt-1];   
-
-      > BARRIER; 
-   }
-   >BARRIER;  
+   // Normalize directly from the FP32 exponentials, as in the FP32 kernel.
+   >FPU.V.MAC(N=N,y=(bfloat *)ws->tmp1,C=(float *)&ws->scale,x1=(float *)ws->tmp2);
+   >BARRIER;
+   >DTYPE(INT16)MEM((uint32_t)x,N)[:] <= DTYPE(INT16)SCRATCH(((uint32_t)&ws->tmp1[0]),N)[:];
+   >BARRIER;
 }
 
 // --------------------------------------------------------------------------
@@ -2474,4 +2399,32 @@ uint32_t kernel_tock()
    ztaJobDone(ztaGetNextJobId(MAX_JOB_QUEUE-1)); 
    while(!ztaIsJobQueueDone(MAX_JOB_QUEUE-1));
    return (((int)Time2Get()-(int)mytick))/120;
+}
+
+// Device scratch only. The integer attention kernels defer division
+// until the value product, so no normalization or BF16 cast here.
+typedef struct {
+    float x[100], e[100], t1[100], t2[100], t3[100];
+    float max;
+} Exp100;
+_Static_assert(sizeof(Exp100)<=2048,"weight workspace");
+
+// Gen1 320 board total for PSA layer 055, both heads / 10 calls, 3415 us.
+// YOLO uses the LLM exponential with exactly 100 real logits. Subtracting their
+// maximum bounds each exponential by one. Round to Q15 so PCORE can accumulate the
+// weighted values without spilling a float matrix.
+void kernel_llm_exp100(uint32_t score,uint32_t weights,uint32_t work) {
+    Exp100 *s=(Exp100 *)work;
+    > FPU.V.MAX(N=100,y=(float *)&s->max,x=(float *)score);
+    > FPU.V.MAC(N=100,y=(float *)s->x,A=(float *)score,c=(float *)&s->max,x1=-1.0);
+    exponent(100,s->x,s->e,s->t1,s->t2,s->t3,0.0f,2);
+    > FPU.V.MAC(N=100,y=(int16 *)weights,A=0.5,x1=(float *)s->e,c=32767.0);
+}
+
+// One reciprocal per query. The denominator comes from PCORE.
+// Gen1 320 board total for PSA layer 055, both heads / 10 calls, 3415 us.
+// Compute the ten inverse masses once per query row. Multiplying by these inverses
+// removes a division for each of the 64 channels.
+void kernel_llm_reciprocal10(uint32_t src,uint32_t dst,uint32_t temp) {
+    reciprocal(10,(float *)src,FPU_SET_W_FP32|FPU_SET_M_ADDR,(float *)dst,(float *)temp);
 }

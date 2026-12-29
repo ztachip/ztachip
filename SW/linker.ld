@@ -22,6 +22,8 @@ SECTIONS {
   ._vector ORIGIN(TCM): {
     *crt.o(.start_jump);
     */base/task.o(.text);
+    /* Keep short accelerator command loops out of the DDR instruction cache. */
+    *(.tcm_text .tcm_text.*)
   } > TCM 
 
   ._stack (NOLOAD):
@@ -53,6 +55,25 @@ SECTIONS {
     . = ALIGN(4);
     _bss_end = .;
   } > RAM 
+
+  /* The YOLO convolution program spans a page. Offset its two-byte
+     length so every program fetch starts on a 16-byte AXI beat. */
+  .yolo_code (ALIGN(4096) + 14) : SUBALIGN(2) {
+    *yolo.m.o(.data.zta_pcore_img)
+  } > RAM
+
+  /* Align the pointwise payload after its two-byte length header as well. */
+  .point_code (ALIGN(4096) + 14) : SUBALIGN(2) {
+    *point.m.o(.data.zta_pcore_img)
+  } > RAM
+
+  .depth_pair_code (ALIGN(4096) + 14) : SUBALIGN(2) {
+    *yolo_dwp.m.o(.data.zta_pcore_img)
+  } > RAM
+
+  .depth_code (ALIGN(4096) + 14) : SUBALIGN(2) {
+    *yolo_dw.m.o(.data.zta_pcore_img)
+  } > RAM
 
   /* Standalone builds use -fdata-sections. Keep each PCORE image on its
      own page so reference library data cannot shift the program transfer

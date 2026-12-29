@@ -3,7 +3,7 @@
 # before learning this example.
 # This example performs multiple vision tasks and display the results on different
 # region of the display. Display is partitioned into 4 tiles to display the results of...
-#   - Object detection with SSD-Mobinet (top-left display tile)
+#   - Object detection with YOLOv10n (top-left display tile)
 #   - Edge detection (top-right display tile)
 #   - Harris-Corner for point of interests (bottom-left display tile)
 #   - OpticalFlow (bottom-right display tile)
@@ -13,7 +13,7 @@
 #    graph1 is performing faster,non-AI tasks such as edge-detetion,harris-corner and optical-flow 
 #    and this graph is allowed to run till completion
 # Graph2:
-#    graph2 is performing slower AI task SSD-Mobinet, it is allowed to run only upto 40msec before it is paused 
+#    graph2 is performing slower AI task YOLOv10n, it is allowed to run only upto 40msec before it is paused
 #    and to be resumed later. This allows for graph1 to run on new image without having to wait for graph2 
 #    to complete first.
 # Program runs until push button is pressed
@@ -43,8 +43,9 @@ n8=zta.GraphNodeCopyAndTransform(t2,tensorOutput,zta.COLOR,zta.INTERLEAVED,zta.U
 n9=zta.GraphNodeOpticalFlow(t3,t5)
 n10=zta.GraphNodeCopyAndTransform(t5,tensorOutput,zta.COLOR,zta.INTERLEAVED,zta.UINT8,240,320) # Display @ r=240,c=320
 n11=zta.GraphNodeCopyAndTransform(tensorInput,t6,zta.COLOR,zta.PLANAR,zta.UINT8);
-n12=zta.GraphNodeResize(t6,t7,300,300)
-n13=zta.GraphNodeObjectDetection(t7)
+n13=zta.GraphNodeObjectDetection(t7)  # Loads Y10N.ZUF once
+side=n13.GetInputSize()
+n12=zta.GraphNodeResize(t6,t7,side,side)
 graph=zta.Graph(n1,n2,n3,n4,n5,n6,n7,n8,n9,n10)
 graphNN=zta.Graph(n11,n12,n13)
 objectsValid=False

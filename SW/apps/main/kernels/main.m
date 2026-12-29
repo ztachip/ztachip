@@ -24,9 +24,13 @@
 
 static uint16_t *last_image __attribute__((section(".tcm_data")))=0;
 
-// Load code/memory to pcore
+// Program loading is included in each cold kernel timing. No separate board
+// time was recorded. YOLO frequently switches between color, convolution
+// and routing programs. Keep this issue sequence in TCM so fetching code
+// from DDR cannot compete with reading the PCORE image. An unchanged
+// program can stay resident, but a switch must drain the previous work.
 
-void ztaInitPcore(uint16_t *_image) {
+__attribute__((section(".tcm_text"))) void ztaInitPcore(uint16_t *_image) {
    uint16_t *c_p,*pcore_p;
    int c_len,pcoreLen;
    
@@ -45,15 +49,14 @@ void ztaInitPcore(uint16_t *_image) {
    c_len=c_len>>1;
    pcoreLen=pcoreLen>>2;
   
+   // Keep the drain before a program change. Issue the longer program
+   // read first so it overlaps setup of the two constant transfers.
+   ZTAM_GREG(0,REG_DP_RUN,0)=DP_OPCODE_NULL+(DP_CONDITION_DP_DONE<<3);
+   > PROG((pcoreLen>>1)) <= DTYPE(INT16)MEM((uint32_t)pcore_p,(pcoreLen>>1),4)[:][:];
+
+   // Each VM has its own constants. Restore VM0 before the final barrier.
+   c_len=((c_len+3)>>2)<<2;
    ZTAM_GREG(0,REG_DP_VM_TOGGLE,0)=0;
-   ;ZTAM_GREG(0,5,0)=(0+(11<<3));
-   c_len=((c_len+3)>>2)<<2; // Must be in multiple of 4xINT16 words
-
-   // Set pcore process1's constant memory space
-   // Set pcore process1's constant memory space
-
-   // Tranfer must be done in 64bit transaction
-
    if(c_len > 0) {
       > DTYPE(INT16) PCORE[*].root.constant[0:c_len-1] <= DTYPE(INT16)MEM((uint32_t)c_p,c_len/4,4)[0:c_len/4-1][:];
    }
@@ -66,17 +69,13 @@ void ztaInitPcore(uint16_t *_image) {
       > DTYPE(INT16) PCORE[*].root.constant[0:c_len-1] <= DTYPE(INT16)MEM((uint32_t)c_p,c_len/4,4)[0:c_len/4-1][:];
    }
 
-   // Set pcore code space
-   // Tranfer must be done in 64bit transaction
-   
-   > PROG((pcoreLen>>1)) <= DTYPE(INT16)MEM((uint32_t)pcore_p,(pcoreLen>>1),4)[:][:];
    > BARRIER;
 }
 
 // Download code to stream processor
 // Code for stream processor is a table lookup to map between input and output
 
-void ztaInitStream(uint32_t _spu) {
+__attribute__((section(".tcm_text"))) void ztaInitStream(uint32_t _spu) {
    int spuCnt;
    if(_spu ) {
       spuCnt=*((uint16_t *)_spu);

@@ -153,6 +153,12 @@ extern void kernel_llm_linear_i16_strided_exe(
 
 extern void kernel_llm_f32_gelu_exe(float *x,int N);
 
+// SCRATCH addresses in bytes. Ten-query integer attention uses one
+// 100-element FP32 row and a 2048-byte temporary buffer per exp call.
+// The reciprocal helper takes three disjoint buffers of at least 10 floats.
+extern void kernel_llm_exp100(uint32_t score,uint32_t weights,uint32_t work);
+extern void kernel_llm_reciprocal10(uint32_t src,uint32_t dst,uint32_t temp);
+
 extern void kernel_llm_dot_product_exe(int reqId,int N,int K,float16_t *x1,float16_t *_x2,int _x2_dim,float16_t *_y,float scale);
 
 extern void kernel_llm_quantize_exe(int reqId,int N,void *x,TensorDataType xmt,float16_t *s,int16_t *q);

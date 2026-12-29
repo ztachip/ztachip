@@ -41,7 +41,7 @@
 #include "../../../base/zta.h"
 #include "../../../apps/llm/kernels/llm_p.h"
 #include "gguf.h"
-#include "zuf.h"
+#include "../../../base/zuf.h"
 
 #define GGUF_DEFAULT_ALIGNMENT 32
 
@@ -656,8 +656,19 @@ ZtaStatus GGUF::SaveAsZUF(const char* modelName,bool forSim,ZUF_QUANT quant) {
     float freq_base;
     static ZUF zuf;
 
-    if (zuf.Create(modelName) != ZtaStatusOk)
+    // Keep the GGUF producer's name. A generic Llama file must never be
+    // relabeled as the SmolVLM2 decoder merely by choosing an output path.
+    if (!findKey("general.name") || readU32()!=GGUF_TYPE_STRING)
         return ZtaStatusFail;
+    std::string identity;
+    readString(&identity);
+    if (zuf.Create(modelName,identity.c_str(),"text") != ZtaStatusOk)
+        return ZtaStatusFail;
+
+    // Match the matrix order selected below by quantize(..., !forSim).
+    uint32_t layout[4]={forSim ? 0u : 1u, forSim ? 1u : VECTOR_WIDTH,
+                        forSim ? 1u : LLM_GS, GS_DEFAULT};
+    zuf.WriteItemArrayU32("zta.weight_layout",4,layout);
 
     if (!ReadKeyU32("llama.embedding_length", &dim))
         return ZtaStatusFail;

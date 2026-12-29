@@ -19,6 +19,7 @@
 #ifndef __TARGET_BASE_TENSOR_H__
 #define __TARGET_BASE_TENSOR_H__
 
+#include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
 #include <vector>

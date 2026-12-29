@@ -1,6 +1,7 @@
 TARGET = quant 
 LIBS=-lm -lstdc++
 CC=g++
+CPPFLAGS += -DQUANTIZER
 CFLAGS= \
 -O3 \
 -Wall \
@@ -11,13 +12,13 @@ CFLAGS= \
 -fno-strict-aliasing \
 -I.
 
-OBJ = quant.o gguf.o zuf.o ../../../base/net.o ../../../src/soc.o
+OBJ = quant.o gguf.o ../../../base/zuf.o
 
 %.o: %.cpp
-	$(CC) $(CFLAGS) -c -o $@ $<
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
 %.o: %.c
-	$(CC) $(CFLAGS) -c -o $@ $<
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
 $(TARGET) : $(OBJ)
 	$(CC) -o $@ $^ $(CFLAGS) $(LIBS)

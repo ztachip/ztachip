@@ -23,7 +23,7 @@
 
 #include <stdio.h>
 #include <stdint.h>
-#include "../../../base/types.h"
+#include "types.h"
 
 #define ZUF_VERSION 1 // Current supported version
 
@@ -68,9 +68,15 @@ class ZUF
 public:
     ZUF();
     ~ZUF();
-    ZtaStatus Create(const char* fname);
+    ZUF(const ZUF&) = delete;
+    ZUF& operator=(const ZUF&) = delete;
+    ZtaStatus Create(const char* fname, const char* model, const char* component);
     ZtaStatus CreateComplete();
-    ZtaStatus Open(const char* fname);
+    // Verify both identifiers before using embedded storage or downloading.
+    // Treat views into embedded data as read-only.
+    // All returned array views expire at Close(), Open() or destruction.
+    ZtaStatus Open(const char* fname, const char* model, const char* component,
+                   uint32_t maxBytes = UINT32_MAX);
     void Close();
     void WriteItemU32(const char* key, uint32_t v);
     void WriteItemFloat(const char* key, float v);
@@ -119,8 +125,9 @@ private:
     void writeConfig(ZUF_TYPE type, const char* key, uint32_t numItems, void* items);
 private:
     FILE* m_fp;
-    uint8_t* m_buf;
-    uint8_t* m_top;
+    uint8_t* m_buf; // Owned download allocation, null for a built-in file.
+    uint8_t* m_top; // Aligned start of the file, possibly borrowed from newlib.
+    uint32_t m_length;
     size_t m_wpos;
 };
 

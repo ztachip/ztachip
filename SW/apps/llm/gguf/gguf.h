@@ -29,7 +29,7 @@
 #include <sys/types.h>
 #include <vector>
 #include <string>
-#include "zuf.h"
+#include "../../../base/zuf.h"
 #include "../../../base/types.h"
 
 // Class to parse GGUF file format

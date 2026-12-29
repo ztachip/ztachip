@@ -11,7 +11,7 @@ CFLAGS= \
 -fno-strict-aliasing \
 -I.
 
-OBJ = ./apps/llm/gguf/quant.o ./apps/llm/gguf/gguf.o ./apps/llm/gguf/zuf.o
+OBJ = ./apps/llm/gguf/quant.o ./apps/llm/gguf/gguf.o ./base/zuf.o
 
 %.o: %.cpp
 	$(CC) $(CFLAGS) -DQUANTIZER -c -o $@ $<
@@ -20,6 +20,7 @@ OBJ = ./apps/llm/gguf/quant.o ./apps/llm/gguf/gguf.o ./apps/llm/gguf/zuf.o
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(TARGET) : $(OBJ)
+	mkdir -p $(dir $@)
 	$(CC) -o $@ $^ $(CFLAGS) $(LIBS)
 
 all: $(TARGET) 

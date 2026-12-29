@@ -1,6 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
-#include "zuf.h"
+#include "../../../base/zuf.h"
 #include "gguf.h"
 
 int main(int argc,char *argv[])
@@ -39,9 +39,10 @@ int main(int argc,char *argv[])
         printf("Error open GGUF file \r\n");
         exit(-1);
     }
-    if(gguf.SaveAsZUF(argv[4],forSim,quant) != ZtaStatusOk)
+    if(gguf.SaveAsZUF(argv[4],forSim,quant) != ZtaStatusOk) {
         printf("quantization fail \r\n");
-    else
+        return 1;
+    } else
         printf("Quantization complete successfully\r\n");
     return 0;
 }

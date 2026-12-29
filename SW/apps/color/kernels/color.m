@@ -215,6 +215,10 @@ static void yuyv2rgb(void *_p,int pid) {
 // The same input and output pixel coordinates are used relative to the
 // two origins. A full core handles 16 pixels per lane without resampling.
 
+// Gen1 320 board total for the input pack was 1585 us. The detector reuses
+// this worker to transpose planar RGB and subtract 128 in the output stream.
+// Keep the three planes contiguous on reads. Shorten a transfer if the
+// source window would straddle a page even when the plane size is aligned.
 static void copy(void *_p,int pid) {
    RequestCopy *req=(RequestCopy *)_p;
    int f;
@@ -401,6 +405,13 @@ static void copy(void *_p,int pid) {
             } else {
                if(clip) {
                   > DTYPE(UINT8) CONCURRENT FOR(X=0:PCORE_DY-1) FOR(K=0:VECTOR_WIDTH-1) FOR(LL=0:2) FOR(JJ=0:PCORE_DX-1) PCORE(PCORE_DY,PCORE_DX)[X][JJ].copy::in(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[LL][:][:][K] <= DTYPE(UINT8) FOR(MM=y+y_off:y+y_off+step_y-1) FOR(KK=0:2) MEM(input,3,src_h,src_w)[KK][MM][x+x_off:x+x_off+step_x-1];
+               } else if((src_w&4095)==0 && ((input+x)&4095)+step_x>4096) {
+                  // A resized YOLO plane occupies whole pages but the
+                  // allocator may give it an eight-byte starting offset.
+                  // Only split a tile that straddles a page boundary.
+                  int base=(input+x)|step_x;
+                  int span=base & -base;
+                  > DTYPE(UINT8) CONCURRENT FOR(LL=0:2) FOR(K=0:VECTOR_WIDTH-1) FOR(JJ=0:NUM_PCORE-1) PCORE(NUM_PCORE)[JJ].copy::in(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[LL][:][:][K] <= DTYPE(UINT8) FOR(KK=0:2) MEM(input,3,src_w/span,span)[KK][x/span:(x+step_x)/span-1][:];
                } else {
                   > DTYPE(UINT8) CONCURRENT FOR(LL=0:2) FOR(K=0:VECTOR_WIDTH-1) FOR(JJ=0:NUM_PCORE-1) PCORE(NUM_PCORE)[JJ].copy::in(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[LL][:][:][K] <= DTYPE(UINT8) FOR(KK=0:2) MEM(input,3,src_h,src_w)[KK][y+y_off][x+x_off:x+x_off+step_x-1];
                }
@@ -441,6 +452,11 @@ static void copy(void *_p,int pid) {
 
 // kernel_copy_exe supports independent source and destination origins.
 
+// Gen1 320 board totals include 1585 us for pack and 25496 us for nine
+// camera/display updates. Neither isolates this dispatcher's overhead.
+// An unchanged full RGB frame can travel through SCRATCH with MCORE alone.
+// Bypass PCORE only on the identity case so the detector's stream mapping
+// and the clipped or reformatted views still run in the general path.
 void kernel_copy_exe(
    unsigned int _req_id,
    unsigned int _input,
@@ -462,6 +478,28 @@ void kernel_copy_exe(
    unsigned int _equalize)
 {
    RequestCopy req;
+
+   // An uncropped RGB camera frame can go straight through the full
+   // 16-byte scratch port. Keep conversions and placement on the usual path.
+   if(!_equalize && _src_channel_fmt==kChannelFmtInterleave &&
+      _dst_channel_fmt==kChannelFmtInterleave && _src_channel_color==kChannelColorRGB &&
+      _dst_channel_color==kChannelColorRGB && !_x_off && !_y_off && !_dst_x && !_dst_y &&
+      _src_w==_w && _dst_w==_w && _src_h==_h && _dst_h==_h && (_w&15)==0) {
+      int bytes=_w*_h*3;
+      for(int i=0;i<bytes;) {
+         // Camera and display buffers may start at different page offsets.
+         int len=4096-((_input+i)&4095), room=4096-((_output+i)&4095);
+         if(len>room) len=room;
+         if(len>bytes-i) len=bytes-i;
+         > DTYPE(UINT8)SCRATCH(0,len)[:] <= DTYPE(UINT8)MEM(_input)[i:i+len-1];
+         > BARRIER;
+         > DTYPE(UINT8)MEM(_output)[i:i+len-1] <= DTYPE(UINT8)SCRATCH(0,len)[:];
+         > BARRIER;
+         i+=len;
+      }
+      ztaJobDone(_req_id);
+      return;
+   }
 
    ztaInitPcore(zta_pcore_img);
    ztaInitStream(_equalize);

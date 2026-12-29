@@ -48,8 +48,9 @@
 // products use group quantization as documented at Run::linear/stridedLinear.
 // Final output = connector(pixel_shuffle(post_layernorm(X))).
 
+#include "model_layout.h"
 #include "vision_encoder.h"
-#include "gguf/zuf.h"
+#include "../../base/zuf.h"
 #include "kernels/llm_m.h"
 #include "../../src/soc.h"
 #include <algorithm>
@@ -222,7 +223,8 @@ struct GraphNodeVisionEncoder::Model {
     bool load(const char* path, int imageWidth, int imageHeight) {
         const int gridWidth = imageWidth / patchSize, gridHeight = imageHeight / patchSize;
         uint32_t count, *cfg;
-        if (file.Open(path) != ZtaStatusOk || !matches(file,"vision.schema",2) ||
+        if (file.Open(path,"SmolVLM2","vision") != ZtaStatusOk ||
+            !smolWeightLayout(file,LLM_WEIGHT_LAYOUT) || !matches(file,"vision.schema",2) ||
             !matches(file,"vision.linear.block",block) || !matches(file,"vision.linear.layout",LLM_WEIGHT_LAYOUT) ||
             !matches(file,"vision.linear.scale_format",16) ||
             !matches(file,"vision.patch.format",1) || !matches(file,"vision.patch.layout",0) ||

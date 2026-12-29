@@ -35,7 +35,7 @@
 #include "../../base/ztalog.h"
 #include "kernels/llm_m.h"
 #include "llm.h"
-#include "gguf/zuf.h"
+#include "model_layout.h"
 #include "tokenizer.h"
 
 //-------------------------------------------------------------------------
@@ -140,19 +140,11 @@ ZtaStatus GraphNodeLLM::loadModel(const char* checkpoint_path) {
 
     printf("Opening model\r\n");
 
-    if(m_zuf.Open(checkpoint_path) != ZtaStatusOk)
+    if(m_zuf.Open(checkpoint_path,"SmolVLM2","text") != ZtaStatusOk)
         return ZtaStatusFail;
 
-    // The generator writes [layout, vector width, lane group, block size].
-    // Check before using the matrix views. Older hardware files may predate
-    // this marker. PC exports always have it, including for Q4 weights.
-    uint32_t *weightLayout;
-    if (m_zuf.ReadArrayU32("zta.weight_layout", sz, &weightLayout)) {
-        if (sz != 4 || weightLayout[0] != LLM_WEIGHT_LAYOUT || weightLayout[3] != GS)
-            return ZtaStatusFail;
-    } else if (LLM_WEIGHT_LAYOUT == LLM_LAYOUT_ROW_MAJOR) {
+    if(!smolWeightLayout(m_zuf,LLM_WEIGHT_LAYOUT))
         return ZtaStatusFail;
-    }
 
     if(!m_zuf.ReadItemU32("llama.embedding_length", m_config.dim))
         return ZtaStatusFail;

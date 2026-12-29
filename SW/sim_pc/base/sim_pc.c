@@ -517,9 +517,9 @@ uint32_t ztaGetNextJobId(int queue) {
 // NetTftpDownload replaces the Ethernet TFTP client in base/net.cpp.
 // ZUF::Open calls it twice, first for the header and then for the entire
 // file. Open from byte zero each time and return the actual byte count.
-// Ignore the server address. Map only the two board model names into the
-// configured directory and open other paths as supplied. Generate the PC
-// files with --target sim_pc. Their weights are already in row-major order.
+// These are local SDL reads. Keep explicit paths and the model directory
+// override for testing alternate resolutions. The stock detector can also
+// read the same SW/fs asset that newlib embeds in the FPGA program.
 size_t NetTftpDownload(uint32_t server, char *name, uint8_t *buf, size_t size, bool progress) {
     (void)server;
     const char *local = name;
@@ -529,16 +529,22 @@ size_t NetTftpDownload(uint32_t server, char *name, uint8_t *buf, size_t size, b
         local = "TEXT_SIM_PC.ZUF";
 
     char *path = NULL;
-    if (local != name) {
+    if (local != name || strcmp(name, "Y10N.ZUF") == 0) {
         if (!modelDirectory) return 0;
         if (SDL_asprintf(&path, "%s/%s", modelDirectory, local) < 0)
             return 0;
         local = path;
     }
     SDL_RWops *file = SDL_RWFromFile(local, "rb");
+#ifdef ZTA_DEMO_FS
+    if (!file && strcmp(name, "Y10N.ZUF") == 0) {
+        local = ZTA_DEMO_FS "/Y10N.ZUF";
+        file = SDL_RWFromFile(local, "rb");
+    }
+#endif
     size_t count = 0;
     if (!file) {
-        fprintf(stderr, "Cannot open %s. Generate the PC models with --target sim_pc.\n", local);
+        fprintf(stderr, "Cannot open %s.\n", local);
     } else {
         if (progress)
             printf("Reading %s\n", local);

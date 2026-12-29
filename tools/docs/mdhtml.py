@@ -262,7 +262,9 @@ body.nav-hidden .side { display:none; }
   .side { position:fixed; inset:0; width:100% !important; max-width:none;
           height:100vh; resize:none; padding:60px 20px 30px 20px;
           font-size:16px; z-index:30; }
-  .main { padding:52px 18px 0 18px; max-width:none; }
+  .main { padding:52px 18px 0 18px; max-width:none; overflow-wrap:anywhere; }
+  /* Keep wide model and API tables scrollable without moving the page. */
+  .main table { display:block; max-width:100%; overflow-x:auto; overflow-wrap:normal; }
   .page { padding:52px 18px 0 18px; }
   /* the arrows would act on the document behind the contents overlay */
   body:not(.nav-hidden) .navbar .gap,

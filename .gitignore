@@ -41,3 +41,4 @@ Documentation/html
 
 # Shared application builds
 /build/
+/SW/apps/llm/models/generated/

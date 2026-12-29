@@ -7,7 +7,7 @@ See README.md for commands, quantization formulas, and zuf.cpp format references
 No PyTorch or Transformers required. The pinned checkpoint is about 1 GB.
 """
 import argparse
-from dataclasses import dataclass
+import sys
 import hashlib
 import importlib.metadata
 import json
@@ -17,7 +17,25 @@ from pathlib import Path
 import struct
 import tempfile
 from types import SimpleNamespace
-import numpy as np
+
+# requirements.txt selects the NumPy wheel for the interpreter running pip.
+# Show that same interpreter in the recovery command, even inside a venv.
+if __name__ == '__main__' and sys.version_info < (3, 10):
+    raise SystemExit(f'Python 3.10 or newer is required. Found {sys.version.split()[0]}.')
+try:
+    import numpy as np
+except ModuleNotFoundError as exc:
+    if __name__ != '__main__' or exc.name != 'numpy':
+        raise
+    requirements = Path(__file__).resolve().with_name('requirements.txt')
+    raise SystemExit(f'NumPy is missing from Python {sys.version.split()[0]}. Run\n'
+                     f'"{sys.executable}" -m pip install -r "{requirements}"') from None
+
+# This script owns the SmolVLM2 quantization and tensor naming rules.
+# The same ZUF record codec is used by the independent YOLO converter.
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / 'tools' / 'zuf'))
+import zuf
+from zuf import index_zuf
 
 MODEL = "HuggingFaceTB/SmolVLM2-256M-Video-Instruct"
 REVISION = "067788b187b95ebe7b2e040b3e4299e342e5b8fd"
@@ -305,29 +323,13 @@ def sha256(path):
             h.update(block)
     return h.hexdigest()
 
-class ZUF:
-    """Current ztachip ZUF v1: header followed by aligned typed key/value records."""
-    def __init__(self, path, subnormals=False, target='zta'):
+class SmolWriter(zuf.ZUF):
+    """Add SmolVLM2 matrix quantization to the common ZUF writer."""
+    def __init__(self, path, component, subnormals=False, target='zta'):
         check(target in ('zta', 'sim_pc'), 'Unsupported target')
+        super().__init__(path, 'SmolVLM2', component)
         self.reorder = target == 'zta'
         self.subnormals = subnormals
-        self.keys = set()
-        self.f = open(path, "wb")
-        # sizeof(ZUF_HEADER) is 44, because the original ver is uint32_t[4].
-        self.f.write(bytes(44))
-
-    def item(self, kind, name, count, data):
-        check(name not in self.keys and '\0' not in name, 'Duplicate/invalid key: '+name)
-        self.keys.add(name)
-        key = name.encode("utf-8") + b"\0"
-        header_size = 1 + 4 + len(key) + 4 + 1
-        gap = (-(self.f.tell() + header_size)) % 16
-        length = header_size + gap + len(data)
-        self.f.write(struct.pack("<BI", kind, length) + key)
-        self.f.write(struct.pack("<IB", count, 64 + gap) + bytes(gap) + data)
-
-    def u32(self, name, value):
-        self.item(1, name, 1, struct.pack("<I", value))
 
     def f32(self, name, data):
         data = np.asarray(data, dtype="<f4")
@@ -336,11 +338,6 @@ class ZUF:
     def fp16(self, name, data):
         data = np.asarray(data, dtype="<u2")
         self.item(6, name, data.size, data.tobytes())
-
-    def strings(self, name, strings):
-        encoded = [s.encode("utf-8") for s in strings]
-        check(all(b"\0" not in s for s in encoded), "ZUF cannot store embedded NUL")
-        self.item(4, name, len(strings), b"".join(s + b"\0" for s in encoded))
 
     def matrix(self, name, data, bits):
         q, s = quantize_text(data, bits, self.subnormals)
@@ -365,24 +362,10 @@ class ZUF:
         self.item(5, name + ".q", len(values), values)
         self.item(6, name + ".s", scales.size, factors)
 
-    def ints(self, name, values):
-        a = np.asarray(values, dtype='<u4')
-        self.item(1, name, a.size, a.tobytes())
-
     def marker(self):
         # [layout, vector width, lane group, block size]. Scalar rows use
         # unit widths. The 32-weight quantization groups stay the same.
         self.ints(MARKER, [1,8,8,BLOCK] if self.reorder else [0,1,1,BLOCK])
-
-    def close(self):
-        self.f.write(b"\0")
-        size = self.f.tell()
-        self.f.seek(0)
-        # H2N(version, uint32_t ver[4]) in the original writes four uint32s.
-        self.f.write(b"ZTACHIP!" + struct.pack(">I", size) + struct.pack("<4I", 0, 0, 0, 1) + bytes(16))
-        self.f.flush()
-        os.fsync(self.f.fileno())
-        self.f.close()
 
 def interleave_qk(weight, heads):
     # HF RoPE uses split halves. Your forward() rotates adjacent pairs.
@@ -394,8 +377,7 @@ def interleave_qk(weight, heads):
 def export_text(w, cfg, processor, out, embedding_bits=8, subnormals=False, target='zta'):
     bits = 4
     c = cfg.text_config
-    z = ZUF(out, subnormals, target)
-    try:
+    with SmolWriter(out, 'text', subnormals, target) as z:
         for key, value in {
             "llama.embedding_length": c.hidden_size,
             "llama.feed_forward_length": c.intermediate_size,
@@ -456,47 +438,7 @@ def export_text(w, cfg, processor, out, embedding_bits=8, subnormals=False, targ
         z.strings("tokenizer.tokens", tokens)
         z.strings("tokenizer.merges", merges)
         z.marker()
-        z.close()
         return embedding_stats
-    finally:
-        z.f.close()
-
-@dataclass
-class Entry:
-    kind: int
-    count: int
-    offset: int
-    size: int
-
-def index_zuf(data):
-    check(len(data) >= 45 and data[:8] == b'ZTACHIP!', 'Invalid ZUF header')
-    check(struct.unpack_from('>I', data, 8)[0] == len(data), 'ZUF length mismatch')
-    check(data[12:28] == struct.pack('<4I', 0, 0, 0, 1), 'Unsupported ZUF version')
-    check(data[28:44] == bytes(16), 'Unsupported header flags')
-    entries, p = {}, 44
-    while p < len(data):
-        kind = data[p]
-        if kind == 0:
-            check(p == len(data)-1, 'Trailing data after EOF')
-            return entries
-        check(kind in (1, 2, 3, 4, 5, 6) and p+5 <= len(data), 'Invalid record')
-        end = p+struct.unpack_from('<I', data, p+1)[0]
-        check(p+11 <= end < len(data), 'Invalid record length')
-        k = data.find(b'\0', p+5, min(end, p+1029))
-        check(k >= p+6 and k+6 <= end, 'Invalid key')
-        name = data[p+5:k].decode('utf-8')
-        count = struct.unpack_from('<I', data, k+1)[0]
-        gap = data[k+5]-64
-        offset = k+6+gap
-        check(0 <= gap <= 15 and offset <= end and offset % 16 == 0,
-              'Invalid alignment: '+name)
-        if kind != 4:  # String record count need not equal its byte length.
-            check(count*{1:4, 2:4, 3:2, 5:1, 6:2}[kind] == end-offset,
-                  'Wrong payload length: '+name)
-        check(name not in entries, 'Duplicate key: '+name)
-        entries[name] = Entry(kind, count, offset, end-offset)
-        p = end
-    raise ValueError('Missing EOF')
 
 def inspect_fp16(data, entries):
     """Inspect binary16 payloads by bits; do not interpret BF16 as FP16."""
@@ -535,9 +477,8 @@ def export_vision(out, checkpoint, subnormals=False, target='zta'):
         check(np.isfinite(tensors[name]).all(), 'Nonfinite tensor: '+name)
     check(prompt.count(cfg[8]) == 64, 'Wrong image token count')
     patch_q, patch_s = quantize_patch(tensors[PATCH].reshape(768,768))
-    z = ZUF(out, subnormals, target)
     stats = []
-    try:
+    with SmolWriter(out, 'vision', subnormals, target) as z:
         z.u32('vision.schema', 2)
         z.ints('vision.config', cfg[:10])
         z.f32('vision.norm_eps', [cfg[10]])
@@ -565,9 +506,6 @@ def export_vision(out, checkpoint, subnormals=False, target='zta'):
             z.u32(name, value)
         z.item(5, PATCH+'.q', len(patch_q), patch_q)
         z.item(2, PATCH+'.s', 768, patch_s)
-        z.close()
-    finally:
-        z.f.close()
     return stats
 
 
@@ -575,6 +513,8 @@ def validate_file(path, subnormals, target='zta'):
     """Validate the actual written bytes, alignment, finite values and embedding."""
     data = path.read_bytes()
     entries = index_zuf(data)
+    component = 'vision' if 'vision.schema' in entries else 'text'
+    check(zuf.identity(data, entries) == ('SmolVLM2', component), 'Wrong SmolVLM2 identity')
     packed = target == 'zta'
     known = KNOWN if packed else KNOWN_SIM_PC
     marker = entries[MARKER]
@@ -602,14 +542,38 @@ def validate_file(path, subnormals, target='zta'):
         check(len(values) == len(bits) and not np.any(values == -128), 'Invalid embedding INT8')
         check(not np.any(bits & 0x8000), 'Negative embedding scale')
         check(not np.any(values[bits == 0]), 'Nonzero embedding q with zero scale')
-    return dict(file_bytes=len(data), records=len(entries), sha256=sha256(path),
-                fp16_audit=audit, matches_saved_default=(sha256(path) == known.get(path.name)))
+    legacy = legacy_digest(data, entries)
+    return dict(model='SmolVLM2', component=component, file_bytes=len(data),
+                records=len(entries), sha256=sha256(path), fp16_audit=audit,
+                original_payload_sha256=legacy, matches_saved_default=(legacy == known.get(path.name)))
+
+
+def legacy_digest(data, entries):
+    """Compare the original pinned export without weakening its reference hash.
+
+    The new name records necessarily change file length and the first record's
+    gap. Serialize the original record headers into a hash, borrowing the actual
+    output payloads. This needs no second checkpoint-sized buffer.
+    """
+    pieces = []
+    pos = zuf.HEADER_SIZE
+    for key, e in entries.items():
+        if key in zuf.IDENTITY:
+            continue
+        rec = zuf.record_header(pos, e.kind, key, e.count, e.size)
+        pieces.extend((rec, e.payload(data)))
+        pos += len(rec) + e.size
+    digest = hashlib.sha256(zuf.header(pos+1))
+    for piece in pieces:
+        digest.update(piece)
+    digest.update(b'\0')
+    return digest.hexdigest()
 
 
 def compare_files(generated, reference):
     """Compare whole files AND every typed payload; distinguish layout from data."""
     a, b = generated.read_bytes(), reference.read_bytes()
-    ae, be = index_zuf(a), index_zuf(b)
+    ae, be = index_zuf(a), index_zuf(b, allow_legacy=True)
     missing = sorted(be.keys()-ae.keys())
     extra = sorted(ae.keys()-be.keys())
     different = []
@@ -620,7 +584,10 @@ def compare_files(generated, reference):
             different.append(name)
     return dict(reference=str(reference), reference_bytes=len(b),
                 reference_sha256=hashlib.sha256(b).hexdigest(),
-                byte_identical=(a == b), metadata_and_tensors_identical=not(missing or extra or different),
+                byte_identical=(a == b),
+                matches_reference=(a == b or ('model.name' not in be and
+                                    legacy_digest(a, ae) == hashlib.sha256(b).hexdigest())),
+                metadata_and_tensors_identical=not(missing or extra or different),
                 missing=missing, extra=extra, different=different)
 
 
@@ -645,7 +612,7 @@ def main():
     ap.add_argument('--out-dir', type=Path, default=Path('zuf_output'))
     ap.add_argument('--embedding', type=str.upper, choices=('INT8','FLOAT16'), default='INT8')
     ap.add_argument('--fp16-subnormals', choices=('off','on'), default='off')
-    ap.add_argument('--verify-known', action='store_true', help='Require exact SHA-256 of both saved default ZUFs')
+    ap.add_argument('--verify-known', action='store_true', help='Check original record hashes and the required model identity')
     ap.add_argument('--reference-vision', type=Path, help='Also compare every record with this reference ZUF')
     ap.add_argument('--reference-text', type=Path, help='Also compare every record with this reference ZUF')
     args = ap.parse_args()
@@ -689,7 +656,7 @@ def main():
                 result = validate_file(stage/output.name, subnormals, args.target)
                 if reference:
                     result['comparison'] = compare_files(stage/output.name, reference)
-                    passed &= result['comparison']['byte_identical']
+                    passed &= result['comparison']['matches_reference']
                 if args.verify_known:
                     passed &= result['matches_saved_default']
                 report['outputs'][output.name] = result

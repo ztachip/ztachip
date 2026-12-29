@@ -30,7 +30,7 @@
 #include "base/util.h"
 #include "base/tensor.h"
 #include "apps/llm/gguf/gguf.h"
-#include "apps/llm/gguf/zuf.h"
+#include "base/zuf.h"
 #include "apps/llm/reference/llm_ref.h"
 #include "apps/llm/kernels/llm_m.h"
 

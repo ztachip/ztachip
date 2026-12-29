@@ -18,7 +18,7 @@ MAIN := tests/runner.cpp
 CFLAGS += -DTEST_KERNEL $(addprefix -D,$(TEST_KERNEL_FLAGS)) -I. -I"$(OBJDIR)" \
           -ffunction-sections -fdata-sections
 LDFLAGS += -Wl,--gc-sections,--no-relax
-REF_SRCS := base/graph.cpp base/tensor.cpp base/util.c $(wildcard apps/*/reference/*.c apps/*/reference/*.cpp)
+REF_SRCS := base/zuf.cpp base/graph.cpp base/tensor.cpp base/util.c $(wildcard apps/*/reference/*.c apps/*/reference/*.cpp)
 REF_OBJS := $(addprefix $(OBJDIR)/,$(addsuffix .o,$(basename $(REF_SRCS))))
 REF_LIB := $(OBJDIR)/libzta_ref.a
 LINK_START := -Wl,--start-group $(REF_LIB)

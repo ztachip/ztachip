@@ -45,6 +45,13 @@ APP_SRCS = base/newlib.c \
 	apps/gaussian/gaussian.cpp \
 	apps/equalize/kernels/equalize.m.c \
 	apps/equalize/equalize.cpp \
+	apps/yolo/attention.cpp \
+	apps/yolo/yolo.cpp \
+	apps/yolo/kernels/yolo.m.c \
+	apps/yolo/kernels/point.m.c \
+	apps/yolo/kernels/yolo_dw.m.c \
+	apps/yolo/kernels/yolo_psa.m.c \
+	apps/yolo/kernels/yolo_dwp.m.c \
 	apps/nn/nn_add.cpp \
 	apps/nn/nn_concat.cpp \
 	apps/nn/nn_conv2d.cpp \
@@ -74,7 +81,7 @@ APP_SRCS = base/newlib.c \
 	apps/llm/vision_encoder.cpp \
 	apps/llm/tokenizer.cpp \
 	apps/llm/gguf/gguf.cpp \
-	apps/llm/gguf/zuf.cpp \
+	base/zuf.cpp \
 	apps/gdi/gdi.cpp \
 	thirdparty/FatFs/ff.c \
 	src/sdmm.c \
@@ -163,6 +170,20 @@ RISCV_AR=$(RISCV_PATH)/bin/$(RISCV_NAME)-ar
 
 CFLAGS += $(EXTRA_CFLAGS) -MD -fstrict-volatile-bitfields -fno-strict-aliasing
 LDFLAGS +=  -nostdlib -lgcc -lc -lm -lstdc++ -lgcc -lc -lgcc -mcmodel=medany -nostartfiles -ffreestanding -Wl,-Bstatic,-T,$(LDSCRIPT),-Map,$(OBJDIR)/$(PROJ_NAME).map,--print-memory-usage
+
+# The camera demo and MicroPython share the embedded detector. An .incbin
+# input is invisible to GCC's dependency scanner, so track the model here.
+# Custom entry points and standalone tests do not need the camera weights.
+ifeq ($(strip $(TEST_KERNEL) $(PROBE_SRCS)),)
+APP_MAIN := $(or $(PROJECT_MAIN),$(MAIN),src/main.cpp)
+ifneq ($(filter $(abspath src/main.cpp),$(abspath $(APP_MAIN)))$(filter yes,$(LIBRARY_ONLY)),)
+$(OBJDIR)/base/newlib.o $(OBJDIR)/base/zuf.o: private CFLAGS += -DZTA_YOLO_DEMO
+$(OBJDIR)/base/newlib.o: fs/Y10N.ZUF
+# Let linker.ld place each PCORE program on a 4 KiB boundary, as in
+# the standalone tests. The camera switches programs between graph steps.
+$(OBJDIR)/%.m.o: private CFLAGS += -fdata-sections
+endif
+endif
 
 ifneq ($(strip $(TEST_KERNEL)),)
 include tests/standalone.mk

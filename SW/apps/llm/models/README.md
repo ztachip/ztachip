@@ -1,21 +1,40 @@
 # SmolVLM2 ZUF generator
 
-`generate_zuf.py` builds **VISION_ZTA_Z.ZUF** and **TEXT_ZTA.ZUF** directly from the original SmolVLM2-256M checkpoint. It is self-contained: the earlier export scripts are not needed.
+`generate_zuf.py` converts the pinned SmolVLM2-256M checkpoint into two
+named files. The [shared ZUF module](../../../../tools/zuf/README.md)
+writes the container. This directory owns tokenization, quantization and
+the choice of matrix layout. Run the commands in this document from
+`SW/apps/llm/models` inside the checkout.
 
-The default outputs were regenerated from the checkpoint and compared with the user's attached vision ZUF and the saved text ZUF. **Both are byte-for-byte identical**, including metadata, tokenizer, tensor payloads, record order, alignment, and padding. This is a file-generation test; inference on the FPGA was not rerun.
+| Component | Identity | FPGA file | PC file |
+| --- | --- | --- | --- |
+| Text decoder, embeddings and tokenizer | `SmolVLM2/text` | `TEXT_ZTA.ZUF` | `TEXT_SIM_PC.ZUF` |
+| Vision encoder and projector | `SmolVLM2/vision` | `VISION_ZTA_Z.ZUF` | `VISION_SIM_PC.ZUF` |
 
-| Generated output | Saved reference | Bytes | Result |
-|---|---|---:|---|
-| VISION_ZTA_Z.ZUF | Uploaded VISION_ZTA_Z(1).ZUF | 105,502,337 | Exact match |
-| TEXT_ZTA.ZUF | SMOLVLM2_TEXT_ZTA.ZUF | 121,099,489 | Exact match |
+## Upgrade earlier files
 
-The saved SMOLVLM2_TEXT_ZTA_FTZ.ZUF has the same bytes as the text reference above. The output filename does not affect ZUF contents.
+With Python 3.11 or newer, migrate an existing **layout-marked** pair without
+downloading a checkpoint or installing ML packages. Put the previous files
+under `old/` and choose new destination paths.
 
-This revision corrects the vision reference used by the first generator package. That package generated a 103,142,993-byte version which omitted `embeddings.patch_embedding.weight` (the original FP32 patch tensor). The user's earlier distributed file retains this record as well as the INT16 patch weights and FP32 scales. All shared tensor and metadata payloads were identical, but the files were not. This generator now retains the FP32 record and verifies against the attached 105,502,337-byte file. The text output is unchanged.
+```sh
+mkdir named
+python3 upgrade_zuf.py old/TEXT_ZTA.ZUF named/TEXT_ZTA.ZUF
+python3 upgrade_zuf.py old/VISION_ZTA_Z.ZUF named/VISION_ZTA_Z.ZUF
+python3 ../../../../tools/zuf/zuf.py named/TEXT_ZTA.ZUF --expect SmolVLM2 text
+python3 ../../../../tools/zuf/zuf.py named/VISION_ZTA_Z.ZUF --expect SmolVLM2 vision
+```
+
+Use the corresponding PC names for row-major files. Migration identifies
+the component from model-specific keys and dimensions. It verifies every
+original payload after writing the two identity records. Unsupported or
+unnamed files without a recognized layout must be regenerated. The default
+board pair now occupies 121,099,585 bytes for text and 105,502,417 bytes
+for vision. Original tensor bytes remain unchanged.
 
 ## Install the Python environment
 
-Use **64-bit Python 3.12**, the version used for testing. The generator requires Python 3.11 or newer. Extract the ZIP and keep `generate_zuf.py` and `requirements.txt` in the same folder. The test scripts are optional and are not needed to generate the models.
+Use 64-bit Python 3.12 or another supported Python 3.11+ installation with compatible dependency wheels. Keep the repository layout so `generate_zuf.py` can import the shared writer.
 
 ### Windows (Command Prompt)
 
@@ -25,7 +44,7 @@ Use **64-bit Python 3.12**, the version used for testing. The generator requires
    pymanager install 3.12
    ```
 
-2. Open Command Prompt in the folder containing the extracted generator files. Check Python, create a virtual environment, activate it, and install the dependencies:
+2. Open Command Prompt in `SW/apps/llm/models`. Check Python, create a virtual environment, activate it, and install the dependencies:
 
    ```bat
    py -3.12 --version
@@ -41,7 +60,7 @@ These activation commands are for **Command Prompt (`cmd.exe`)**. Python's [Wind
 
 ### Linux (bash)
 
-With Python 3.11 or newer and its `venv` support installed, open a terminal in the extracted generator folder:
+With Python 3.11 or newer and its `venv` support installed, open a terminal in `SW/apps/llm/models`:
 
 ```sh
 python3 --version
@@ -73,7 +92,7 @@ Use these settings for the ztachip VLM/LLM example:
 
 This produces `generated/VISION_ZTA_Z.ZUF`, `generated/TEXT_ZTA.ZUF`, and `generated/build_report.json`. Configure the example's model-loading paths to these ZUF filenames. INT8 embedding and subnormals off are already the defaults; the command states them explicitly for clarity. The embedding option applies to the text token embedding, while the vision patch projection keeps its existing INT16/FP32 format.
 
-`--verify-known` is **optional**. It only compares the generated files with the saved reference hashes and does not change the generated data. `test_generate_zuf.py` is also optional; neither is required for normal model generation.
+`--verify-known` also checks the identity and the original per-target hashes. The option does not modify any weights.
 
 ## PC simulation
 
@@ -126,8 +145,8 @@ The output directory receives the two ZUFs and `build_report.json`, which record
 | `--embedding FLOAT16` | No | Row-major FLOAT16 token embedding table |
 | `--fp16-subnormals off` | Yes | Flush FLOAT16 subnormals to positive zero |
 | `--fp16-subnormals on` | No | Retain FLOAT16 subnormals |
-| `--verify-known` | No | Check both default SHA-256 hashes for the selected target |
-| `--reference-vision FILE` | None | Additionally compare every record and the complete file with a supplied reference |
+| `--verify-known` | No | Check both original record digests and the mandatory identity for the selected target |
+| `--reference-vision FILE` | None | Compare a named file byte for byte or verify the original records against an unnamed reference |
 | `--reference-text FILE` | None | Same comparison for text |
 
 Examples:
@@ -229,42 +248,25 @@ Full checkpoint tests produced:
 | FLOAT16 | off | 0 | 0 |
 | FLOAT16 | on | 164 | 12,436 |
 
-Thus the default flushes **164 vision scale values**. The saved INT8 text model needs no flushing. FLOAT16 embedding increases the text file size to **147,710,465 bytes**.
-
-## ZUF format references
-
-The container follows your `SW/apps/llm/gguf/zuf.cpp` and `zuf.h`. The matrix layout/quantization is a separate contract implemented by the model loaders and kernels.
-
-| File structure | C++ reference |
-|---|---|
-| 44-byte header: `ZTACHIP!`, length, version, reserved bytes | `ZUF_HEADER` in `zuf.h`; `ZUF::Create()` / `CreateComplete()` |
-| Record type, record byte length, NUL-terminated key, item count, alignment gap, payload | `ZUF::writeConfig()` |
-| Every payload starts at an absolute file offset divisible by 16 | `BYTE_ALIGNMENT` and gap calculation in `writeConfig()` |
-| Record lookup and type interpretation | `ZUF::findKey()` and `ReadItem*` / `ReadArray*` |
-| Single zero byte terminates the records | `ZUF::CreateComplete()` |
-
-The file length is big-endian. Record lengths, counts, and numeric payloads are little-endian, matching the PC/RISC-V builds. Preserve the unusual version field: `ver` is **uint32_t[4]**, not four bytes. Version 1 is encoded as four little-endian integers `[0,0,0,1]`, occupying 16 bytes. The header's final 16 bytes are reserved zeros.
-
-Each record is `type:u8`, `length:u32`, `key:NUL string`, `count:u32`, `gap_tag:u8`, zero padding, then payload. `length` includes the complete record; `gap_tag=64+padding_bytes`, where padding is 0..15 bytes. Strings are NUL-terminated UTF-8. Types are UINT32=1, FP32=2, BF16=3, string=4, bytes=5, FLOAT16=6. INT16 patch values are little-endian signed 16-bit integers inside a type-5 byte record; its count is the number of bytes. Duplicate keys are forbidden because the C++ reader returns the first matching key.
+Thus the default flushes **164 vision scale values**. The saved INT8 text model needs no flushing. FLOAT16 embedding increases the text file size to **147,710,561 bytes**.
 
 ## Verification
 
-Run the small numeric and packing tests:
+For the default settings, `--verify-known` checks model identity and
+reconstructs the original record digest without the new naming records.
+`build_report.json` stores the current whole-file SHA-256 separately.
+Use `--reference-text` and `--reference-vision` to compare local exports.
+An unnamed reference can match every original record even though the
+complete files differ. The new application requires both identity records.
 
 ```sh
-python -m unittest -v test_generate_zuf.py
+python3 -m unittest -v test_generate_zuf.py
+python3 -m unittest discover -s ../../../../tools/zuf -v
 ```
 
-Eight tests cover FLOAT16 boundaries and signs, zero-scale embeddings, FTZ across quantization chunks, INT4 nibble order, independent scalar target-address mapping, patch scaling, and binary framing. All four embedding/subnormal combinations were also built from the real checkpoint and audited. The actual supplied `zuf.cpp` opened both default outputs successfully. A small file written by that C++ writer was byte-identical to the Python writer's equivalent file.
+The numeric fixtures exercise FTZ, Q4 nibble order, packed and row-major
+matrices, and component checking. The shared tests also compare the C++
+and Python writers when a host C++ compiler is available.
 
-`verification_report.json` includes the exact reference hashes, comparison results, input hashes, option-test results, and the tested source hashes. `check_zuf.cpp` is the optional C++ writer/reader check; compile it with your current ZUF source and headers using the `__WIN32__` PC loading branch. It accepts vision ZUF, INT8 text ZUF, and a path for its small output fixture.
-
-Expected default SHA-256:
-
-```text
-VISION_ZTA_Z.ZUF
-4db3efdb5718723a9892661557a77899a36d8268f767b2c13586032523cda66c
-
-TEXT_ZTA.ZUF
-e1f83c78d6ea15be695d6ca4af1de8f10d7f127a1ae6fbb40b96df185c5b1d44
-```
+See [the C++ reader](../../../base/zuf.cpp), [the common file contract](../../../../tools/zuf/README.md)
+and [the deployment guide](../../../../Documentation/visionai_programmer_guide.md#45-install-and-verify-models).

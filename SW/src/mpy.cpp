@@ -39,6 +39,7 @@
 #include "../apps/equalize/equalize.h"
 #include "../apps/gdi/gdi.h"
 #include "../apps/nn/tf.h"
+#include "../apps/yolo/yolo.h"
 #include "../apps/llm/llm.h"
 #include "../apps/llm/vision_encoder.h"
 #include "../../micropython/ztachip_port/mpy.h"
@@ -505,6 +506,42 @@ MPY_HANDLE MPY_GraphNodeResize_Create(MPY_HANDLE _inputTensor,MPY_HANDLE _output
    return (MPY_HANDLE)node;
 }
 
+// Share the same detector, model checks and packed kernels as vision_ai.cpp.
+// Create loads the model before graph verification so Python can ask for
+// its input size before constructing the resize node. DeleteAll owns it
+// only after a successful load. No SSD output tensors are allocated.
+MPY_HANDLE MPY_GraphNodeYolo_Create(MPY_HANDLE input) {
+   GraphNodeYolo *node=new GraphNodeYolo();
+   if(node->Create((TENSOR *)input)!=ZtaStatusOk) {
+      delete node;
+      return 0;
+   }
+   graphNodeLst.push_back((MPY_HANDLE)node);
+   return (MPY_HANDLE)node;
+}
+
+int MPY_GraphNodeYolo_Size(MPY_HANDLE hwd) {
+   return ((GraphNodeYolo *)hwd)->Size();
+}
+
+// Convert only completed detections. The decoder keeps coordinates in
+// [0,1], while the public Python API uses inclusive full-display pixels.
+// A normalized right/bottom edge of 1 must stay inside the canvas.
+const char *MPY_GraphNodeYolo_Result(MPY_HANDLE hwd,int i,int *values) {
+   GraphNodeYolo *node=(GraphNodeYolo *)hwd;
+   if(i<0 || i>=node->Count()) return nullptr;
+   const auto &box=node->Result(i);
+   auto pixel=[](float f,int length) {
+      return f<=0 ? 0 : f>=1 ? length-1 : (int)(f*length);
+   };
+   values[0]=pixel(box.x1,MPY_DisplayWidth());
+   values[1]=pixel(box.y1,MPY_DisplayHeight());
+   values[2]=pixel(box.x2,MPY_DisplayWidth());
+   values[3]=pixel(box.y2,MPY_DisplayHeight());
+   values[4]=(int)(box.score*100+0.5f);
+   return GraphNodeYolo::Label(box.id);
+}
+
 // Create graph node for TensorFlowLite 
 
 MPY_HANDLE MPY_GraphNodeNeuralNet_Create(const char *modelFile,
@@ -554,7 +591,10 @@ MPY_HANDLE MPY_GraphNodeLLM_Create(const char *modelFile,
          node->SetSamplingPolicyGreedy(maxTokenResponse);
       else
          node->SetSamplingPolicy(temperature,p_threshold,min_p,k,maxTokenResponse);
-      node->SystemPrompt((char*)systemPrompt);   
+      node->SystemPrompt((char*)systemPrompt);
+   } else {
+      delete node;
+      return 0;
    }
    graphNodeLst.push_back((MPY_HANDLE)node);
    return (MPY_HANDLE)node;
@@ -602,7 +642,10 @@ MPY_HANDLE MPY_GraphNodeVisionEncoder_Create(const char *modelFile,
    GraphNodeVisionEncoder *node;
    node = new GraphNodeVisionEncoder();
    node->Create((TENSOR *)_inputTensor,(TENSOR *)_outputTensor);
-   node->Open(modelFile);
+   if(node->Open(modelFile)!=ZtaStatusOk) {
+      delete node;
+      return 0;
+   }
    graphNodeLst.push_back((MPY_HANDLE)node);
    return (MPY_HANDLE)node;
 }
@@ -644,7 +687,11 @@ MPY_HANDLE MPY_Graph_Create(int numNodes,MPY_HANDLE *nodeLst) {
       if(node)
          graph->Add(node);
    }
-   graph->Verify();
+   // Reject mismatched resize dimensions before the first DMA transfer.
+   if(graph->Verify()!=ZtaStatusOk) {
+      delete graph;
+      return 0;
+   }
    graphLst.push_back((MPY_HANDLE)graph);
    return (MPY_HANDLE)graph;
 }

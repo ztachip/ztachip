@@ -6,7 +6,10 @@ reference kernels on the host CPU.
 
 The included [board application](../src/vision_ai.cpp) demonstrates object
 detection, edge detection, Harris corners, optical flow and a four-panel
-view. Only the chatbot needs the optional PC ZUF model files.
+view. Both detection views use the supplied `SW/fs/Y10N.ZUF`. To test
+[another resolution](../apps/yolo/README.md), put `Y10N.ZUF` in the directory
+selected by `ZTA_MODELS`. Only the chatbot needs separate PC-layout ZUF files.
+Set `ZTA_YOLO_FIRST=1` to open the detector directly.
 
 ## Choose an entry point
 
@@ -81,15 +84,18 @@ Click the display window to give it keyboard focus.
   The terminal echoes input and answers. Pressing a key during generation
   can cancel the current operation.
 
-Without ZUF files the board reports a model-loading error and continues to
-the four-panel view. The bundled SSD model and labels work immediately.
-The detector should find the cats. In the motion view, press **F2** to see
+If the VLM chatbot cannot load a model, the error screen identifies the PC file.
+Press **R** after correcting the file or **F1** to open the four camera views.
+YOLOv10n loads its weights only in detection views. Its title appears on the
+first frame and its elapsed time appears after the first pass.
+
+In the motion view, press **F2** to see
 a brief change across the kitten on the left. It moves six pixels between
 the two images. The motion view returns to black while the picture is still.
 
 For the chatbot, follow [the PC ZUF instructions](../apps/llm/models/README.md#pc-simulation).
-Use the existing row-major VISION_SIM_PC.ZUF and TEXT_SIM_PC.ZUF if available.
-Restart the demo, type **$IMAGE**, wait for the prompt, then ask **What do you see?**
+Use named row-major VISION_SIM_PC.ZUF and TEXT_SIM_PC.ZUF files. [Upgrade older files](../../Documentation/visionai_programmer_guide.md#44-upgrade-existing-models) before opening the chatbot.
+At the chatbot prompt, type **$IMAGE**, wait for the prompt, then ask **What do you see?**
 After switching pictures with **F2**, enter **$IMAGE** again to analyze the new picture.
 Switch away and back to start a new session. The old console-only commands
 $CLEAR and $QUIT are not commands in the board application.
@@ -103,8 +109,8 @@ The [HAL guide](../hal/README.md) describes the shared interface and device capa
   starts the vision demo. The PC HAL resolves device paths.
 - [sim_pc.c](base/sim_pc.c) implements the host devices and job, timing and
   memory services. The simulated TFTP service translates the board's ZUF
-  filenames to the two PC filenames. The board still opens the original
-  font, SSD model and labels using standard file I/O.
+  filenames to the two PC filenames. The detector opens the same Y10N.ZUF
+  on PC and FPGA. The font still uses standard file I/O.
 - The camera stores each BMP as 640 × 480 interleaved RGB. It keeps
   delivering the selected picture at about 30 Hz. After **F2**, the next
   `CameraCaptureReady()` publishes the new picture for `CameraGetCapture()`.
@@ -114,6 +120,5 @@ The [HAL guide](../hal/README.md) describes the shared interface and device capa
   uintptr_t on the host, while job IDs stay 32 bits. The SPU lookup tables
   come from the same builder as the board. Timings reflect the host CPU.
 
-See the [command-line guide for AI agents](../../Documentation/AI-Agents.md#22-pc-sim-and-headless-tests)
-for headless tests and the [PC Sim tutorial](../../Documentation/GettingStarted.md#55-simulate-ztachip-on-pc)
-for the VS Code workflow.
+See [From C++ to FPGA with AI](../../Documentation/AI-Agents.md#2-run-the-pc-simulator)
+for model export, VS Code and troubleshooting instructions.

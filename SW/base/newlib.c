@@ -32,9 +32,21 @@
 #include "test_files.h"
 #elif !defined(ZTA_STANDALONE_PROBE) && !defined(SIMULATION)
 #define ZTA_BUILTIN_FILES
+#include "builtin_files.h"
 #include "../fs/gen/alphabet2.c"
-#include "../fs/gen/detect.c"
-#include "../fs/gen/labelmap.c"
+#ifdef ZTA_YOLO_DEMO
+// Link the original packed ZUF once, like the standalone test fixtures.
+// Its graph.parameters offset is page aligned relative to the start of
+// the file. Align the file too so PCORE DMA can use those weights in place.
+extern const uint8_t y10n[], y10n_end[];
+__asm__(".pushsection .rodata.y10n, \"a\"\n"
+        ".balign 4096\n"
+        "y10n:\n"
+        ".incbin \"fs/Y10N.ZUF\"\n"
+        "y10n_end:\n"
+        ".size y10n, y10n_end-y10n\n"
+        ".popsection\n");
+#endif
 #include "../fs/gen/photo.c"
 #if !defined(SIMULATION) && !defined(TEST_KERNEL)
 #include "../thirdparty/FatFs/ff.h"
@@ -125,8 +137,29 @@ unsigned int heap_avail() {
     return (unsigned int)_heap_end-(unsigned int)heap;
 }
 
+#if defined(ZTA_BUILTIN_FILES) && !defined(TEST_KERNEL)
+// Keep a single lookup for stdio and readers that can use a direct view.
+const uint8_t *ztaBuiltinFile(const char *name, size_t *bytes) {
+   if(strcmp(name,"alphabet2.bmp")==0) {
+      *bytes=sizeof(alphabet2);
+      return alphabet2;
+   }
+#ifdef ZTA_YOLO_DEMO
+   if(strcmp(name,"Y10N.ZUF")==0) {
+      *bytes=(uintptr_t)y10n_end-(uintptr_t)y10n;
+      return y10n;
+   }
+#endif
+   if(strcmp(name,"photo.bmp")==0) {
+      *bytes=sizeof(photo);
+      return photo;
+   }
+   *bytes=0;
+   return NULL;
+}
+#endif
+
 // Open a file
-// There are some files pre-defined as C array
 
 int _open(const char *name, int flags, int mode) {
 #ifndef ZTA_BUILTIN_FILES
@@ -158,29 +191,14 @@ int _open(const char *name, int flags, int mode) {
    errno=ENOENT;
    return -1;
 #else
-   if(strcmp(name,"alphabet2.bmp")==0) {
+   size_t bytes;
+   const uint8_t *data=ztaBuiltinFile(name,&bytes);
+   if(data) {
       files[i].status=true;
       files[i].curr=0;
-      files[i].len=sizeof(alphabet2);
-      files[i].body=alphabet2;
-   } else if(strcmp(name,"detect.tflite")==0) {
-	  files[i].status=true;
-	  files[i].curr=0;
-      files[i].len=sizeof(detect);
-      files[i].body=detect;
-   } else if(strcmp(name,"labelmap.txt")==0) {
-      files[i].status=true;
-      files[i].curr=0;
-      files[i].len=sizeof(labelmap);
-      files[i].body=labelmap;
-   } else if(strcmp(name,"photo.bmp")==0) {
-      files[i].status=true;
-      files[i].curr=0;
-      files[i].len=sizeof(photo);
-      files[i].body=photo;
-   } 
-   else 
-   {
+      files[i].len=bytes;
+      files[i].body=data;
+   } else {
 #ifdef SIMULATION
       errno = ENOENT;
       return -1;

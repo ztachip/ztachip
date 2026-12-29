@@ -22,8 +22,11 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../../../base/util.h"
-#include "../../../base/net.h"
+#include "util.h"
+#include "net.h"
+#ifdef ZTA_YOLO_DEMO
+#include "builtin_files.h"
+#endif
 
 #define BYTE_ALIGNMENT 16 // Tensor begins at byte alignment address
  
@@ -33,6 +36,7 @@ ZUF::ZUF() {
     m_fp = 0;
     m_top = 0;
     m_buf = 0;
+    m_length = 0;
 }
 
 // Destructor
@@ -46,7 +50,20 @@ ZUF::~ZUF() {
 
 // Open and create a ZUF file
 
-ZtaStatus ZUF::Create(const char *fname) {
+static bool validIdentity(const char *value) {
+    if(!value || !*value || strlen(value)>63) return false;
+    bool visible=false;
+    for(;*value;++value) {
+        if(*value<' ' || *value>'~') return false;
+        if(*value!=' ') visible=true;
+    }
+    return visible;
+}
+
+ZtaStatus ZUF::Create(const char *fname,const char *model,const char *component) {
+    Close();
+    if(!fname || !validIdentity(model) || !validIdentity(component))
+        return ZtaStatusFail;
     ZUF_HEADER h;
     m_fp = fopen(fname,"wb");
     if(!m_fp)
@@ -54,6 +71,8 @@ ZtaStatus ZUF::Create(const char *fname) {
     m_wpos = 0;
     memset(&h,0,sizeof(h));
     write(&h,sizeof(ZUF_HEADER));
+    WriteItemString("model.name",const_cast<char *>(model));
+    WriteItemString("model.component",const_cast<char *>(component));
     return ZtaStatusOk;
 }
 
@@ -76,59 +95,155 @@ ZtaStatus ZUF::CreateComplete() {
     return ZtaStatusOk;
 }
 
-// Open an existing ZUF file. NetTftpDownload reads from the board's TFTP
-// server or from a local file when linked with sim_pc.c. Both return the
-// same ZUF container, already in the layout required by the linked kernels.
+static_assert(sizeof(ZUF_HEADER)==44,"ZUF version 1 header");
 
-ZtaStatus ZUF::Open(const char* fname) {
-#ifndef QUANTIZER
-    size_t sz;
-    ZUF_HEADER h;
-    uint32_t size;
-    uint32_t ver;
-
-    Close();
-    printf("Loading model file %s\r\n", fname);
-    sz=NetTftpDownload(0x0a0a0a0a,(char *)fname,(uint8_t *)&h,sizeof(h),false);
-    if(sz!=sizeof(h)) {
-        printf("Could not load model file\r\n");
-        return ZtaStatusFail;
-    }
-    if(memcmp(h.magicNumber,ZUF_MAGIC_NUMBER,sizeof(h.magicNumber)) != 0) {
-        printf("Invalid ZUF file signature\r\n");
-        return ZtaStatusFail;
-    }
-    N2H(h.ver,ver);
-    if(ver != ZUF_VERSION) {
-        printf("Incompatible version. Regenerate ZUF file again...\r\n");
-        return ZtaStatusFail;
-    }
-    N2H(h.len,size);
-
-    if (size <= sizeof(h) || size > UINT32_MAX-256)
-        return ZtaStatusFail;
-    m_buf = (uint8_t *)malloc(size+256);
-    if (!m_buf)
-        return ZtaStatusFail;
-    m_top = (uint8_t *)((((size_t)m_buf+BYTE_ALIGNMENT-1)/BYTE_ALIGNMENT)*BYTE_ALIGNMENT);
-    sz=NetTftpDownload(0x0a0a0a0a,(char *)fname,m_top,size,true);
-    if(sz != size || m_top[size-1] != ZUF_TYPE_EOF) {
-        Close();
-        printf("Could not load model file\r\n");
-        return ZtaStatusFail;
-    }
-    m_top += sizeof(ZUF_HEADER);
-#endif
-    return ZtaStatusOk;
+// Decode one complete record. File fields can start at unaligned addresses.
+static bool record(uint8_t *base,uint32_t limit,uint32_t pos,ZUF_CONFIG_ELE &e) {
+    if(pos>limit || limit-pos<12) return false;
+    uint8_t *p=base+pos;
+    if(p[0]<ZUF_TYPE_UINT32 || p[0]>ZUF_TYPE_FP16) return false;
+    e.type=(ZUF_TYPE)p[0];
+    memcpy(&e.sz,p+1,4);
+    if(e.sz<12 || e.sz>limit-pos) return false;
+    uint8_t *end=p+e.sz;
+    e.key=(char *)p+5;
+    uint8_t *nul=(uint8_t *)memchr(e.key,0,e.sz-10);
+    if(!nul || nul==p+5 || nul-(p+5)>1023) return false;
+    memcpy(&e.lstSize,nul+1,4);
+    unsigned gap=nul[5]-ZUF_TYPE_GAP;
+    if(gap>=BYTE_ALIGNMENT || (size_t)(end-nul)<6+gap) return false;
+    uint8_t *payload=nul+6+gap;
+    if((payload-base)%BYTE_ALIGNMENT) return false;
+    e.data=payload;
+    e.dataLen=(uint32_t)(end-payload);
+    if(e.type==ZUF_TYPE_STRING)
+        return e.lstSize && e.dataLen && end[-1]==0 && e.lstSize<=e.dataLen;
+    const unsigned width=e.type==ZUF_TYPE_UINT8 ? 1 :
+        (e.type==ZUF_TYPE_FP16 || e.type==ZUF_TYPE_BFLOAT ? 2 : 4);
+    return e.dataLen%width==0 && e.dataLen/width==e.lstSize;
 }
 
-// Close ZUF file
+#ifndef QUANTIZER
+// Both identity strings fit in the first 256 bytes of either source.
+static const char *identity(uint8_t *base,uint32_t limit,uint32_t &pos,const char *key) {
+    ZUF_CONFIG_ELE e;
+    if(!record(base,limit,pos,e) || strcmp(e.key,key) ||
+       e.type!=ZUF_TYPE_STRING || e.lstSize!=1 || e.dataLen>64) return nullptr;
+    const char *value=(const char *)e.data;
+    if(!validIdentity(value) || strlen(value)+1!=e.dataLen) return nullptr;
+    pos+=e.sz;
+    return value;
+}
+#endif
+
+ZtaStatus ZUF::Open(const char *fname,const char *model,const char *component,uint32_t maxBytes) {
+    Close();
+#ifndef QUANTIZER
+    if(!fname || !validIdentity(model) || !validIdentity(component)) return ZtaStatusFail;
+    uint8_t prefix[256];
+    char *file=const_cast<char *>(fname);
+    const uint8_t *image=nullptr;
+    size_t imageBytes=0;
+#ifdef ZTA_YOLO_DEMO
+    image=ztaBuiltinFile(fname,&imageBytes);
+#endif
+    size_t n;
+    if(image) {
+        // A bad embedded model must fail locally. Never retry it over TFTP.
+        printf("Loading embedded model file %s\r\n",fname);
+        n=imageBytes<sizeof(prefix) ? imageBytes : sizeof(prefix);
+        memcpy(prefix,image,n);
+    } else {
+        printf("Loading model file %s\r\n",fname);
+        n=NetTftpDownload(0x0a0a0a0a,file,prefix,sizeof(prefix),false);
+    }
+    ZUF_HEADER h;
+    if(n<sizeof(h)) {
+        printf("Cannot read ZUF header from %s\r\n",fname);
+        return ZtaStatusFail;
+    }
+    memcpy(&h,prefix,sizeof(h));
+    uint32_t length;
+    N2H(h.len,length);
+    const uint32_t version[4]={0,0,0,ZUF_VERSION};
+    const uint8_t reserved[16]={};
+    if(memcmp(h.magicNumber,ZUF_MAGIC_NUMBER,8) || memcmp(h.ver,version,sizeof(version)) ||
+       memcmp(h.reserved,reserved,sizeof(reserved)) || length<n || length<=sizeof(h) ||
+       (image && (length!=imageBytes || ((uintptr_t)image & 4095)))) {
+        printf("Invalid ZUF header in %s\r\n",fname);
+        return ZtaStatusFail;
+    }
+    uint32_t pos=sizeof(h);
+    const char *name=identity(prefix,n,pos,"model.name");
+    const char *part=identity(prefix,n,pos,"model.component");
+    if(!name || !part) {
+        printf("Missing or invalid ZUF identity in %s. Expected %s/%s. Upgrade or regenerate.\r\n",
+               fname,model,component);
+        return ZtaStatusFail;
+    }
+    if(strcmp(name,model) || strcmp(part,component)) {
+        printf("Wrong ZUF model in %s. Expected %s/%s, got %s/%s.\r\n",
+               fname,model,component,name,part);
+        return ZtaStatusFail;
+    }
+    if(length>maxBytes || length>UINT32_MAX-4095) {
+        printf("ZUF too large for %s/%s\r\n",model,component);
+        return ZtaStatusFail;
+    }
+    if(image) {
+        // The legacy record API returns mutable pointers. Embedded views
+        // are read-only. Leave m_buf null so Close() never frees ELF data.
+        m_top=const_cast<uint8_t *>(image);
+    } else {
+        // SmolVLM2 and external models still use one page-aligned download.
+        m_buf=(uint8_t *)malloc(length+4095);
+        if(!m_buf) return ZtaStatusFail;
+        m_top=(uint8_t *)(((uintptr_t)m_buf+4095)&~(uintptr_t)4095);
+        if(NetTftpDownload(0x0a0a0a0a,file,m_top,length,true)!=length ||
+           memcmp(prefix,m_top,n)) {
+            printf("Incomplete or changed ZUF file %s\r\n",fname);
+            Close();
+            return ZtaStatusFail;
+        }
+    }
+    if(m_top[length-1]!=ZUF_TYPE_EOF) {
+        printf("Incomplete or changed ZUF file %s\r\n",fname);
+        Close();
+        return ZtaStatusFail;
+    }
+    while(pos<length-1) {
+        ZUF_CONFIG_ELE e;
+        if(!record(m_top,length-1,pos,e) || !strcmp(e.key,"model.name") ||
+           !strcmp(e.key,"model.component")) {
+            printf("Invalid ZUF record in %s\r\n",fname);
+            Close();
+            return ZtaStatusFail;
+        }
+        if(e.type==ZUF_TYPE_STRING) {
+            uint32_t count=0;
+            const uint8_t *s=(const uint8_t *)e.data;
+            for(uint32_t i=0;i<e.dataLen;i++) if(!s[i]) ++count;
+            if(count!=e.lstSize) {
+                printf("Invalid ZUF string array %s\r\n",e.key);
+                Close();
+                return ZtaStatusFail;
+            }
+        }
+        pos+=e.sz;
+    }
+    m_length=length;
+    return ZtaStatusOk;
+#else
+    return ZtaStatusFail;
+#endif
+}
 
 void ZUF::Close() {
-    if (m_buf)
-        free(m_buf);
-    m_buf = 0;
-    m_top = 0;
+    if(m_fp) fclose(m_fp);
+    m_fp=nullptr;
+    free(m_buf);
+    m_buf=m_top=nullptr;
+    m_length=0;
 }
 
 // Write a configuration item
@@ -256,44 +371,19 @@ void ZUF::WriteItemArrayU8(const char* key, uint32_t arrSize, uint8_t* arr) {
 
 // Find a configuration item based on key value
 
-bool ZUF::findKey(const char* key,ZUF_CONFIG_ELE &ele) {
-    uint8_t* p;
-    uint8_t* item;
-    uint32_t remain;
-    uint32_t gap;
-    uint32_t keyLen = (uint32_t)strlen(key) + 1;
-
-    item = m_top;
-    for (;;) {
-        p = item;
-        ele.type = (enum ZUF_TYPE)*p;
-        p++;
-        if (ele.type == ZUF_TYPE_EOF) {
-            return false;
-        }
-        memcpy(&ele.sz,p,sizeof(ele.sz));
-        p += 4;
-        remain = ele.sz - 1 - 4;
-        ele.key = (char *)p;
-        p += keyLen;
-        remain -= keyLen;
-        if (strcmp((char*)ele.key, key) == 0) {
-            memcpy(&ele.lstSize,p,sizeof(ele.lstSize));
-            p += 4;
-            remain -= 4;
-            gap = (*p - ZUF_TYPE_GAP);
-            p += gap+1;
-            remain -= gap+1;
-            ele.data = p;
-            ele.dataLen = remain;
-            return true;
-        }
-        item = item + ele.sz;
+bool ZUF::findKey(const char* key,ZUF_CONFIG_ELE& ele) {
+    if(!m_top || !key) return false;
+    // Open already checked every byte span. Skip over tensor data by length.
+    uint32_t pos=sizeof(ZUF_HEADER);
+    while(pos<m_length-1) {
+        if(!strcmp((const char *)m_top+pos+5,key))
+            return record(m_top,m_length,pos,ele);
+        uint32_t length;
+        memcpy(&length,m_top+pos+1,sizeof(length));
+        pos+=length;
     }
     return false;
 }
-
-// Read a configuration item which is a UINT32
 
 bool ZUF::ReadItemU32(const char* key, uint32_t& v) {
     ZUF_CONFIG_ELE ele;

@@ -21,13 +21,8 @@ def write_c_array(file_name, data):
 #	final_content = re.sub("(.{72})", "\\1\n", final_content, 0, re.DOTALL)
 	c_file.write(final_content)
 
-# Standalone test inputs are embedded separately by SW/tests/embed.py.
-raw_data = read_file("detect.tflite")
-write_c_array("detect", raw_data)
-
-raw_data = read_file("labelmap.txt")
-write_c_array("labelmap", raw_data)
-
+# newlib.c embeds Y10N.ZUF directly with .incbin, avoiding a multi-megabyte
+# generated C array. Standalone tests use their own inputs via SW/tests/embed.py.
 raw_data = read_file("alphabet2.bmp")
 write_c_array("alphabet2", raw_data)
 

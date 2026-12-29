@@ -163,17 +163,32 @@ Parameters:
 
 #### 1.2.8 GraphNodeObjectDetection(input)
 
-This GraphNode performs SSD-Mobinet object detection from TensorFlowLite
+Use `zta.GraphNodeObjectDetection(input)` for YOLOv10n. The MicroPython firmware includes the 320 × 320 detector. See the Vision-AI guide to [build a different resolution](../Documentation/visionai_programmer_guide.md#42-create-a-yolov10n-model) and [install the model](../Documentation/visionai_programmer_guide.md#45-install-and-verify-models).
 
-List of detected objects are returned by calling GraphNodeObjectDetection.GetObjects() which returns a list of tuples describing the detected rectangular region of the objects [topleft_col,topleft_row,botright_col,botright_row,probability,name]
+```python
+import zta
 
-Parameters:
+camera = zta.TensorCamera()
+rgb = zta.Tensor()
+image = zta.Tensor()
+copy = zta.GraphNodeCopyAndTransform(camera, rgb, zta.COLOR, zta.PLANAR, zta.UINT8)
+detector = zta.GraphNodeObjectDetection(image)
+side = detector.GetInputSize()
+resize = zta.GraphNodeResize(rgb, image, side, side)
+graph = zta.Graph(copy, resize, detector)
+while not zta.CameraCapture():
+    pass
+graph.Run()
+for left, top, right, bottom, percent, label in detector.GetObjects():
+    print(label, percent, left, top, right, bottom)
+zta.DeleteAll()
+```
 
-| Name | Description |
-| --- | --- |
-| input | Input tensor. This node expects input to have color=zta.COLOR and format=zta.PLANAR and image size=300x300 |
+`GetInputSize()` reads the square side from the loaded model. Use it in place of a hard-coded resize. `GetObjects()` returns a list of up to four tuples after the graph finishes. The coordinates use full-display pixels and the confidence is an integer percentage. Drawing functions accept row first, so pass `(top, left)` and `(bottom, right)`. For a half-size tile divide both coordinates by two. A missing or mismatched model raises `ValueError`. See [object_detect.py](examples/object_detect.py) and the [four-panel example](examples/advanced_example.py).
 
 #### 1.2.9 GraphNodeLLM
+
+Follow the [SmolVLM2 conversion instructions](../Documentation/visionai_programmer_guide.md#43-create-smolvlm2-models) and the [installation table](../Documentation/visionai_programmer_guide.md#41-choose-the-model-files). For the shared prompt and memory rules see [GraphNodeLLM](../Documentation/visionai_programmer_guide.md#38-graphnodellm).
 
 `zta.GraphNodeLLM(modelFile, systemPrompt, temperature, top_p, min_p, top_k, maxTokenResponse)` loads the text model and queues the system prompt. Pass all seven arguments in order. A temperature of zero selects greedy decoding and ignores the three sampling filters. This example limits each reply to 40 tokens.
 
@@ -197,18 +212,11 @@ def ask(question):
 
 Call `ask("What is a neural network?")` for text chat. Prompts run in submission order when the graph executes. Only a user prompt requests an answer.
 
-| Method | Effect |
-| --- | --- |
-| `SystemPrompt(text)` | Queue the initial instructions on an empty context. Call once after `Reset()`. |
-| `VisionPrompt(tokens)` | Place one image after the system prompt, replacing the previous image and dialogue. Keep the tensor alive and unchanged through the first answer. |
-| `UserPrompt(text)` | Queue a question after the pending system and image prompts. No separate graph run is needed between prompts. |
-| `Response()` | Return and remove the text generated since the last read. Read once more after the final execution slice before clearing. |
-| `Clear()` | Discard queued requests, unprocessed input, unread output and dialogue. Rewind the key/value (KV) cache to the completed system and image tokens. Keep working memory allocated. |
-| `Reset()` | Also discard the entire KV cache and release working memory. The weights and tokenizer stay loaded. |
+`Response()` returns and removes the generated text. Read it after each slice. Use `Clear()` between questions about the same image and `Reset()` before processing a new image.
 
 #### 1.2.10 GraphNodeVisionEncoder
 
-`zta.GraphNodeVisionEncoder(modelFile, image, tokens)` converts a planar RGB INT8 image of shape `[3, 512, 512]` to `[64, 576]` FP32 image embeddings. Use separate input and output tensors. Each input channel uses `max(-127, pixel - 128)` for an unsigned 8-bit pixel. The copy node below centers the 512 × 512 region on the 640 × 480 camera frame.
+Use `zta.GraphNodeVisionEncoder(modelFile, image, tokens)` with the [vision component and input format](../Documentation/visionai_programmer_guide.md#37-graphnodevisionencoder). The example below uses the `llm`, `system` and `ask` objects from the preceding section.
 
 ```python
 camera = zta.TensorCamera()

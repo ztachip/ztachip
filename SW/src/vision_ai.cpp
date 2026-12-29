@@ -17,6 +17,7 @@
 //------------------------------------------------------------------------------
 
 #include <stdio.h>
+#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -38,7 +39,7 @@
 #include "../apps/resize/kernels/resize.h"
 #include "../apps/gaussian/gaussian.h"
 #include "../apps/equalize/equalize.h"
-#include "../apps/nn/tf.h"
+#include "../apps/yolo/yolo.h"
 #include "../apps/gdi/gdi.h"
 #include "../apps/llm/llm.h"
 #include "../apps/llm/vision_encoder.h"
@@ -47,8 +48,7 @@
 // Example on how to use ztachip for vision AI applications
 // Input from webcam are processed by ztachip
 // Show the following vision applications
-//    - Optional image classification using MobinetV2 (ENABLE_IMAGE_CLASSIFIER)
-//    - Object detection using SSD-MobinetV2
+//    - Object detection using YOLOv10n
 //    - Edge detection
 //    - Harris-Corner feature extraction
 //    - Optical flow
@@ -57,17 +57,14 @@
 //      same time
 //----------------------------------------------------------------------
 
-#define MAX_SSD_RESULT      4
 
 #define MAX_OUTPUT          4
 
 #define ALPHABET_DIM        16
 
-#define GRAPH_EXE_TIMEOUT 15 // 15msec
-
-#define GRAPH_AI_EXE_TIMEOUT 15 // 15msec
-
-#define GRAPH_VISION_EXE_TIMEOUT 1 // 1msec polling of the vision encoder
+// A graph step can finish slightly after this window. Yield between steps
+// so a slow detector cannot freeze the other three tiles or the push button.
+#define TILED_YOLO_BUDGET_MS 15
 
 #define VLM_IMAGE_SIZE 512
 
@@ -86,7 +83,7 @@ typedef struct {
    int x2,y2;
    int probability;
    const char *label;
-} SSD_RESULT;
+} DETECTION;
 
 typedef enum
 {
@@ -100,12 +97,12 @@ typedef enum
 } TestCase;
 
 static const char *testcase_label[TestCaseMax]= {
-   "ObjectDetect",
+   "YOLOv10n",
    "EdgeDetect",
    "PointOfInterest",
    "MotionDectect",
-   "Chatbot",
-   "MultiTasking"
+   "VLM Chatbot",
+   "YOLOv10n -- ms"
 };
 
 #define NUM_PROGRESS  8
@@ -319,7 +316,10 @@ void Chatbot_UI::SwitchToUser() {
    }
 }
 
-static int chatbot() {
+// Return the failed model name, or nullptr when the user leaves the demo.
+// Unwind both model objects before waiting for a retry. A text load failure
+// can otherwise leave the entire vision checkpoint resident.
+static const char *chatbot() {
    ZtaStatus rc;
    int i,j;
    int r;
@@ -343,7 +343,7 @@ static int chatbot() {
    char *prompt=0;
 
    memset(DisplayGetBuffer(),0,3*WEBCAM_WIDTH*WEBCAM_HEIGHT);
-   GdiDrawText("Download models. Please wait...",0,0);
+   GdiDrawText("VLM Chatbot - loading SmolVLM2...",0,0);
    FLUSH_DATA_CACHE();
    DisplayUpdateBuffer();
 
@@ -358,24 +358,21 @@ static int chatbot() {
    rc=nodeConvert2Int8.Create(&tensorInput,&tensorLLM[0],TensorObjTypeRGB,TensorFormatSplit,TensorDataTypeInt8,
                               64,-16,512,512,0,0,512,512);
    assert(rc==ZtaStatusOk);
-   rc=nodeVisionEncoder.Create(&tensorLLM[0],&tensorLLM[1]);
-   assert(rc==ZtaStatusOk);
-   rc=nodeVisionEncoder.Open(visionModel);
-   if(rc != ZtaStatusOk)
-      return 0;
+   if(nodeVisionEncoder.Create(&tensorLLM[0],&tensorLLM[1])!=ZtaStatusOk ||
+      nodeVisionEncoder.Open(visionModel)!=ZtaStatusOk)
+      return visionModel;
    graphVLM.Add(&nodeConvert2Int8);
    graphVLM.Add(&nodeVisionEncoder);
-   graphVLM.Verify();
-   rc=nodeLLM.Create();
-   assert(rc==ZtaStatusOk);
-   rc=nodeLLM.Open(textModel);
-   if(rc!=ZtaStatusOk)
-      return 0;
+   if(graphVLM.Verify()!=ZtaStatusOk)
+      return visionModel;
+   if(nodeLLM.Create()!=ZtaStatusOk || nodeLLM.Open(textModel)!=ZtaStatusOk)
+      return textModel;
    nodeLLM.SystemPrompt(SYSTEM_PROMPT);
    nodeLLM.SetSamplingPolicyGreedy(40);
    nodeLLM.SetConsoleOutput(true);
    graphLLM.Add(&nodeLLM);
-   graphLLM.Verify();
+   if(graphLLM.Verify()!=ZtaStatusOk)
+      return textModel;
    chatbotUI.Create(true);
    
    displayBuffer=DisplayGetBuffer();
@@ -385,7 +382,7 @@ static int chatbot() {
       if( PushButtonGetState()) {
          graphLLM.Abort();
          graphVLM.Abort();
-         return 0;
+         return nullptr;
       }
       if(CameraCaptureReady()) {
          displayBuffer=DisplayGetBuffer();
@@ -400,7 +397,7 @@ static int chatbot() {
                         WEBCAM_HEIGHT-ALPHABET_DIM*(i+1)-1,
                         0);
          }
-         sprintf(buf,"%s %s", (char *)"Chatbot",progress_str[progress_cnt]);
+         snprintf(buf,sizeof(buf),"%s %s",testcase_label[TestCaseChatbot],progress_str[progress_cnt]);
          GdiDrawText(buf,0,WEBCAM_WIDTH-strlen(buf)*ALPHABET_DIM-8);
          if(++progress_cnt>=NUM_PROGRESS)
             progress_cnt=0;
@@ -467,9 +464,68 @@ static int chatbot() {
       if(!llmBusy && !vlmBusy)
          chatbotUI.SwitchToUser();
    }
-   return 0;
 }
 
+// YOLO is embedded. SmolVLM2 still needs two external, named ZUFs.
+// Keep the failure visible until the user chooses to retry or move on.
+static bool retryVlm(const char *model) {
+#ifdef ZTA_SIM
+   // Match the filenames selected by the simulator's NetTftpDownload.
+   const char *file=model==visionModel ? "VISION_SIM_PC.ZUF" : "TEXT_SIM_PC.ZUF";
+   const char *source="Check the ZTA_MODELS directory.";
+   const char *controls="R to retry    F1 for next demo";
+#else
+   const char *file=model;
+   const char *source="Check TFTP at 10.10.10.10.";
+   const char *controls="UART R to retry    Button for next demo";
+#endif
+   printf("VLM Chatbot failed to load %s. %s\r\n%s\r\n",file,source,controls);
+   fflush(stdout);
+   memset(DisplayGetBuffer(),0,3*WEBCAM_WIDTH*WEBCAM_HEIGHT);
+   GdiDrawText("VLM Chatbot - cannot load model",0,0);
+   GdiDrawText(file,2*ALPHABET_DIM,0);
+   GdiDrawText(source,4*ALPHABET_DIM,0);
+   GdiDrawText("Use named SmolVLM2 ZUF files.",5*ALPHABET_DIM,0);
+   GdiDrawText(controls,7*ALPHABET_DIM,0);
+   FLUSH_DATA_CACHE();
+   DisplayUpdateBuffer();
+   while(!PushButtonGetState()) {
+      if(UartReadAvailable()) {
+         int key=UartRead();
+         if(key=='r' || key=='R') return true;
+      }
+   }
+   return false;
+}
+
+#ifdef ZTA_YOLO_PROFILE
+// Wrap only the detector's two input nodes. The tiled view shares its
+// color conversion with the display graph, which is accounted for separately.
+class TimedInput : public GraphNode {
+    GraphNode &node;
+    GraphNodeYolo &detector;
+    unsigned slot;
+public:
+    // Wrap the existing node so a profile does not allocate another input image.
+    TimedInput(GraphNode &n,GraphNodeYolo &d,unsigned id):node(n),detector(d),slot(id) {}
+    // Keep tensor validation with the underlying color or resize operation.
+    ZtaStatus Verify() override { return node.Verify(); }
+    // Gen1 320 board frame 2 measured 5095 us for color and 4690 us for resize.
+    // Charge polling gaps separately so they cannot inflate the input timings.
+    ZtaStatus Execute(int queue,int stepMode) override {
+        auto &p=detector.Profile();
+        p.mark(YoloProfile::Other);
+        ZtaStatus rc=node.Execute(queue,stepMode);
+        if(rc==ZtaStatusOk) p.complete(slot,queue);
+        return rc;
+    }
+};
+#endif
+
+// Gen1 320 board total for full camera detection, 306947 us.
+// The detector uses a private graph so the display can refresh between submissions.
+// Camera and display maintenance used 25496 us across nine updates in this frame.
+// Copy only the small completed box list for overlays.
 static int vision(TestCase testcase) {
    ZtaStatus rc;
    int i,j;
@@ -488,14 +544,18 @@ static int vision(TestCase testcase) {
    GraphNodeEqualize nodeEqualize;
    GraphNodeHarris nodeHarris;
    GraphNodeOpticalFlow nodeOpticalFlow;
-   TfliteNn nodeNN;
+   GraphNodeYolo detector;
+#ifdef ZTA_YOLO_PROFILE
+   TimedInput profileColor(nodeInput,detector,YoloProfile::Color);
+   TimedInput profileResize(nodeResizeNN,detector,YoloProfile::Resize);
+   YoloProfile *profile=nullptr;
+   unsigned completed=0;
+#endif
    TENSOR tensorInput;
-   TENSOR tensorInputNN;
    TENSOR tensorOutput;
    TENSOR tensorOutputs[MAX_OUTPUT];
    TENSOR tensorResize;
-   TENSOR tensorSSDInput;
-   TENSOR tensorNN[4];
+   TENSOR detectionInput;
    TENSOR tensorLLM[2];
    TENSOR tensorHarris;
    TENSOR tensorOpticalFlowInput;
@@ -506,10 +566,11 @@ static int vision(TestCase testcase) {
    TENSOR tensorOpticalFlowVectY;
    TENSOR tensorOpticalFlowDisplay;
    TENSOR tensor[16];
-   bool ssd_valid=false;
    char buf[128];
-   static SSD_RESULT ssd_result[MAX_SSD_RESULT];
-   int ssd_result_cnt=0;
+   DETECTION boxes[GraphNodeYolo::MaxResults];
+   bool haveFrame=false, haveTiming=false;
+   uint32_t detectionStart=0, lastDetectionMs=0;
+   int boxCount=0;
    int progress_cnt=0;
    uint8_t *displayBuffer;
 
@@ -579,20 +640,14 @@ static int vision(TestCase testcase) {
       graph.Add(&nodeOutput);
       graph.Verify();
    } else if(testcase==TestCaseObjectDetection) {
-      // Graph for object detection using SSD-Mobinet model.
+      // Both detection views use the same independent inference graph.
       rc=nodeInput.Create(&tensorInput,&tensor[1],TensorObjTypeRGB,TensorFormatSplit,TensorDataTypeUint8);
       assert(rc==ZtaStatusOk);
-      rc=nodeResize.Create(&tensor[1],&tensor[2],300,300);
-      assert(rc==ZtaStatusOk);
-      rc=nodeNN.Create("detect.tflite",&tensor[2],4,&tensorNN[0],&tensorNN[1],&tensorNN[2],&tensorNN[3]);
-      assert(rc==ZtaStatusOk);
-      rc=nodeNN.LabelLoad("labelmap.txt");
-      assert(rc==ZtaStatusOk);
-
+#ifdef ZTA_YOLO_PROFILE
+      graphNN.Add(&profileColor);
+#else
       graphNN.Add(&nodeInput);
-      graphNN.Add(&nodeResize);
-      graphNN.Add(&nodeNN);
-      graphNN.Verify();
+#endif
 
       // Graph to show background camera capture when doing object detection
       rc=nodeOutput.Create(&tensorInput,&tensorOutput,TensorObjTypeRGB,TensorFormatInterleaved,TensorDataTypeUint8);
@@ -666,24 +721,29 @@ static int vision(TestCase testcase) {
       // OpticalFlow
       graph.Add(&nodeOpticalFlow);
       graph.Add(&nodeOutputs[3]);
-      graph.Verify();
-
-      //---------------------
-      // There is the second graph that doing ObjectDetection AI processing
-      // ---------------------
-
-      rc=nodeResizeNN.Create(&tensor[1],&tensorSSDInput,300,300);
-      assert(rc==ZtaStatusOk);
-      rc=nodeNN.Create("detect.tflite",&tensorSSDInput,4,&tensorNN[0],&tensorNN[1],&tensorNN[2],&tensorNN[3]);
-      assert(rc==ZtaStatusOk);
-      rc=nodeNN.LabelLoad("labelmap.txt");
-      assert(rc==ZtaStatusOk);
-      graphNN.Add(&nodeResizeNN);
-      graphNN.Add(&nodeNN);
-      graphNN.Verify();
+      if(graph.Verify()!=ZtaStatusOk) return 1;
    }
-   // Verify() allocated display outputs. Release those temporary buffers and
-   // alias the driver's display buffer before loading the large resident models.
+   if(testcase==TestCaseObjectDetection || testcase==TestCaseAll) {
+      // In the tiled view graph already produces tensor[1]. The detector
+      // takes its own resized copy for the duration of the inference.
+      if(detector.Create(&detectionInput)!=ZtaStatusOk) {
+         GdiDrawText("Cannot load Y10N.ZUF",0,0);
+         DisplayUpdateBuffer();
+         return 1;
+      }
+      const int side=detector.Size();
+      if(nodeResizeNN.Create(&tensor[1],&detectionInput,side,side)!=ZtaStatusOk)
+         return 1;
+#ifdef ZTA_YOLO_PROFILE
+      profile=&detector.Profile();
+      graphNN.Add(&profileResize);
+#else
+      graphNN.Add(&nodeResizeNN);
+#endif
+      graphNN.Add(&detector);
+      if(graphNN.Verify()!=ZtaStatusOk) return 1;
+   }
+   // Replace the temporary display buffers allocated by Verify().
    displayBuffer=DisplayGetBuffer();
    if(testcase==TestCaseAll) {
       for(int i=0;i < MAX_OUTPUT;i++)
@@ -699,6 +759,9 @@ static int vision(TestCase testcase) {
       }
 
       if(CameraCaptureReady()) {
+#ifdef ZTA_YOLO_PROFILE
+         if(profile) profile->mark(YoloProfile::Other);
+#endif
          displayBuffer=DisplayGetBuffer();
          // New capture available...
          tensorInput.Alias((ZTA_SHARED_MEM)CameraGetCapture());
@@ -712,8 +775,12 @@ static int vision(TestCase testcase) {
 
          // Execute first graph to completion since these are fast tasks
 
-         graph.Prepare();
-         graph.RunUntilCompletion();
+         if(graph.Prepare()!=ZtaStatusOk || graph.RunUntilCompletion()!=ZtaStatusOk) {
+            graph.Abort();
+            graphNN.Abort();
+            return 1;
+         }
+         haveFrame=true;
 
          FLUSH_DATA_CACHE();
          if(testcase==TestCaseHarrisCorner || testcase==TestCaseAll) {
@@ -737,76 +804,123 @@ static int vision(TestCase testcase) {
             }
          }
          if(testcase==TestCaseObjectDetection || testcase==TestCaseAll) {
-              // Update display with object detection boxes if available
-            if(ssd_valid) {
-               for(int i=0;i < ssd_result_cnt;i++) {
-                  sprintf(buf,"%s 0.%02d",(char *)ssd_result[i].label,ssd_result[i].probability);
-                  GdiDrawText(buf,
-                              ssd_result[i].y1+2,
-                              ssd_result[i].x1+2);
-
-                  GdiDrawRectangle(ssd_result[i].y1,
-                                 ssd_result[i].x1,
-                                 ssd_result[i].y2,
-                                 ssd_result[i].x2);
+            const int divisor=testcase==TestCaseAll?2:1;
+            const int w=WEBCAM_WIDTH/divisor, h=WEBCAM_HEIGHT/divisor;
+            int labelY[GraphNodeYolo::MaxResults];
+            for(int i=0;i<boxCount;i++) {
+               const DETECTION &box=boxes[i];
+               GdiDrawRectangle(box.y1,box.x1,box.y2,box.x2);
+            }
+            // Keep long labels inside the camera tile and stagger nearby rows.
+            for(int i=0;i<boxCount;i++) {
+               const DETECTION &box=boxes[i];
+               snprintf(buf,sizeof(buf),"%s %d%%",box.label,box.probability);
+               buf[w/ALPHABET_DIM]=0;
+               int x=box.x1+2, y=box.y1+2;
+               int width=(int)strlen(buf)*ALPHABET_DIM;
+               if(x+width>w) x=w-width;
+               if(y+ALPHABET_DIM>=h) y=h-ALPHABET_DIM-1;
+               int step=(y<h/2?1:-1)*(ALPHABET_DIM+1);
+               for(int j=0;j<i;j++) {
+                  if(abs(y-labelY[j])<=ALPHABET_DIM) { y+=step; j=-1; }
                }
+               labelY[i]=y;
+               GdiDrawText(buf,y,x);
             }
          }
-         // Update screen label
-         sprintf(buf,"%s %s", (char *)testcase_label[testcase],progress_str[progress_cnt]);
+         // Keep the last completed measurement visible during the next pass.
+         if(haveTiming)
+            snprintf(buf,sizeof(buf),"YOLOv10n %lu ms %s",(unsigned long)lastDetectionMs,progress_str[progress_cnt]);
+         else
+            snprintf(buf,sizeof(buf),"%s %s",testcase_label[testcase],progress_str[progress_cnt]);
          GdiDrawText(buf,0,WEBCAM_WIDTH-strlen(buf)*ALPHABET_DIM-8);
          if(++progress_cnt>=NUM_PROGRESS)
             progress_cnt=0;
          // Update video memory
          DisplayUpdateBuffer();
-      } 
+#ifdef ZTA_YOLO_PROFILE
+         if(profile) profile->mark(YoloProfile::Camera);
+#endif
+      }
       if(testcase==TestCaseObjectDetection || testcase==TestCaseAll) {
+         if(haveFrame && !graphNN.IsRunning()) {
+            // Milliseconds, wrap-safe. Exclude model download. Include resize,
+            // accelerator waits and box decoding, even for zero detections.
+#ifdef ZTA_YOLO_PROFILE
+            // Let the first frame warm up. Sample frame two, then only on request.
+            bool sample=completed==1;
+            while(UartReadAvailable()) {
+               int key=UartRead();
+               if(key=='p' || key=='P') sample=true;
+            }
+            if(sample && completed) profile->begin();
+#endif
+            detectionStart=TimeGet();
+            if(graphNN.Prepare()!=ZtaStatusOk) return 1;
+         }
          if(graphNN.IsRunning()) {
-            graphNN.Run(GRAPH_EXE_TIMEOUT);
-            if(!graphNN.IsRunning())
-            {
-               // Got new result from object detection. Save it to display later
-               FLUSH_DATA_CACHE();
-               float *box_p=(float *)tensorNN[0].GetBuf();
-               float *classes_p=(float *)tensorNN[1].GetBuf();
-               float *probability_p=(float *)tensorNN[2].GetBuf();
-               float *numDetect_p=(float *)tensorNN[3].GetBuf();
-               ssd_result_cnt=(int)numDetect_p[0];
-               if(ssd_result_cnt > MAX_SSD_RESULT)
-                  ssd_result_cnt=MAX_SSD_RESULT;
-               if(ssd_result_cnt < 0)
-                  ssd_result_cnt=0;
-               for(int i=0;i < ssd_result_cnt;i++) {
-                  ssd_result[i].x1=box_p[4*i+1]*WEBCAM_WIDTH;
-                  ssd_result[i].y1=box_p[4*i+0]*WEBCAM_HEIGHT;
-                  ssd_result[i].x2=box_p[4*i+3]*WEBCAM_WIDTH;
-                  ssd_result[i].y2=box_p[4*i+2]*WEBCAM_HEIGHT;
-                  ssd_result[i].probability=probability_p[i]*100;
-                  ssd_result[i].label=nodeNN.LabelGet((int)classes_p[i]);
-                  if(testcase==TestCaseAll) {
-                     ssd_result[i].x1=ssd_result[i].x1>>1;
-                     ssd_result[i].y1=ssd_result[i].y1>>1;
-                     ssd_result[i].x2=ssd_result[i].x2>>1;
-                     ssd_result[i].y2=ssd_result[i].y2>>1;
-                  }
+            // Graph::Run with a nonnegative argument advances at most one
+            // node or YOLO slice. With all four tiles busy, a new frame may
+            // already be waiting after every display pass. One step per
+            // refresh then stretches one detection over hundreds of frames.
+            // Give the detector a wall-clock window, including queue waits.
+            // The full-screen camera is cheap and still polls every step.
+            const uint32_t start=testcase==TestCaseAll ? TimeGet() : 0;
+            do {
+               rc=graphNN.Run(1);
+               if(rc!=ZtaStatusOk && rc!=ZtaStatusPending) {
+                  graphNN.Abort();
+                  return 1;
                }
-               ssd_valid=true;
+            } while(testcase==TestCaseAll && graphNN.IsRunning() &&
+                    uint32_t(TimeGet()-start)<TILED_YOLO_BUDGET_MS);
+            if(!graphNN.IsRunning()) {
+#ifdef ZTA_YOLO_PROFILE
+               const uint32_t previousMs=lastDetectionMs;
+               const bool measured=profile->active;
+               if(measured) profile->end();
+               ++completed;
+#endif
+               lastDetectionMs=TimeGet()-detectionStart;
+               haveTiming=true;
+               const int divisor=testcase==TestCaseAll?2:1;
+               const int w=WEBCAM_WIDTH/divisor, h=WEBCAM_HEIGHT/divisor;
+               boxCount=detector.Count();
+#ifdef ZTA_YOLO_PROFILE
+               // Print between detections. UART traffic never enters either timer.
+               if(measured)
+                  detector.PrintProfile(completed,WEBCAM_WIDTH,WEBCAM_HEIGHT,lastDetectionMs,previousMs);
+#endif
+               for(int i=0;i<boxCount;i++) {
+                  const auto &r=detector.Result(i);
+                  boxes[i]={(int)(r.x1*(w-1)),(int)(r.y1*(h-1)),
+                            (int)(r.x2*(w-1)),(int)(r.y2*(h-1)),
+                            (int)(r.score*100+.5f),detector.Label(r.id)};
+               }
             }
          }
-         graphNN.Prepare();     
       }
    }
    return 0;
 }
 
+// Full-screen detection and the tiled view share one YOLO implementation.
+// ZTA_YOLO_FIRST selects the opening view without changing the model contract.
 void ztachip_demo() {
    int testcase=TestCaseChatbot;
+#ifdef ZTA_YOLO_FIRST
+   testcase=TestCaseObjectDetection;
+#elif defined(ZTA_SIM)
+   if(getenv("ZTA_YOLO_FIRST")) testcase=TestCaseObjectDetection;
+#endif
    int count;
 
    for(;;) {
-      if(testcase == TestCaseChatbot)
-         chatbot();
-      else
+      if(testcase == TestCaseChatbot) {
+         const char *failedModel=chatbot();
+         if(failedModel && retryVlm(failedModel))
+            continue;
+      } else
          vision((TestCase)testcase);
       count=0;
       for(;;) {

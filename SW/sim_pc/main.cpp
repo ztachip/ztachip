@@ -14,7 +14,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     // Resolve user paths before entering the directory used by the board's
-    // relative fopen calls (font, SSD model and labels).
+    // relative file accesses (display font and detector model).
     const fs::path assets(SIM_PC_FS_DIR);
     // The two default camera frames belong to the PC project. Supplying
     // one image on the command line keeps the camera fixed on that image.
@@ -27,15 +27,6 @@ int main(int argc, char **argv) {
     if (error) {
         std::fprintf(stderr, "Cannot open board assets in %s\n", SIM_PC_FS_DIR);
         return 1;
-    }
-    // These assets belong to the vision demo, not to the camera driver.
-    for (const char *asset : {"detect.tflite", "labelmap.txt"}) {
-        FILE *file = std::fopen(asset, "rb");
-        if (!file) {
-            std::fprintf(stderr, "Missing board asset: %s\n", asset);
-            return 1;
-        }
-        std::fclose(file);
     }
     const auto firstPath = first.u8string();
     const auto secondPath = second.u8string();

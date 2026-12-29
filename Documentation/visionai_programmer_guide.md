@@ -1,6 +1,8 @@
 [&#8592; Home](index.md)
 
-# ztachip Vision-AI Stack Programmer Guide
+# ztachip Vision-AI Programmer’s Guide
+
+[Create a YOLOv10n model](#42-create-a-yolov10n-model) · [Create SmolVLM2 models](#43-create-smolvlm2-models) · [Upgrade older files](#44-upgrade-existing-models) · [Install and verify](#45-install-and-verify-models)
 
 <details>
 <summary><b>Contents</b></summary>
@@ -45,21 +47,23 @@
   - [3.8 GraphNodeLLM](#38-graphnodellm)
     - [3.8.1 Asking about a frame](#381-asking-about-a-frame)
   - [3.9 Graph::Abort()](#39-graphabort)
-- [4. AI STACK](#4-ai-stack)
-  - [4.1 TfliteNn](#41-tflitenn)
-    - [4.1.1 ZtaStatus Create(const char *fname,TENSOR *_input, int numOutput,...)](#411-ztastatus-createconst-char-fnametensor-_input-int-numoutput)
-    - [4.1.2 ZtaStatus Load(const char *fname,TENSOR *_input, int numOutput,...)](#412-ztastatus-loadconst-char-fnametensor-_input-int-numoutput)
-    - [4.1.3 ZtaStatus Unload()](#413-ztastatus-unload)
+- [4. AI models and deployment](#4-ai-models-and-deployment)
+  - [4.1 Choose the model files](#41-choose-the-model-files)
+  - [4.2 Create a YOLOv10n model](#42-create-a-yolov10n-model)
+  - [4.3 Create SmolVLM2 models](#43-create-smolvlm2-models)
+  - [4.4 Upgrade existing models](#44-upgrade-existing-models)
+  - [4.5 Install and verify models](#45-install-and-verify-models)
+  - [4.6 Run YOLOv10n from C++](#46-run-yolov10n-from-c)
+  - [4.7 Add a model family](#47-add-a-model-family)
+  - [4.8 TfliteNn](#48-tflitenn)
 
 </details>
 
 ## 1. INTRODUCTION
 
-ztachip provides many pre-built acceleration functions for vision and AI applications.
+Build a graph from camera, image processing and inference nodes. A tensor carries each result to the next node. The same graph can run against reference kernels in the PC simulator and accelerated kernels on the board.
 
-To support these acceleration functions, a graph-based framework is introduced. Different vision and AI functions are connected into a graph of execution nodes.
-
-Users can use this graph framework to integrate their own custom acceleration functions with ztachip vision-ai stack.
+If you already have model files, start with [installation and verification](#45-install-and-verify-models). If you use MicroPython, follow the same model instructions here, then use the [Python API examples](../micropython/MicropythonUserGuide.md#128-graphnodeobjectdetectioninput).
 
 ## 2. GRAPH FRAMEWORK
 
@@ -735,7 +739,9 @@ Parameters are like 2.6.1
 
 ### 3.7 GraphNodeVisionEncoder
 
-[GraphNodeVisionEncoder](../SW/apps/llm/vision_encoder.h) runs the SmolVLM vision transformer and projector. It splits the image into patches of 16 × 16 pixels and combines each 4 × 4 group of processed patches into one 576-value vector. These vectors are the image tokens consumed by [GraphNodeLLM](#38-graphnodellm).
+[Create the SmolVLM2 vision file](#43-create-smolvlm2-models) before calling `Open`.
+
+[GraphNodeVisionEncoder](../SW/apps/llm/vision_encoder.h) runs the SmolVLM2 vision transformer and projector. It splits the image into patches of 16 × 16 pixels and combines each 4 × 4 group of processed patches into one 576-value vector. These vectors are the image tokens consumed by [GraphNodeLLM](#38-graphnodellm).
 
 | Planar RGB input (INT8) | Image tokens (FP32) |
 | --- | --- |
@@ -750,7 +756,7 @@ TENSOR tokens;
 GraphNodeVisionEncoder encoder;
 Graph vision;
 encoder.Create(&image, &tokens, 512, 512);
-encoder.Open("VISION_ZTA_Z.ZUF");
+if (encoder.Open("VISION_ZTA_Z.ZUF") != ZtaStatusOk) return ZtaStatusFail;
 vision.Add(&encoder);
 vision.Verify();
 ```
@@ -759,13 +765,15 @@ The caller owns both tensors. `Verify()` allocates the output buffer if needed. 
 
 ### 3.8 GraphNodeLLM
 
+[Create the SmolVLM2 text file](#43-create-smolvlm2-models) for the selected platform.
+
 [GraphNodeLLM](../SW/apps/llm/llm.h) loads the language model and tokenizer, processes prompts and generates a reply one token at a time. It can answer text questions alone or use the image tokens from the encoder.
 
 ```cpp
 GraphNodeLLM llm;
 Graph chat;
 llm.Create();
-llm.Open("TEXT_ZTA.ZUF");
+if (llm.Open("TEXT_ZTA.ZUF") != ZtaStatusOk) return ZtaStatusFail;
 llm.SetSamplingPolicyGreedy(40);
 chat.Add(&llm);
 chat.Verify();
@@ -824,32 +832,169 @@ llm.SystemPrompt(systemPrompt);
 
 Discard incomplete image output. Call `Prepare()` before the next run. The graph still contains its nodes.
 
-## 4. AI STACK
+<a id="4-ai-stack"></a>
 
-ztachip provides acceleration functions for the execution of Google's TensorFlowLite model.
+## 4. AI models and deployment
 
-AI stack is implemented as graph node.
+### 4.1 Choose the model files
 
-The following Neural Network Layers are supported
+The stock detector already includes the 320 × 320 YOLOv10n model. To use it, skip to [Install and verify](#45-install-and-verify-models). Build other models once on the host. The same files work in C++ and MicroPython. Run the commands from the repository root (`cd ~/ztachip` in the Ubuntu VM) with Python 3.12. If you already have older weights, see [Upgrade existing models](#44-upgrade-existing-models).
 
-- Convolution
-- ConvolutionDepthWise
-- FCN
-- Add
-- Concatenation
-- Logistics
-- ObjectDetection
-- PoolAverage
-- Reshape
-- Relu
+| Task | Build instructions | PC simulator | Gen1 FPGA |
+| --- | --- | --- | --- |
+| Object detection | [YOLOv10n](#42-create-a-yolov10n-model) | `SW/fs/Y10N.ZUF` | `Y10N.ZUF` embedded in the ELF |
+| Text generation | [SmolVLM2 text](#43-create-smolvlm2-models) | `TEXT_SIM_PC.ZUF` | `TEXT_ZTA.ZUF` |
+| Image encoding | [SmolVLM2 vision](#43-create-smolvlm2-models) | `VISION_SIM_PC.ZUF` | `VISION_ZTA_Z.ZUF` |
+| Existing TensorFlow Lite classification | [TfliteNn](#48-tflitenn) | Original `.tflite` file | Original `.tflite` file |
 
-### 4.1 TfliteNn
+The visual chatbot uses both SmolVLM2 files for its platform. Text-only inference uses the text file. Object detection needs only the YOLO file. TensorFlow Lite models load directly without a ZUF conversion.
 
-This is a graph node that would execute a TensorFlowLite model.
+### 4.2 Create a YOLOv10n model
 
-It executes an AI model using the original TensorFlowLite trained model binary that we can be downloaded from Google website. No model retraining is required.
+**Prepare the converter and weights.** The [converter](../SW/apps/yolo/models/convert.py) checks the exact ONNX export below. Use the pinned revision so the graph and detection heads match.
 
-#### 4.1.1 ZtaStatus Create(const char *fname,TENSOR *_input, int numOutput,...)
+```sh
+python3.12 -m venv .venv-yolo
+.venv-yolo/bin/python -m pip install -r SW/apps/yolo/models/requirements.txt
+REV=57657320425ee34056408a57ad9d29c4d4815bd8
+curl -fL "https://huggingface.co/onnx-community/yolov10n/resolve/$REV/onnx/model.onnx" -o y10n.onnx
+```
+
+**Choose calibration images.** Place representative PNG, JPEG or BMP images in `calibration/`. The converter uses the first 64 images in sorted path order, or all images if fewer are available. To reproduce the sample setup instead, download COCO128 and use `coco128/images/train2017` as the image directory.
+
+```sh
+curl -fL https://github.com/ultralytics/assets/releases/download/v0.0.0/coco128.zip -o coco128.zip
+unzip -q coco128.zip
+```
+
+**Build and check the model.** The example uses COCO128. Set `IMAGES=calibration` for your own images. Start with `SIZE=320` on Gen1. Change it to `256` or `640` and rerun this block to build another size.
+
+```sh
+IMAGES=coco128/images/train2017
+SIZE=320
+OUT="models/$SIZE/Y10N.ZUF"
+mkdir -p "models/$SIZE"
+.venv-yolo/bin/python SW/apps/yolo/models/convert.py y10n.onnx "$IMAGES" --size "$SIZE" --count 64 -o "$OUT"
+.venv-yolo/bin/python SW/apps/yolo/models/check_quant.py "$OUT"
+python3 tools/zuf/zuf.py "$OUT" --expect YOLOv10 detection
+```
+
+Use `models/320/Y10N.ZUF` for either PC or FPGA at 320 × 320. Each file holds one resolution. Follow [the installation steps](#45-install-and-verify-models) to switch models. The three sizes use the same nano architecture. See the [YOLO model tools](../SW/apps/yolo/models/README.md) for evaluation on separate images.
+
+### 4.3 Create SmolVLM2 models
+
+**Prepare the generator.** The [SmolVLM2 generator](../SW/apps/llm/models/generate_zuf.py) downloads the pinned `HuggingFaceTB/SmolVLM2-256M-Video-Instruct` checkpoint on first use. For a local copy, add `--checkpoint /path/to/checkpoint` to the generation command. The directory must contain the checkpoint’s safetensors and JSON files.
+
+```sh
+python3.12 -m venv .venv-smol
+.venv-smol/bin/python -m pip install -r SW/apps/llm/models/requirements.txt
+```
+
+Run the block for your platform. **Each command builds both components** from one checkpoint. The text file includes the tokenizer. The vision file includes the projector. Use a fresh output directory for each build.
+
+**Gen1 FPGA** uses weights packed for PCORE.
+
+```sh
+.venv-smol/bin/python SW/apps/llm/models/generate_zuf.py --target zta --out-dir models/board --verify-known
+python3 tools/zuf/zuf.py models/board/TEXT_ZTA.ZUF --expect SmolVLM2 text
+python3 tools/zuf/zuf.py models/board/VISION_ZTA_Z.ZUF --expect SmolVLM2 vision
+```
+
+**PC simulation** uses row-major weights. Generate the PC pair separately even if you already have the FPGA files.
+
+```sh
+.venv-smol/bin/python SW/apps/llm/models/generate_zuf.py --target sim_pc --out-dir models/pc --verify-known
+python3 tools/zuf/zuf.py models/pc/TEXT_SIM_PC.ZUF --expect SmolVLM2 text
+python3 tools/zuf/zuf.py models/pc/VISION_SIM_PC.ZUF --expect SmolVLM2 vision
+```
+
+The commands use the default INT8 token embeddings and disable FP16 subnormals. `--verify-known` checks the exported records against the saved hashes for that target. Look for `"requested_comparisons_passed": true` in `build_report.json` in the output directory. Keep this report on the host. See the [SmolVLM2 options](../SW/apps/llm/models/README.md) for other configurations.
+
+### 4.4 Upgrade existing models
+
+Keep a copy of the original ELF and weights together. The following commands take the released packed `Y10N.ZTA` version 3 and the earlier layout-marked SmolVLM2-256M files from `old/`. Run the commands for the models you own. These migration tools use the Python standard library and write new files.
+
+```sh
+mkdir -p models/upgrade
+python3 SW/apps/yolo/models/yolo_format.py old/Y10N.ZTA models/upgrade/Y10N.ZUF
+python3 SW/apps/llm/models/upgrade_zuf.py old/TEXT_ZTA.ZUF models/upgrade/TEXT_ZTA.ZUF
+python3 SW/apps/llm/models/upgrade_zuf.py old/VISION_ZTA_Z.ZUF models/upgrade/VISION_ZTA_Z.ZUF
+```
+
+For row-major files, run `upgrade_zuf.py` once per `*_SIM_PC.ZUF` input and keep the corresponding PC names. The tool verifies each original payload. It preserves the layout. If the original schema or layout is unsupported, regenerate from the checkpoint. Never add a model label by hand.
+
+### 4.5 Install and verify models
+
+The [inspector](../tools/zuf/zuf.py) commands above check `model.name` and `model.component`. Add `--list` to inspect the records. The [runtime](../SW/base/zuf.cpp) checks the identity when opening a file. Each application also checks its required layout and schema. Renaming a file leaves its layout unchanged.
+
+**YOLOv10n on FPGA.** The bare-metal and MicroPython builds embed `SW/fs/Y10N.ZUF`. The detector reads the weights in place through newlib. To open the camera demo immediately and skip the chatbot at startup, run
+
+```sh
+make rebuild TARGET=fpga MODE=bare-metal DEBUG=no EXTRA_CFLAGS=-DZTA_YOLO_FIRST
+make run TARGET=fpga MODE=bare-metal DEBUG=no EXTRA_CFLAGS=-DZTA_YOLO_FIRST
+```
+
+UART prints `Loading embedded model file Y10N.ZUF`. The detector works without a TFTP server. To use a different resolution, replace `SW/fs/Y10N.ZUF` with your converted file, rebuild the selected application and load the new ELF. The standalone kernel test uses its own fixtures.
+
+**PC simulator.** The demo reads `SW/fs/Y10N.ZUF` by default. To try another resolution, set `ZTA_MODELS` to an absolute directory containing your alternate `Y10N.ZUF`. Start the detector with
+
+```sh
+ZTA_YOLO_FIRST=1 make run TARGET=pc-sim MODE=bare-metal
+```
+
+**SmolVLM2.** On FPGA, put the required text and vision files in the TFTP root at `10.10.10.10`. On PC use `ZTA_MODELS="$PWD/models/pc"`. The PC HAL translates the board’s SmolVLM2 filenames to the PC filenames.
+
+The default bare-metal demo starts with VLM Chatbot. If a model fails to load, the display names the file. For the original `VLM_SUPPORT` release, [upgrade both files](#44-upgrade-existing-models) before serving them. Press `R` over UART or in the simulator window to retry. A board button or `F1` opens the four camera views. The upper-right heading shows `YOLOv10n -- ms` until the first pass completes. Detection boxes appear in the upper-left tile.
+
+| Symptom | Action |
+| --- | --- |
+| Cannot read the header | For YOLO check `SW/fs/Y10N.ZUF` and rebuild the FPGA application. For SmolVLM2 check the PC model directory or the board’s TFTP service. |
+| Missing or invalid identity | Upgrade or regenerate the old file. |
+| Expected one model or component, got another | Inspect the file at that path and replace it with the right component. |
+| Identity passes but the node rejects the file | Check the target layout, YOLO variant and schema. Restore a complete file if the copy was interrupted. |
+| Graph verification fails | For YOLO use planar UINT8 RGB and resize to the side reported by the loaded detector. |
+
+### 4.6 Run YOLOv10n from C++
+
+The [camera demo](../SW/src/vision_ai.cpp) uses [GraphNodeYolo](../SW/apps/yolo/yolo.h) in both full-screen and four-panel views. Create the detector first to read its resolution. Add the resize node first in execution order. In this example `rgb` is a planar RGB UINT8 tensor populated by [GraphNodeColorAndReshape](#32-graphnodecolorandreshape). Keep the graph, nodes and tensors alive across frames.
+
+```cpp
+TENSOR input;
+GraphNodeResize resize;
+GraphNodeYolo detector;
+Graph graph;
+if (detector.Create(&input) != ZtaStatusOk) return ZtaStatusFail;
+int side = detector.Size();
+if (resize.Create(&rgb, &input, side, side) != ZtaStatusOk) return ZtaStatusFail;
+graph.Add(&resize);
+graph.Add(&detector);
+if (graph.Verify() != ZtaStatusOk) return ZtaStatusFail;
+
+// Repeat this part after each new frame.
+if (graph.Prepare() != ZtaStatusOk) return ZtaStatusFail;
+if (graph.RunUntilCompletion() != ZtaStatusOk) return ZtaStatusFail;
+for (int i = 0; i < detector.Count(); ++i) {
+    const auto &box = detector.Result(i);
+    printf("%s %.3f\n", detector.Label(box.id), box.score);
+}
+```
+
+Read up to four COCO detections after the graph completes. Each box contains normalized `x1, y1, x2, y2` coordinates and a score. Multiply x by the display width and y by its height, then clip to valid pixels. The one-to-one head already selects detections without a separate NMS stage. For time-sliced display updates, use the scheduler in the camera demo. See [MicroPython detection](../micropython/MicropythonUserGuide.md#128-graphnodeobjectdetectioninput) for the Python tuple format.
+
+### 4.7 Add a model family
+
+1. Define an exact family name, component and schema. Specify shapes, quantization, byte order, alignment and which layouts the PC and board accept.
+2. Put calibration and model-specific conversion under `SW/apps/<app>/models/`. Use [zuf.py](../tools/zuf/README.md) to write the shared container. Keep model-specific operators out of the file reader.
+3. In the graph node call `ZUF::Open` with the expected identity. Check every required key, type, count and byte range before giving pointers to the accelerator. Keep the file open until the last job is complete.
+4. Compare the PC reference with the source model on the same inputs. Test a wrong family and component. Verify accelerated kernels in Verilator, then measure the full camera graph on the target.
+
+<a id="41-tflitenn"></a>
+
+### 4.8 TfliteNn
+
+Use this node for existing TensorFlow Lite graphs such as image classification. The supported operators include convolution, depthwise convolution, fully connected, add, concatenation, logistic, object detection, average pooling, reshape and ReLU. The current object detection demos use [YOLOv10n](#42-create-a-yolov10n-model).
+
+#### 4.8.1 ZtaStatus Create(const char *fname,TENSOR *_input, int numOutput,...)
 
 Load a TensorFlowLite model and prepare for inferencing.
 
@@ -866,10 +1011,10 @@ Output:
 - ZtaStatusOk if successful
 - ZtaStatusFail otherwise.
 
-#### 4.1.2 ZtaStatus Load(const char *fname,TENSOR *_input, int numOutput,...)
+#### 4.8.2 ZtaStatus Load(const char *fname,TENSOR *_input, int numOutput,...)
 
 Same as 2.7.1
 
-#### 4.1.3 ZtaStatus Unload()
+#### 4.8.3 ZtaStatus Unload()
 
 Unload and close the current TensorFlowLite model.

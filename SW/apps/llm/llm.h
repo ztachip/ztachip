@@ -25,7 +25,7 @@
 #include "../../base/types.h"
 #include "../../base/graph.h"
 #include "tokenizer.h"
-#include "gguf/zuf.h"
+#include "../../base/zuf.h"
 
 // Text embedding format for PC AND target builds; define consistently project-wide.
 // 1: row-major INT8 + IEEE FP16 block32 scales; 0: direct IEEE FP16 table.
