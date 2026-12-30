@@ -72,7 +72,7 @@ You define the task and review the results. AI agents can write and test kernels
 
 [Update](#upgrade-only) keeps your existing toolchain and refreshes the model converters and VS Code extensions.
 
-Both choices start with a fresh copy from GitHub. Push your work and save any local files you need outside `~/ztachip` first.
+Both options start with a fresh copy from GitHub. Save your work outside `~/ztachip` before you begin.
 
 <div class="alternatives">
 <a href="#first-install">First install</a>
@@ -86,18 +86,16 @@ Both choices start with a fresh copy from GitHub. Push your work and save any lo
 
 ##### First install
 
-Use x86-64 Ubuntu Desktop with Git, [VS Code](https://code.visualstudio.com/download) and internet access. Open Ubuntu Terminal as your regular user.
+Use x86-64 Ubuntu Desktop with Git, [VS Code](https://code.visualstudio.com/download) and internet access. Open Ubuntu Terminal as your regular user and run `cd ~` to start in your home directory.
 
 <div class="note">
 
-**Save your work first.** This replaces `/opt/ztachip` and removes any existing `~/ztachip`. Push your commits and save local edits and generated models elsewhere before confirming removal.
+**Back up your work first.** The `rm` command deletes `~/ztachip` without confirmation. Push your commits and save local edits and generated models elsewhere. The installer also replaces `/opt/ztachip`.
 
 </div>
 
 ```bash
-cd ~ &&
-( [ ! -d ztachip ] || rm -rI -- ztachip ) &&
-[ ! -e ztachip ] &&
+rm -r -f ztachip &&
 git clone https://github.com/ztachip/ztachip.git &&
 cd ztachip &&
 sudo ./install-toolchain.sh
@@ -117,18 +115,16 @@ The installer sets up the toolchain, model converters and VS Code extensions. [C
 
 ##### Update
 
-Close the project in VS Code. Open Ubuntu Terminal as your regular user. The update keeps `/opt/ztachip`.
+Close the project in VS Code. Open Ubuntu Terminal as your regular user and run `cd ~` to start in your home directory. The update keeps `/opt/ztachip`.
 
 <div class="note">
 
-**Save your work first.** This removes `~/ztachip`. Push your commits and save local edits and generated models elsewhere before confirming removal.
+**Back up your work first.** The `rm` command deletes `~/ztachip` without confirmation. Push your commits and save local edits and generated models elsewhere.
 
 </div>
 
 ```bash
-cd ~ &&
-( [ ! -d ztachip ] || rm -rI -- ztachip ) &&
-[ ! -e ztachip ] &&
+rm -r -f ztachip &&
 git clone https://github.com/ztachip/ztachip.git &&
 cd ztachip &&
 ./install-toolchain.sh --update
@@ -244,11 +240,19 @@ code ~/ztachip
 <a id="72-start-the-tftp-server"></a>
 <a id="start-the-tftp-server"></a>
 
-**1. Set up a TFTP server at `10.10.10.10`.**
+**1. For FPGA demos, set up a TFTP server at `10.10.10.10`.**
+
+TFTP (Trivial File Transfer Protocol) lets the board download model files from your computer. Install [tftpd-hpa on Linux (Ubuntu)](https://developer.toradex.com/software/development-resources/how-to-setup-networking-for-embedded-linux-application-development/#tftp-server) or [Tftpd64 on Windows](https://pjo2.github.io/tftpd64/). PC Sim reads model files locally, so it doesn’t need a server.
 
 <div class="action">
-<div><strong>2. Generate all models.</strong> Open <strong>ZTA Control → Model</strong>. Select <strong>All models</strong>, check <strong>Copy to TFTP</strong>, choose your server folder and click <strong>Generate</strong>.</div>
+<div><strong>2. Generate all models.</strong> Open <strong>ZTA Control → Model</strong> and select <strong>All models</strong>. For FPGA, check <strong>Copy to TFTP</strong> and choose the folder your TFTP server shares. Click <strong>Generate</strong> and wait for the success message in <strong>Terminal</strong>.</div>
 <img src="images/arty/model.png" width="320" data-focus="45 80" alt="ZTA Control on the Model tab with All models selected, Copy to TFTP checked, a server folder and the Generate button.">
+</div>
+
+<div class="check">
+
+**Model not listed?** [Ask an AI agent to port it](#port-a-model-with-ai) or explore the [human–AI workflow in Section 6](GettingStarted.md#6-from-idea-to-product).
+
 </div>
 
 ### 5.1 Bare metal camera demo
@@ -269,6 +273,10 @@ code ~/ztachip
 <a id="3-check-the-connection"></a>
 <a id="32-open-the-serial-port"></a>
 <a id="34-launch-openocd"></a>
+
+**Why does the demo need TFTP?** VS Code loads the application over USB. The board uses TFTP (Trivial File Transfer Protocol) to download model files over Ethernet from `10.10.10.10`. For example, when you switch to **Multitask**, the board requests `YOLOV10.ZUF` for object detection. Keep the server running while you try the demos.
+
+**TFTP server guides** · [Linux (Ubuntu)](https://developer.toradex.com/software/development-resources/how-to-setup-networking-for-embedded-linux-application-development/#tftp-server) · [Windows download](https://pjo2.github.io/tftpd64/) · [Windows setup](https://github.com/PJO2/tftpd64/wiki/Tftpd64-Setup)
 
 **Before launching**, power the Arty and connect USB and Ethernet. Close any open Vivado hardware target and serial terminal using the board. In VirtualBox, attach **Devices → USB → Digilent USB Device** to Ubuntu.
 
@@ -394,6 +402,20 @@ Start MicroPython on the Arty, then send [advanced_example.py](../micropython/ex
 <div class="action">
 <div><strong>7. End the session</strong> Click <strong>Stop Running</strong> before switching back to Bare metal.</div>
 <img src="images/arty/stop.png" width="320" data-focus="33 77" alt="While the status is Running, Stop Running is the red square button directly above Restart Program.">
+</div>
+
+<a id="port-a-model-with-ai"></a>
+
+<div class="check">
+
+**Don’t see your model in ZTA Control → Model?**
+
+An AI coding agent can port your model to ZTACHIP and write efficient, hardware-accelerated kernels. Give it your model, a few sample inputs and the expected outputs. Try this prompt.
+
+*“Review all available ZTACHIP documentation and the full codebase. Port my model to ZTACHIP. In PC Sim, check the predictions against the expected outputs. Use Verilator to identify and optimize the slowest kernels. Show me how each change affects accuracy and latency.”*
+
+[Section 6 — From idea to product](GettingStarted.md#6-from-idea-to-product) shows how you and an AI agent can work together, from defining your goals to testing on the FPGA.
+
 </div>
 
 ### 5.3 Bare metal visual chatbot
