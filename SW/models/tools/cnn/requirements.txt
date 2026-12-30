@@ -1,0 +1,7 @@
+# Host conversion and inference only. Keep wheels available on Ubuntu 22.04.
+numpy==2.2.6 ; python_version == "3.10"
+numpy==2.3.5 ; python_version >= "3.11"
+onnx==1.17.0
+onnxruntime==1.22.1
+Pillow==12.3.0 ; python_version == "3.10"
+Pillow==13.0.0 ; python_version >= "3.11"

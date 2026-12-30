@@ -1,14 +1,16 @@
 [&#8592; Home](index.md)
 
-# ztachip Vision-AI Programmer’s Guide
+# ZTACHIP VisionAI Programmer’s Guide
 
-[Create a YOLOv10n model](#42-create-a-yolov10n-model) · [Create SmolVLM2 models](#43-create-smolvlm2-models) · [Upgrade older files](#44-upgrade-existing-models) · [Install and verify](#45-install-and-verify-models)
+[Graph nodes](#3-graph-nodes) · [Model files](#41-choose-the-model-files) · [Troubleshooting](#45-install-and-verify-models)
+
+**After a fresh checkout, generate the models again.** Use [ZTA Control → Model](GettingStarted.md#model-tab) or [Make](#41-choose-the-model-files). For FPGA, copy the new files to the TFTP folder served at `10.10.10.10`.
 
 <details>
 <summary><b>Contents</b></summary>
 
-- [1. INTRODUCTION](#1-introduction)
-- [2. GRAPH FRAMEWORK](#2-graph-framework)
+- [1. Introduction](#1-introduction)
+- [2. Graph framework](#2-graph-framework)
   - [2.1 Graph structure](#21-graph-structure)
   - [2.2 TENSOR](#22-tensor)
     - [2.2.1 Class Interface](#221-class-interface)
@@ -20,81 +22,54 @@
     - [2.4.1 Class Interface](#241-class-interface)
     - [2.4.2 Example running a single graph](#242-example-running-a-single-graph)
     - [2.4.3 Example running multiple graphs](#243-example-running-multiple-graphs)
-- [3. VISION STACK](#3-vision-stack)
+    - [2.4.4 Cancelling a running graph](#244-cancelling-a-running-graph)
+- [3. Graph nodes](#3-graph-nodes)
   - [3.1 GraphNodeCanny](#31-graphnodecanny)
-    - [3.1.1 GraphNodeCanny(TENSOR *input,TENSOR *output)](#311-graphnodecannytensor-inputtensor-output)
-    - [3.1.2 Create(TENSOR *input,TENSOR *output)](#312-createtensor-inputtensor-output)
-    - [3.1.3 void SetThreshold(int _loThreshold,int _hiThreshold)](#313-void-setthresholdint-_lothresholdint-_hithreshold)
-    - [3.1.4 void GetThreshold(int *_loThreshold,int *_hiThreshold)](#314-void-getthresholdint-_lothresholdint-_hithreshold)
   - [3.2 GraphNodeColorAndReshape](#32-graphnodecolorandreshape)
-    - [3.2.1 GraphNodeColorAndReshape( TENSOR *input, TENSOR *output, TensorObjType _dstColorSpace, TensorFormat _dstFormat, int clip_x=0, int clip_y=0, int clip_w=0, int clip_h=0, int dst_x=0, int dst_y=0, int dst_w=0, int dst_h=0)](#321-graphnodecolorandreshape-tensor-input-tensor-output-tensorobjtype-_dstcolorspace-tensorformat-_dstformat-int-clip_x0-int-clip_y0-int-clip_w0-int-clip_h0-int-dst_x0-int-dst_y0-int-dst_w0-int-dst_h0)
-    - [3.2.2 Create( TENSOR *input, TENSOR *output, TensorObjType _dstColorSpace, TensorFormat _dstFormat, int clip_x=0, int clip_y=0, int clip_w=0, int clip_h=0, int dst_x=0, int dst_y=0, int dst_w=0, int dst_h=0)](#322-create-tensor-input-tensor-output-tensorobjtype-_dstcolorspace-tensorformat-_dstformat-int-clip_x0-int-clip_y0-int-clip_w0-int-clip_h0-int-dst_x0-int-dst_y0-int-dst_w0-int-dst_h0)
   - [3.3 GraphNodeGaussian](#33-graphnodegaussian)
-    - [3.3.1 GraphNodeGaussian(TENSOR *input,TENSOR *output)](#331-graphnodegaussiantensor-inputtensor-output)
-    - [3.3.2 ZtaStatus Create(TENSOR *input,TENSOR *output)](#332-ztastatus-createtensor-inputtensor-output)
-    - [3.3.3 void SetSigma(float _sigma)](#333-void-setsigmafloat-_sigma)
-    - [3.3.4 float GetSigma()](#334-float-getsigma)
   - [3.4 GraphNodeHarris](#34-graphnodeharris)
-    - [3.4.1 GraphNodeHarris(TENSOR *input,TENSOR *output)](#341-graphnodeharristensor-inputtensor-output)
-    - [3.4.2 ZtaStatus Create(TENSOR *input,TENSOR *output)](#342-ztastatus-createtensor-inputtensor-output)
   - [3.5 GraphNodeOpticalFlow](#35-graphnodeopticalflow)
-    - [3.5.1 GraphNodeOpticalFlow(TENSOR *input1, TENSOR *x_gradient, TENSOR *y_gradient, TENSOR *t_gradient, TENSOR *x_vect, TENSOR *y_vect, TENSOR *display)](#351-graphnodeopticalflowtensor-input1-tensor-x_gradient-tensor-y_gradient-tensor-t_gradient-tensor-x_vect-tensor-y_vect-tensor-display)
-    - [3.5.2 ZtaStatus Create(TENSOR *input1, TENSOR *x_gradient, TENSOR *y_gradient, TENSOR *t_gradient, TENSOR *x_vect, TENSOR *y_vect, TENSOR *display)](#352-ztastatus-createtensor-input1-tensor-x_gradient-tensor-y_gradient-tensor-t_gradient-tensor-x_vect-tensor-y_vect-tensor-display)
   - [3.6 GraphNodeResize](#36-graphnoderesize)
-    - [3.6.1 GraphNodeResize(TENSOR *input,TENSOR *output,int w,int h)](#361-graphnoderesizetensor-inputtensor-outputint-wint-h)
-    - [3.6.2 ZtaStatus Create(TENSOR *input,TENSOR *output,int w,int h)](#362-ztastatus-createtensor-inputtensor-outputint-wint-h)
   - [3.7 GraphNodeVisionEncoder](#37-graphnodevisionencoder)
   - [3.8 GraphNodeLLM](#38-graphnodellm)
-    - [3.8.1 Asking about a frame](#381-asking-about-a-frame)
-  - [3.9 Graph::Abort()](#39-graphabort)
-- [4. AI models and deployment](#4-ai-models-and-deployment)
+  - [3.9 GraphNodeEqualize](#39-graphnodeequalize)
+  - [3.10 GraphNodeCNN](#310-graphnodecnn)
+  - [3.11 GraphNodeYolo](#311-graphnodeyolo)
+  - [3.12 NeuralNet](#312-neuralnet)
+  - [3.13 TfliteNn](#313-tflitenn)
+- [4. Model files](#4-model-files)
   - [4.1 Choose the model files](#41-choose-the-model-files)
   - [4.2 Create a YOLOv10n model](#42-create-a-yolov10n-model)
   - [4.3 Create SmolVLM2 models](#43-create-smolvlm2-models)
   - [4.4 Upgrade existing models](#44-upgrade-existing-models)
   - [4.5 Install and verify models](#45-install-and-verify-models)
-  - [4.6 Run YOLOv10n from C++](#46-run-yolov10n-from-c)
-  - [4.7 Add a model family](#47-add-a-model-family)
-  - [4.8 TfliteNn](#48-tflitenn)
+  - [4.6 Add a model](#46-add-a-model)
 
 </details>
 
-## 1. INTRODUCTION
+## 1. Introduction
 
-Build a graph from camera, image processing and inference nodes. A tensor carries each result to the next node. The same graph can run against reference kernels in the PC simulator and accelerated kernels on the board.
+A graph connects camera input, image processing and inference. PC Sim runs the reference kernels on the host. The board runs the accelerated kernels. Both use the same graph and model IDs.
 
-If you already have model files, start with [installation and verification](#45-install-and-verify-models). If you use MicroPython, follow the same model instructions here, then use the [Python API examples](../micropython/MicropythonUserGuide.md#128-graphnodeobjectdetectioninput).
+Start with the [YOLOv10n detector](#3114-run-the-detector) or the [MicroPython examples](../micropython/MicropythonUserGuide.md#128-graphnodeobjectdetectioninput).
 
-## 2. GRAPH FRAMEWORK
+## 2. Graph framework
 
-Graph is a ztachip framework used to connect different processing nodes together. It is a particularly popular framework used by many other AI and vision frameworks such as OpenCV, TensorFLow, OpenVX, etc.
-
-Each ztachip acceleration functions are packaged as a graph node.
-
-The flow of execution is then specified by how the graph nodes are connected to form a graph.
-
-There can be multiple Graph objects representing different execution flow.
-
-ztachip graph framework is composed of the following C++ classes:
-
-- TENSOR: Objects that encapsulate tensor data objects. They are used as...
-  - Input tensor data to a graph
-  - Output result tensor data from a graph.
-  - Intermediate tensor to transfer data between graph nodes.
-- GraphNode
-  - Unit of execution in a graph. GraphNode takes input data tensor from previous graph nodes and transfer output data tensor to next graph nodes.
-- Graph
-  - Objects that represent the graph.
+| Class | Role |
+| --- | --- |
+| [TENSOR](#22-tensor) | Holds an input, an intermediate result or an output. |
+| [GraphNode](#23-graphnode-class) | Reads input tensors and produces results for the next node or the application. |
+| [Graph](#24-graph) | Runs the nodes in the order you add them. |
 
 ### 2.1 Graph structure
 
-Diagram below illustrates how the main objects of a Graph are interconnected.
+Connect nodes by passing the same tensor as one node’s output and the next node’s input.
 
 ![Main objects of a Graph](assets/visionai-graph-objects.svg)
 
 ### 2.2 TENSOR
 
-TENSOR class encapsulates tensor data objects.
+A tensor describes the shape, data type, layout and storage of a value.
 
 Data exchange between graph nodes are TENSOR objects.
 
@@ -471,7 +446,11 @@ Return true if graph is currently busy, false if graph is idle and ready to acce
 
 [Graph::Abort()](../SW/base/graph.cpp) stops scheduling nodes and waits for hardware jobs already submitted to this graph. It returns `ZtaStatusOk` with `IsRunning()` false. The node list, node state and allocated buffers remain intact.
 
-Clear or reset the interrupted node before calling `Prepare()` again. See [cancelling a reply or image encoding](#39-graphabort).
+Clear or reset the interrupted node before calling `Prepare()` again. See [cancelling a reply or image encoding](#244-cancelling-a-running-graph).
+
+##### 2.4.1.10 ZtaStatus RunFor(int budgetMs)
+
+After `Prepare()`, call `RunFor(15)` to advance as many steps as fit in a 15 ms window. The budget includes time spent waiting for queued jobs. Each step can finish past the deadline. A zero budget attempts one step. Resume on `ZtaStatusPending` and read results on `ZtaStatusOk`. The call stops at the end of the current graph even if time remains.
 
 #### 2.4.2 Example running a single graph
 
@@ -547,269 +526,17 @@ graph[1].Prepare();
 // Alternate between graphs with a 10 ms budget per call.
 while(graph[0].IsRunning() || graph[1].IsRunning()) {
    if(graph[0].IsRunning())
-      graph[0].Run(10);
+      graph[0].RunFor(10);
    if(graph[1].IsRunning())
-      graph[1].Run(10);
+      graph[1].RunFor(10);
 }
 // Done. Result are now in tensor_output[0] and tensor_output[1]
 ```
 
-## 3. VISION STACK
 
-The [graph framework](#24-graph) connects nodes for edge detection, color conversion, reshaping, filtering, feature detection, optical flow and resizing.
+<a id="39-graphabort"></a>
 
-The [camera chatbot](../SW/src/vision_ai.cpp) runs image encoding and text generation in separate graphs so they can reuse the same working memory.
-
-- [GraphNodeVisionEncoder](#37-graphnodevisionencoder) converts one camera frame into image embeddings.
-- [GraphNodeLLM](#38-graphnodellm) generates text from a question and optional image embeddings.
-- [Graph::Abort()](#39-graphabort) stops the active graph when the user cancels.
-
-### 3.1 GraphNodeCanny
-
-GraphNodeCanny is graph node implementing edge detection algorithm based on canny edge detector algorithm.
-
-#### 3.1.1 GraphNodeCanny(TENSOR *input,TENSOR *output)
-
-Constructor for this graph node.
-
-Input
-
-| Name | Description |
-| --- | --- |
-| input | Input image to perform edge detection |
-| output | Output tensor will be initialized to have the same width and height as input tensor but with the following tensor attributes<br>• DataType = TensorDataTypeUint8<br>• DataFormat = TensorFormatSplit<br>• ObjType = TensorObjTypeMonochromeSingleChannel |
-
-#### 3.1.2 Create(TENSOR *input,TENSOR *output)
-
-Call to initialize graph node when default constructor was used.
-
-Parameters are like 2.1.1
-
-#### 3.1.3 void SetThreshold(int _loThreshold,int _hiThreshold)
-
-Setting edge detection threshold
-
-Input
-
-| Name | Description |
-| --- | --- |
-| _loThreshold | Reject gradients below this threshold. The default is 81 and the maximum is 255. |
-| _hiThreshold | Accept gradients above this threshold. The default is 163 and the maximum is 255. |
-
-Output:
-
-None
-
-#### 3.1.4 void GetThreshold(int *_loThreshold,int *_hiThreshold)
-
-Return current edge detection threshold
-
-### 3.2 GraphNodeColorAndReshape
-
-This graph node performs color space conversion and tensor reshaping.
-
-#### 3.2.1 GraphNodeColorAndReshape( TENSOR *input, TENSOR *output, TensorObjType _dstColorSpace, TensorFormat _dstFormat, int clip_x=0, int clip_y=0, int clip_w=0, int clip_h=0, int dst_x=0, int dst_y=0, int dst_w=0, int dst_h=0)
-
-Constructor for this graph node.
-
-Transform and copy input tensor to output tensor.
-
-Transform from a source tensor with a DataType/DataFormat to a destination tensor with a different DataType/DataFormat.
-
-Input
-
-<table>
-<tr><th>Name</th><th>Description</th></tr>
-<tr><td>input</td><td>Input tensor</td></tr>
-<tr><td>output</td><td>Output tensor</td></tr>
-<tr><td>_dstColorSpace</td><td>Object type of destination tensor</td></tr>
-<tr><td>_dstFormat</td><td>Data format layout of destination tensor</td></tr>
-<tr><td>clip_x</td><td rowspan="4">Source rectangle with origin (clip_x, clip_y) and size clip_w × clip_h.</td></tr>
-<tr><td>clip_y</td></tr>
-<tr><td>clip_w</td></tr>
-<tr><td>clip_h</td></tr>
-<tr><td>dst_x</td><td rowspan="4">Destination rectangle with origin (dst_x, dst_y) and size dst_w × dst_h.</td></tr>
-<tr><td>dst_y</td></tr>
-<tr><td>dst_w</td></tr>
-<tr><td>dst_h</td></tr>
-</table>
-
-#### 3.2.2 Create( TENSOR *input, TENSOR *output, TensorObjType _dstColorSpace, TensorFormat _dstFormat, int clip_x=0, int clip_y=0, int clip_w=0, int clip_h=0, int dst_x=0, int dst_y=0, int dst_w=0, int dst_h=0)
-
-Call to initialize graph node when default constructor was used.
-
-Parameters are like 2.2.1
-
-### 3.3 GraphNodeGaussian
-
-This graph node performs image blurring using a Gaussian filter.
-
-#### 3.3.1 GraphNodeGaussian(TENSOR *input,TENSOR *output)
-
-Constructor for this graph node.
-
-Input:
-
-| Name | Description |
-| --- | --- |
-| input | Input tensor to apply the gaussian filter. |
-| output | Output tensor. |
-
-#### 3.3.2 ZtaStatus Create(TENSOR *input,TENSOR *output)
-
-Call to initialize graph node when default constructor was used.
-
-Parameters are like 2.3.1
-
-#### 3.3.3 void SetSigma(float _sigma)
-
-Set sigma value of the gaussian filter.
-
-#### 3.3.4 float GetSigma()
-
-Return current sigma value of the the gaussian filter.
-
-### 3.4 GraphNodeHarris
-
-This graph node performs Harris-Corner feature detection on an image.
-
-#### 3.4.1 GraphNodeHarris(TENSOR *input,TENSOR *output)
-
-Constructor for this graph node.
-
-Input:
-
-| Name | Description |
-| --- | --- |
-| input | Input tensor. |
-| output | INT16 feature scores with the input width and height. Zero means no detection. |
-
-#### 3.4.2 ZtaStatus Create(TENSOR *input,TENSOR *output)
-
-Call to initialize graph node when default constructor was used.
-
-Parameters are like 2.4.1
-
-### 3.5 GraphNodeOpticalFlow
-
-This graph node performs optical flow algorithm for motion detection on two images captured consecutively in time.
-
-#### 3.5.1 GraphNodeOpticalFlow(TENSOR *input1, TENSOR *x_gradient, TENSOR *y_gradient, TENSOR *t_gradient, TENSOR *x_vect, TENSOR *y_vect, TENSOR *display)
-
-Constructor for this graph node.
-
-Input
-
-| Name | Description |
-| --- | --- |
-| input1 | Alias a new image buffer on each run. Keep the previous buffer valid and unchanged for motion detection. |
-| x_gradient | Height × width INT16 buffer for the horizontal gradient. |
-| y_gradient | Height × width INT16 buffer for the vertical gradient. |
-| t_gradient | Height × width INT16 buffer for the temporal gradient. |
-| x_vect | x component of motion vector |
-| y_vect | y component of motion vector |
-| display | Optional 3 × height × width buffer. Pass 0 to disable the display. Red indicates rightward movement, green leftward and blue vertical. Intensity indicates magnitude. |
-
-#### 3.5.2 ZtaStatus Create(TENSOR *input1, TENSOR *x_gradient, TENSOR *y_gradient, TENSOR *t_gradient, TENSOR *x_vect, TENSOR *y_vect, TENSOR *display)
-
-Call to initialize graph node when default constructor was used.
-
-Parameters are like 2.5.1
-
-### 3.6 GraphNodeResize
-
-This graph node performs image resize
-
-#### 3.6.1 GraphNodeResize(TENSOR *input,TENSOR *output,int w,int h)
-
-Resize image
-
-| Name | Description |
-| --- | --- |
-| input | Input tensor to be resized |
-| output | Output tensor |
-| w | Width of image after resizing |
-| h | Height of image after resizing |
-
-#### 3.6.2 ZtaStatus Create(TENSOR *input,TENSOR *output,int w,int h)
-
-Call to initialize graph node when default constructor was used.
-
-Parameters are like 2.6.1
-
-### 3.7 GraphNodeVisionEncoder
-
-[Create the SmolVLM2 vision file](#43-create-smolvlm2-models) before calling `Open`.
-
-[GraphNodeVisionEncoder](../SW/apps/llm/vision_encoder.h) runs the SmolVLM2 vision transformer and projector. It splits the image into patches of 16 × 16 pixels and combines each 4 × 4 group of processed patches into one 576-value vector. These vectors are the image tokens consumed by [GraphNodeLLM](#38-graphnodellm).
-
-| Planar RGB input (INT8) | Image tokens (FP32) |
-| --- | --- |
-| `[3, 512, 512]` (default) | `[64, 576]` |
-| `[3, 256, 256]` | `[16, 576]` |
-
-Provide a `TensorFormatSplit` RGB tensor with each channel value set to `max(-127, pixel - 128)`. The demo uses [GraphNodeColorAndReshape](#32-graphnodecolorandreshape) before the encoder. Choose the image dimensions in `Create()` before loading the weights.
-
-```cpp
-// image already contains a preprocessed 512 x 512 frame.
-TENSOR tokens;
-GraphNodeVisionEncoder encoder;
-Graph vision;
-encoder.Create(&image, &tokens, 512, 512);
-if (encoder.Open("VISION_ZTA_Z.ZUF") != ZtaStatusOk) return ZtaStatusFail;
-vision.Add(&encoder);
-vision.Verify();
-```
-
-The caller owns both tensors. `Verify()` allocates the output buffer if needed. Read it only after the graph completes successfully. `encoder.Clear()` rewinds execution and keeps the workspace. `encoder.Reset()` frees the workspace and preserves the output and model weights. `encoder.Close()` also unloads the weights.
-
-### 3.8 GraphNodeLLM
-
-[Create the SmolVLM2 text file](#43-create-smolvlm2-models) for the selected platform.
-
-[GraphNodeLLM](../SW/apps/llm/llm.h) loads the language model and tokenizer, processes prompts and generates a reply one token at a time. It can answer text questions alone or use the image tokens from the encoder.
-
-```cpp
-GraphNodeLLM llm;
-Graph chat;
-llm.Create();
-if (llm.Open("TEXT_ZTA.ZUF") != ZtaStatusOk) return ZtaStatusFail;
-llm.SetSamplingPolicyGreedy(40);
-chat.Add(&llm);
-chat.Verify();
-```
-
-#### 3.8.1 Asking about a frame
-
-For each new frame, release the decoder workspace before running the encoder. This example assumes each status check succeeds. For text-only chat, start at `SystemPrompt()` and omit `VisionPrompt()`.
-
-```cpp
-const char* systemPrompt = "You are a helpful assistant";
-llm.Reset();
-vision.Prepare();
-vision.RunUntilCompletion();
-encoder.Reset();
-
-llm.SystemPrompt(systemPrompt);
-llm.VisionPrompt(&tokens);
-llm.UserPrompt("What do you see?");
-chat.Prepare();
-chat.RunUntilCompletion();
-std::string answer = llm.m_output;
-llm.Clear();
-```
-
-Submit the prompts in order without running the graph between them. `SystemPrompt()` supplies initial instructions. `VisionPrompt()` borrows the tensor. When activated, it replaces the previous image and dialogue while preserving the system prompt. Keep the tensor unchanged through the first reply. Only `UserPrompt()` requests an answer.
-
-The first question processes the image tokens. After `llm.Clear()`, repeat the steps from `UserPrompt()` onward to ask another independent question about the same frame. The decoder reuses the cached image tokens.
-
-| Method | What it keeps |
-| --- | --- |
-| `llm.Clear()` | Keeps working memory and the completed system and image entries in the key/value (KV) cache. Discards dialogue, queued prompts, staged input and unread output. |
-| `llm.Reset()` | Keeps weights and tokenizer. Frees working memory and clears all context. Submit `SystemPrompt()` again before resuming. |
-| `llm.Close()` | Releases the model, tokenizer and working memory. |
-
-### 3.9 Graph::Abort()
+#### 2.4.4 Cancelling a running graph
 
 For interactive use, replace `RunUntilCompletion()` with repeated calls to `Run(40)` while the result is `ZtaStatusPending`. Check for cancellation between calls. To stream a reply, read and clear `llm.m_output` after each call, including the final call. Use `llm.SetConsoleOutput(false)` if the application prints the text itself.
 
@@ -827,143 +554,421 @@ If cancellation interrupted the initial prompt processing, resubmit any system o
 // Cancel image encoding after llm.Reset() and resume text chat.
 vision.Abort();
 encoder.Reset();
-llm.SystemPrompt(systemPrompt);
+llm.SystemPrompt("You are a helpful assistant");
 ```
 
 Discard incomplete image output. Call `Prepare()` before the next run. The graph still contains its nodes.
 
-<a id="4-ai-stack"></a>
+<a id="3-vision-stack"></a>
 
-## 4. AI models and deployment
+## 3. Graph nodes
 
-### 4.1 Choose the model files
+Use the same [graph lifecycle](#24-graph) for every node. Create the nodes, add them in execution order and check `Graph::Verify()`. Call `Prepare()` before each run. Read the results after the graph completes. Keep the node and tensor objects alive for the lifetime of the graph.
 
-The stock detector already includes the 320 × 320 YOLOv10n model. To use it, skip to [Install and verify](#45-install-and-verify-models). Build other models once on the host. The same files work in C++ and MicroPython. Run the commands from the repository root (`cd ~/ztachip` in the Ubuntu VM) with Python 3.12. If you already have older weights, see [Upgrade existing models](#44-upgrade-existing-models).
+Where a constructor and `Create()` accept the same arguments, choose either the constructor or a default constructor followed by `Create()`. Check each `ZtaStatus` return for `ZtaStatusOk` before continuing. Image dimensions below use `C` for channels, `H` for height and `W` for width. Planar tensors use `TensorFormatSplit`.
 
-| Task | Build instructions | PC simulator | Gen1 FPGA |
-| --- | --- | --- | --- |
-| Object detection | [YOLOv10n](#42-create-a-yolov10n-model) | `SW/fs/Y10N.ZUF` | `Y10N.ZUF` embedded in the ELF |
-| Text generation | [SmolVLM2 text](#43-create-smolvlm2-models) | `TEXT_SIM_PC.ZUF` | `TEXT_ZTA.ZUF` |
-| Image encoding | [SmolVLM2 vision](#43-create-smolvlm2-models) | `VISION_SIM_PC.ZUF` | `VISION_ZTA_Z.ZUF` |
-| Existing TensorFlow Lite classification | [TfliteNn](#48-tflitenn) | Original `.tflite` file | Original `.tflite` file |
+### 3.1 GraphNodeCanny
 
-The visual chatbot uses both SmolVLM2 files for its platform. Text-only inference uses the text file. Object detection needs only the YOLO file. TensorFlow Lite models load directly without a ZUF conversion.
+[GraphNodeCanny](../SW/apps/canny/canny.h) finds edges by comparing gradient magnitudes with two thresholds.
 
-### 4.2 Create a YOLOv10n model
+#### 3.1.1 Class interface
 
-**Prepare the converter and weights.** The [converter](../SW/apps/yolo/models/convert.py) checks the exact ONNX export below. Use the pinned revision so the graph and detection heads match.
-
-```sh
-python3.12 -m venv .venv-yolo
-.venv-yolo/bin/python -m pip install -r SW/apps/yolo/models/requirements.txt
-REV=57657320425ee34056408a57ad9d29c4d4815bd8
-curl -fL "https://huggingface.co/onnx-community/yolov10n/resolve/$REV/onnx/model.onnx" -o y10n.onnx
+```cpp
+GraphNodeCanny(TENSOR *input, TENSOR *output);
+ZtaStatus Create(TENSOR *input, TENSOR *output);
+void SetThreshold(int _loThreshold, int _hiThreshold);
+void GetThreshold(int *_loThreshold, int *_hiThreshold);
 ```
 
-**Choose calibration images.** Place representative PNG, JPEG or BMP images in `calibration/`. The converter uses the first 64 images in sorted path order, or all images if fewer are available. To reproduce the sample setup instead, download COCO128 and use `coco128/images/train2017` as the image directory.
+#### 3.1.2 Input parameters
 
-```sh
-curl -fL https://github.com/ultralytics/assets/releases/download/v0.0.0/coco128.zip -o coco128.zip
-unzip -q coco128.zip
-```
-
-**Build and check the model.** The example uses COCO128. Set `IMAGES=calibration` for your own images. Start with `SIZE=320` on Gen1. Change it to `256` or `640` and rerun this block to build another size.
-
-```sh
-IMAGES=coco128/images/train2017
-SIZE=320
-OUT="models/$SIZE/Y10N.ZUF"
-mkdir -p "models/$SIZE"
-.venv-yolo/bin/python SW/apps/yolo/models/convert.py y10n.onnx "$IMAGES" --size "$SIZE" --count 64 -o "$OUT"
-.venv-yolo/bin/python SW/apps/yolo/models/check_quant.py "$OUT"
-python3 tools/zuf/zuf.py "$OUT" --expect YOLOv10 detection
-```
-
-Use `models/320/Y10N.ZUF` for either PC or FPGA at 320 × 320. Each file holds one resolution. Follow [the installation steps](#45-install-and-verify-models) to switch models. The three sizes use the same nano architecture. See the [YOLO model tools](../SW/apps/yolo/models/README.md) for evaluation on separate images.
-
-### 4.3 Create SmolVLM2 models
-
-**Prepare the generator.** The [SmolVLM2 generator](../SW/apps/llm/models/generate_zuf.py) downloads the pinned `HuggingFaceTB/SmolVLM2-256M-Video-Instruct` checkpoint on first use. For a local copy, add `--checkpoint /path/to/checkpoint` to the generation command. The directory must contain the checkpoint’s safetensors and JSON files.
-
-```sh
-python3.12 -m venv .venv-smol
-.venv-smol/bin/python -m pip install -r SW/apps/llm/models/requirements.txt
-```
-
-Run the block for your platform. **Each command builds both components** from one checkpoint. The text file includes the tokenizer. The vision file includes the projector. Use a fresh output directory for each build.
-
-**Gen1 FPGA** uses weights packed for PCORE.
-
-```sh
-.venv-smol/bin/python SW/apps/llm/models/generate_zuf.py --target zta --out-dir models/board --verify-known
-python3 tools/zuf/zuf.py models/board/TEXT_ZTA.ZUF --expect SmolVLM2 text
-python3 tools/zuf/zuf.py models/board/VISION_ZTA_Z.ZUF --expect SmolVLM2 vision
-```
-
-**PC simulation** uses row-major weights. Generate the PC pair separately even if you already have the FPGA files.
-
-```sh
-.venv-smol/bin/python SW/apps/llm/models/generate_zuf.py --target sim_pc --out-dir models/pc --verify-known
-python3 tools/zuf/zuf.py models/pc/TEXT_SIM_PC.ZUF --expect SmolVLM2 text
-python3 tools/zuf/zuf.py models/pc/VISION_SIM_PC.ZUF --expect SmolVLM2 vision
-```
-
-The commands use the default INT8 token embeddings and disable FP16 subnormals. `--verify-known` checks the exported records against the saved hashes for that target. Look for `"requested_comparisons_passed": true` in `build_report.json` in the output directory. Keep this report on the host. See the [SmolVLM2 options](../SW/apps/llm/models/README.md) for other configurations.
-
-### 4.4 Upgrade existing models
-
-Keep a copy of the original ELF and weights together. The following commands take the released packed `Y10N.ZTA` version 3 and the earlier layout-marked SmolVLM2-256M files from `old/`. Run the commands for the models you own. These migration tools use the Python standard library and write new files.
-
-```sh
-mkdir -p models/upgrade
-python3 SW/apps/yolo/models/yolo_format.py old/Y10N.ZTA models/upgrade/Y10N.ZUF
-python3 SW/apps/llm/models/upgrade_zuf.py old/TEXT_ZTA.ZUF models/upgrade/TEXT_ZTA.ZUF
-python3 SW/apps/llm/models/upgrade_zuf.py old/VISION_ZTA_Z.ZUF models/upgrade/VISION_ZTA_Z.ZUF
-```
-
-For row-major files, run `upgrade_zuf.py` once per `*_SIM_PC.ZUF` input and keep the corresponding PC names. The tool verifies each original payload. It preserves the layout. If the original schema or layout is unsupported, regenerate from the checkpoint. Never add a model label by hand.
-
-### 4.5 Install and verify models
-
-The [inspector](../tools/zuf/zuf.py) commands above check `model.name` and `model.component`. Add `--list` to inspect the records. The [runtime](../SW/base/zuf.cpp) checks the identity when opening a file. Each application also checks its required layout and schema. Renaming a file leaves its layout unchanged.
-
-**YOLOv10n on FPGA.** The bare-metal and MicroPython builds embed `SW/fs/Y10N.ZUF`. The detector reads the weights in place through newlib. To open the camera demo immediately and skip the chatbot at startup, run
-
-```sh
-make rebuild TARGET=fpga MODE=bare-metal DEBUG=no EXTRA_CFLAGS=-DZTA_YOLO_FIRST
-make run TARGET=fpga MODE=bare-metal DEBUG=no EXTRA_CFLAGS=-DZTA_YOLO_FIRST
-```
-
-UART prints `Loading embedded model file Y10N.ZUF`. The detector works without a TFTP server. To use a different resolution, replace `SW/fs/Y10N.ZUF` with your converted file, rebuild the selected application and load the new ELF. The standalone kernel test uses its own fixtures.
-
-**PC simulator.** The demo reads `SW/fs/Y10N.ZUF` by default. To try another resolution, set `ZTA_MODELS` to an absolute directory containing your alternate `Y10N.ZUF`. Start the detector with
-
-```sh
-ZTA_YOLO_FIRST=1 make run TARGET=pc-sim MODE=bare-metal
-```
-
-**SmolVLM2.** On FPGA, put the required text and vision files in the TFTP root at `10.10.10.10`. On PC use `ZTA_MODELS="$PWD/models/pc"`. The PC HAL translates the board’s SmolVLM2 filenames to the PC filenames.
-
-The default bare-metal demo starts with VLM Chatbot. If a model fails to load, the display names the file. For the original `VLM_SUPPORT` release, [upgrade both files](#44-upgrade-existing-models) before serving them. Press `R` over UART or in the simulator window to retry. A board button or `F1` opens the four camera views. The upper-right heading shows `YOLOv10n -- ms` until the first pass completes. Detection boxes appear in the upper-left tile.
-
-| Symptom | Action |
+| Name | Description |
 | --- | --- |
-| Cannot read the header | For YOLO check `SW/fs/Y10N.ZUF` and rebuild the FPGA application. For SmolVLM2 check the PC model directory or the board’s TFTP service. |
-| Missing or invalid identity | Upgrade or regenerate the old file. |
-| Expected one model or component, got another | Inspect the file at that path and replace it with the right component. |
-| Identity passes but the node rejects the file | Check the target layout, YOLO variant and schema. Restore a complete file if the copy was interrupted. |
-| Graph verification fails | For YOLO use planar UINT8 RGB and resize to the side reported by the loaded detector. |
+| `input` | UINT8 monochrome image of shape `[1, H, W]` with object type `TensorObjTypeMonochromeSingleChannel`. |
+| `_loThreshold` in `SetThreshold` | Lower gradient threshold. The default is 81. |
+| `_hiThreshold` in `SetThreshold` | Upper gradient threshold. The default is 163. |
 
-### 4.6 Run YOLOv10n from C++
+#### 3.1.3 Output parameters
 
-The [camera demo](../SW/src/vision_ai.cpp) uses [GraphNodeYolo](../SW/apps/yolo/yolo.h) in both full-screen and four-panel views. Create the detector first to read its resolution. Add the resize node first in execution order. In this example `rgb` is a planar RGB UINT8 tensor populated by [GraphNodeColorAndReshape](#32-graphnodecolorandreshape). Keep the graph, nodes and tensors alive across frames.
+| Name | Description |
+| --- | --- |
+| `output` | UINT8 edge map of shape `[1, H, W]` with one monochrome channel. |
+| `_loThreshold`, `_hiThreshold` in `GetThreshold` | Pointers that receive the current thresholds. |
+
+### 3.2 GraphNodeColorAndReshape
+
+[GraphNodeColorAndReshape](../SW/apps/color/color.h) copies a source rectangle into a destination image and converts the color order, layout and data type. Use [GraphNodeResize](#36-graphnoderesize) for scaling.
+
+#### 3.2.1 Class interface
+
+```cpp
+GraphNodeColorAndReshape(TENSOR *input, TENSOR *output,
+    TensorObjType _dstColorSpace, TensorFormat _dstFormat, TensorDataType _dstDataType,
+    int clip_x=0, int clip_y=0, int clip_w=0, int clip_h=0,
+    int dst_x=0, int dst_y=0, int dst_w=0, int dst_h=0);
+ZtaStatus Create(TENSOR *input, TENSOR *output,
+    TensorObjType dstColorSpace, TensorFormat _dstFormat, TensorDataType _dstDataType,
+    int clip_x=0, int clip_y=0, int clip_w=0, int clip_h=0,
+    int dst_x=0, int dst_y=0, int dst_w=0, int dst_h=0);
+```
+
+#### 3.2.2 Input parameters
+
+| Name | Description |
+| --- | --- |
+| `input` | UINT8 RGB, BGR or monochrome image. Packed YUYV input uses one channel of 16-bit values and requires RGB or BGR output. |
+| `dstColorSpace` | Output object type. Choose RGB, BGR, three-channel monochrome or single-channel monochrome. |
+| `_dstFormat` | Planar or interleaved storage. Single-channel output always uses `TensorFormatSplit`. |
+| `_dstDataType` | Use `TensorDataTypeUint8` for the detector or `TensorDataTypeInt8` for the vision encoder. |
+| `clip_x`, `clip_y` | Upper-left pixel of the source rectangle. |
+| `clip_w`, `clip_h` | Source rectangle size. Zero selects the corresponding input dimension. |
+| `dst_x`, `dst_y` | Upper-left pixel at which to place the rectangle in the output. |
+| `dst_w`, `dst_h` | Output canvas dimensions. Zero selects the corresponding clip dimension. |
+
+#### 3.2.3 Output parameters
+
+| Name | Description |
+| --- | --- |
+| `output` | Image of shape `[C, dst_h, dst_w]`. Single-channel monochrome uses `C = 1`. The other supported output types use `C = 3`. |
+
+### 3.3 GraphNodeGaussian
+
+[GraphNodeGaussian](../SW/apps/gaussian/gaussian.h) smooths an image with a Gaussian filter.
+
+#### 3.3.1 Class interface
+
+```cpp
+GraphNodeGaussian(TENSOR *input, TENSOR *output);
+ZtaStatus Create(TENSOR *input, TENSOR *output);
+void SetSigma(float _sigma);
+float GetSigma();
+```
+
+#### 3.3.2 Input parameters
+
+| Name | Description |
+| --- | --- |
+| `input` | Planar UINT8 image of shape `[C, H, W]`. |
+| `_sigma` | Standard deviation of the Gaussian filter. The initial value is approximately 0.841. |
+
+#### 3.3.3 Output parameters
+
+| Name | Description |
+| --- | --- |
+| `output` | Planar UINT8 image with the same dimensions and object type as `input`. |
+| `GetSigma()` | Current standard deviation. |
+
+### 3.4 GraphNodeHarris
+
+[GraphNodeHarris](../SW/apps/harris/harris.h) computes a corner response for each pixel.
+
+#### 3.4.1 Class interface
+
+```cpp
+GraphNodeHarris(TENSOR *input, TENSOR *output);
+ZtaStatus Create(TENSOR *input, TENSOR *output);
+```
+
+#### 3.4.2 Input parameters
+
+| Name | Description |
+| --- | --- |
+| `input` | UINT8 monochrome image of shape `[1, H, W]` with object type `TensorObjTypeMonochromeSingleChannel`. |
+
+#### 3.4.3 Output parameters
+
+| Name | Description |
+| --- | --- |
+| `output` | INT16 corner scores of shape `[H, W]`. A zero indicates no detected corner at that location. |
+
+### 3.5 GraphNodeOpticalFlow
+
+[GraphNodeOpticalFlow](../SW/apps/of/of.h) estimates motion between consecutive images. The node alternates between two frame buffers. Write each new frame through the current input tensor and use the results from the second frame onward.
+
+#### 3.5.1 Class interface
+
+```cpp
+GraphNodeOpticalFlow(TENSOR *input1, TENSOR *x_gradient,
+    TENSOR *y_gradient, TENSOR *t_gradient, TENSOR *x_vect,
+    TENSOR *y_vect, TENSOR *display);
+ZtaStatus Create(TENSOR *input1, TENSOR *x_gradient,
+    TENSOR *y_gradient, TENSOR *t_gradient, TENSOR *x_vect,
+    TENSOR *y_vect, TENSOR *display);
+```
+
+#### 3.5.2 Input parameters
+
+| Name | Description |
+| --- | --- |
+| `input1` | Current single-channel UINT8 monochrome frame, shape `[1, H, W]`. The node retains the previous frame. |
+
+#### 3.5.3 Output parameters
+
+| Name | Description |
+| --- | --- |
+| `x_gradient`, `y_gradient` | Horizontal and vertical spatial gradients, each INT16 `[H, W]`. |
+| `t_gradient` | Temporal gradient, INT16 `[H, W]`. |
+| `x_vect`, `y_vect` | Horizontal and vertical motion components, each INT16 `[H, W]`. |
+| `display` | Required output tensor for the planar UINT8 RGB motion image `[3, H, W]`. Pass a valid tensor even when the application only uses the vectors. |
+
+### 3.6 GraphNodeResize
+
+[GraphNodeResize](../SW/apps/resize/resize.h) resamples each image channel to the requested width and height.
+
+#### 3.6.1 Class interface
+
+```cpp
+GraphNodeResize(TENSOR *input, TENSOR *output, int w, int h);
+ZtaStatus Create(TENSOR *input, TENSOR *output, int w, int h);
+```
+
+#### 3.6.2 Input parameters
+
+| Name | Description |
+| --- | --- |
+| `input` | Planar UINT8 image of shape `[C, H, W]`. |
+| `w`, `h` | Positive output width and height in pixels. For a square detector, use its `Size()` for both values. |
+
+#### 3.6.3 Output parameters
+
+| Name | Description |
+| --- | --- |
+| `output` | Planar UINT8 image of shape `[C, h, w]` with the original object type. `Verify()` checks that the scaling ratio fits the kernel. |
+
+### 3.7 GraphNodeVisionEncoder
+
+[GraphNodeVisionEncoder](../SW/apps/llm/vision_encoder.h) converts one SmolVLM2 frame into image tokens for [GraphNodeLLM](#38-graphnodellm). It divides the image into 16 × 16 patches and combines each 4 × 4 group of processed patches into one vector.
+
+#### 3.7.1 Class interface
+
+```cpp
+ZtaStatus Create(TENSOR *image, TENSOR *visionTokens,
+                 int imageWidth=512, int imageHeight=512);
+ZtaStatus Open(const char *checkpoint);
+void Clear();
+void Reset();
+void Close();
+```
+
+#### 3.7.2 Input parameters
+
+| Name | Description |
+| --- | --- |
+| `image` | Planar INT8 RGB tensor `[3, imageHeight, imageWidth]`. Set each channel to `max(-127, pixel - 128)`. [GraphNodeColorAndReshape](#32-graphnodecolorandreshape) can prepare the input. |
+| `imageWidth`, `imageHeight` | Both 512 or both 256. Choose them before `Open()`. Close the model before changing the dimensions. |
+| `checkpoint` | Model ID `"SMOLVLM2"`. [Prepare the files](#41-choose-the-model-files) before opening the model. |
+
+#### 3.7.3 Output parameters
+
+| Name | Description |
+| --- | --- |
+| `visionTokens` | Caller-owned FP32 tensor. A 512 × 512 image produces `[64, 576]`. A 256 × 256 image produces `[16, 576]`. `Verify()` allocates missing storage or checks the existing buffer. |
+| `Create()`, `Open()` | Check for `ZtaStatusOk` after binding the tensors and again after loading the weights. |
+
+#### 3.7.4 Encode a frame
+
+```cpp
+// image is a preprocessed 512 x 512 frame.
+TENSOR tokens;
+GraphNodeVisionEncoder encoder;
+Graph vision;
+if (encoder.Create(&image, &tokens) != ZtaStatusOk) return ZtaStatusFail;
+if (encoder.Open("SMOLVLM2") != ZtaStatusOk) return ZtaStatusFail;
+vision.Add(&encoder);
+if (vision.Verify() != ZtaStatusOk) return ZtaStatusFail;
+```
+
+Read the tokens after successful graph completion. `Clear()` rewinds execution. `Reset()` releases the working memory while keeping the model and output tokens. `Close()` also unloads the model. See the [two-graph example](#384-asking-about-a-frame) for the execution sequence.
+
+### 3.8 GraphNodeLLM
+
+[GraphNodeLLM](../SW/apps/llm/llm.h) generates text from a user prompt. Optional image tokens come from [GraphNodeVisionEncoder](#37-graphnodevisionencoder).
+
+#### 3.8.1 Class interface
+
+```cpp
+ZtaStatus Create();
+ZtaStatus Open(const char *checkpoint_path);
+ZtaStatus SystemPrompt(const char *text);
+ZtaStatus VisionPrompt(TENSOR *visionTokens);
+ZtaStatus UserPrompt(const char *text);
+ZtaStatus SetSamplingPolicyGreedy(int maxTokenResponse);
+ZtaStatus SetSamplingPolicy(float temperature, float p, float min_p,
+                            int k, int maxTokenResponse);
+void SetConsoleOutput(bool enabled);
+void Clear();
+void Reset();
+void Close();
+```
+
+#### 3.8.2 Input parameters
+
+| Name | Description |
+| --- | --- |
+| `checkpoint_path` | Model ID `"SMOLVLM2"`. The encoder and decoder share one loaded file. |
+| `text` in `SystemPrompt` | Initial instructions. This prompt does not request an answer. |
+| `visionTokens` | Optional planar FP32 tensor `[V, 576]` from the encoder. Keep the tensor and its buffer valid through the first answer. |
+| `text` in `UserPrompt` | The question or instruction that requests a reply. |
+| `maxTokenResponse` | Maximum number of response tokens. Greedy sampling chooses the highest-scoring token at each step. |
+| `temperature`, `p`, `min_p`, `k` | Sampling temperature, cumulative probability, minimum probability and candidate count. Use positive temperature, `p` between 0 and 1 and `k` between 1 and 100. |
+| `enabled` | Set to `false` if the application displays generated text itself. |
+
+#### 3.8.3 Output parameters
+
+| Name | Description |
+| --- | --- |
+| `m_output` | Generated text as a `std::string`. Copy or consume it before calling `Clear()`. For streaming, consume and clear the string after each `Run()`, including the last. |
+| `ZtaStatus` | Check each setup and prompt call for `ZtaStatusOk` before continuing. The graph produces the reply during execution. |
+
+<a id="381-asking-about-a-frame"></a>
+
+#### 3.8.4 Asking about a frame
+
+Create the language graph once. The example uses `vision`, `encoder` and `tokens` from [the encoder example](#374-encode-a-frame).
+
+```cpp
+GraphNodeLLM llm;
+Graph chat;
+if (llm.Create() != ZtaStatusOk) return ZtaStatusFail;
+if (llm.Open("SMOLVLM2") != ZtaStatusOk) return ZtaStatusFail;
+if (llm.SetSamplingPolicyGreedy(40) != ZtaStatusOk) return ZtaStatusFail;
+chat.Add(&llm);
+if (chat.Verify() != ZtaStatusOk) return ZtaStatusFail;
+```
+
+For each new frame, release the decoder workspace before running the encoder. This lets the two nodes reuse memory. For text-only chat, start with `SystemPrompt()` and omit `VisionPrompt()`.
+
+```cpp
+llm.Reset();
+if (vision.Prepare() != ZtaStatusOk) return ZtaStatusFail;
+if (vision.RunUntilCompletion() != ZtaStatusOk) return ZtaStatusFail;
+encoder.Reset();
+
+if (llm.SystemPrompt("You are a helpful assistant") != ZtaStatusOk) return ZtaStatusFail;
+if (llm.VisionPrompt(&tokens) != ZtaStatusOk) return ZtaStatusFail;
+if (llm.UserPrompt("What do you see?") != ZtaStatusOk) return ZtaStatusFail;
+if (chat.Prepare() != ZtaStatusOk) return ZtaStatusFail;
+if (chat.RunUntilCompletion() != ZtaStatusOk) return ZtaStatusFail;
+std::string answer = llm.m_output;
+llm.Clear();
+```
+
+Submit the prompts in order before running the graph. A new `VisionPrompt()` replaces the previous image and dialogue while preserving the system prompt. To ask an independent question about the same image after `Clear()`, resume at `UserPrompt()`.
+
+| Method | Effect |
+| --- | --- |
+| `Clear()` | Keeps working memory and the completed system and image entries in the key/value cache. Discards dialogue, queued prompts, staged input and unread output. |
+| `Reset()` | Keeps weights and tokenizer. Frees working memory and clears context. Submit the system prompt again. |
+| `Close()` | Releases the model, tokenizer and working memory. |
+
+### 3.9 GraphNodeEqualize
+
+[GraphNodeEqualize](../SW/apps/equalize/equalize.h) adjusts contrast using the histogram of the previous frame. The first run collects the histogram. Set a custom contrast after verification.
+
+#### 3.9.1 Class interface
+
+```cpp
+GraphNodeEqualize(TENSOR *input, TENSOR *output);
+ZtaStatus Create(TENSOR *input, TENSOR *output);
+void SetContrast(float _contrast);
+float GetContrast();
+```
+
+#### 3.9.2 Input parameters
+
+| Name | Description |
+| --- | --- |
+| `input` | Planar UINT8 image of shape `[C, H, W]`. |
+| `_contrast` | Histogram clipping factor. `Verify()` sets it to 2.0. Use zero to disable the correction. |
+
+#### 3.9.3 Output parameters
+
+| Name | Description |
+| --- | --- |
+| `output` | Planar UINT8 image with the same dimensions and object type as `input`. |
+| `GetContrast()` | Current clipping factor. |
+
+### 3.10 GraphNodeCNN
+
+[GraphNodeCNN](../SW/apps/cnn/cnn.h) is the abstract base class for CNN nodes. It validates the graph, maps the weights, allocates the workspace and runs the operators. Use a concrete node such as [GraphNodeYolo](#311-graphnodeyolo) in an application.
+
+#### 3.10.1 Class interface
+
+```cpp
+int Size() const;
+// Protected interface for a derived node
+ZtaStatus Load(TENSOR *input, const char *id, const char *name,
+               const char *component, uint32_t maxBytes);
+virtual bool ReadMetadata(cnn::Model &m);
+virtual bool Configure(cnn::Model &m);
+virtual ZtaStatus RunCustom(int queue, unsigned layer, unsigned step);
+virtual void Decode(int queue) = 0;
+```
+
+#### 3.10.2 Input parameters
+
+| Name | Description |
+| --- | --- |
+| `input` | Planar RGB UINT8 tensor. By verification its shape must be `[3, Size(), Size()]`. |
+| `id` | Uppercase model folder name without a path or file extension. |
+| `name`, `component` | Expected ZUF family and component. The derived node supplies these in its `Create()` method. |
+| `maxBytes` | Upper bound on the model file size in bytes. |
+| `m` | Shared model state. Read the metadata and check the output tensors and supported operators before allocation. |
+| `queue`, `layer`, `step` | Execution queue, operator index and current slice of a custom operation. |
+
+#### 3.10.3 Output parameters
+
+| Name | Description |
+| --- | --- |
+| `Load()` | Returns `ZtaStatusOk` when the validated model is ready. A failed load can be retried. |
+| `Size()` | Side length in pixels, or zero before loading. |
+| `Decode()` | The derived node reads the live output tensors and publishes the result in its own interface. |
+
+### 3.11 GraphNodeYolo
+
+[GraphNodeYolo](../SW/apps/cnn/yolo.h) detects objects with YOLOv10n. It supplies the expected `YOLOv10/detection` identity, validates the detection heads, runs YOLO attention and decodes boxes. MicroPython exposes this node as [GraphNodeObjectDetection](../micropython/MicropythonUserGuide.md#128-graphnodeobjectdetectioninput).
+
+#### 3.11.1 Class interface
+
+```cpp
+ZtaStatus Create(TENSOR *input, const char *id = "YOLOV10");
+int Size() const;
+int Count() const;
+const Detection &Result(int i) const;
+static const char *Label(int id);
+```
+
+#### 3.11.2 Input parameters
+
+| Name | Description |
+| --- | --- |
+| `input` | Planar RGB UINT8 image `[3, Size(), Size()]`. A resize node can populate this tensor before detection. |
+| `id` in `Create` | Model ID. The default `"YOLOV10"` selects the [YOLOv10n file](#42-create-a-yolov10n-model). |
+| `i` | Zero-based result index. Use `0 <= i < Count()`. |
+| `id` in `Label` | Class number from a detection. |
+
+#### 3.11.3 Output parameters
+
+| Name | Description |
+| --- | --- |
+| `Create()` | Returns `ZtaStatusOk` when the selected model passes the detector checks. |
+| `Size()` | Model input width and height, in pixels. The default model uses 320. |
+| `Count()` | Number of detections after a completed frame, from zero to four. |
+| `Result(i)` | Reference to a detection with class `id`, confidence `score` and normalized corners `x1, y1, x2, y2`. Copy the result before the next frame if needed. |
+| `Label(id)` | COCO class name. |
+
+<a id="46-run-yolov10n-from-c"></a>
+
+#### 3.11.4 Run the detector
+
+The [camera demo](../SW/src/vision_ai.cpp) creates the detector first to read its resolution. Add the resize node first in execution order. In this example `rgb` is a planar RGB UINT8 tensor from [GraphNodeColorAndReshape](#32-graphnodecolorandreshape).
 
 ```cpp
 TENSOR input;
 GraphNodeResize resize;
 GraphNodeYolo detector;
 Graph graph;
-if (detector.Create(&input) != ZtaStatusOk) return ZtaStatusFail;
+if (detector.Create(&input, "YOLOV10") != ZtaStatusOk) return ZtaStatusFail;
 int side = detector.Size();
 if (resize.Create(&rgb, &input, side, side) != ZtaStatusOk) return ZtaStatusFail;
 graph.Add(&resize);
@@ -979,42 +984,141 @@ for (int i = 0; i < detector.Count(); ++i) {
 }
 ```
 
-Read up to four COCO detections after the graph completes. Each box contains normalized `x1, y1, x2, y2` coordinates and a score. Multiply x by the display width and y by its height, then clip to valid pixels. The one-to-one head already selects detections without a separate NMS stage. For time-sliced display updates, use the scheduler in the camera demo. See [MicroPython detection](../micropython/MicropythonUserGuide.md#128-graphnodeobjectdetectioninput) for the Python tuple format.
+Multiply each x coordinate by the display width and each y coordinate by its height, then clip to valid pixels. The one-to-one detection head needs no separate non-maximum suppression step.
 
-### 4.7 Add a model family
+### 3.12 NeuralNet
 
-1. Define an exact family name, component and schema. Specify shapes, quantization, byte order, alignment and which layouts the PC and board accept.
-2. Put calibration and model-specific conversion under `SW/apps/<app>/models/`. Use [zuf.py](../tools/zuf/README.md) to write the shared container. Keep model-specific operators out of the file reader.
-3. In the graph node call `ZUF::Open` with the expected identity. Check every required key, type, count and byte range before giving pointers to the accelerator. Keep the file open until the last job is complete.
-4. Compare the PC reference with the source model on the same inputs. Test a wrong family and component. Verify accelerated kernels in Verilator, then measure the full camera graph on the target.
+[NeuralNet](../SW/apps/nn/nn.h) is the graph node base for the existing [TfliteNn](#313-tflitenn) loader. A loader binds the tensors before it creates the network layers.
 
-<a id="41-tflitenn"></a>
+#### 3.12.1 Class interface
 
-### 4.8 TfliteNn
+```cpp
+ZtaStatus LoadBegin(TENSOR *input, std::vector<TENSOR *> &_output);
+ZtaStatus LoadEnd();
+bool IsRunning();
+ZtaStatus Unload();
+```
 
-Use this node for existing TensorFlow Lite graphs such as image classification. The supported operators include convolution, depthwise convolution, fully connected, add, concatenation, logistic, object detection, average pooling, reshape and ReLU. The current object detection demos use [YOLOv10n](#42-create-a-yolov10n-model).
-
-#### 4.8.1 ZtaStatus Create(const char *fname,TENSOR *_input, int numOutput,...)
-
-Load a TensorFlowLite model and prepare for inferencing.
-
-Input
+#### 3.12.2 Input parameters
 
 | Name | Description |
 | --- | --- |
-| fname | TensorFlow Lite model filename ending in `.tflite`. |
-| _input | Input tensor to the model. |
-| numOutput | Number of output tensors expected. After this parameter, we expect numOutput numbers of tensors to follow |
+| `input` | Input tensor bound to the network. Its layout and size must match the loaded model. |
 
-Output:
+#### 3.12.3 Output parameters
 
-- ZtaStatusOk if successful
-- ZtaStatusFail otherwise.
+| Name | Description |
+| --- | --- |
+| `_output` | Vector of destination tensor pointers in model output order. Keep the tensor objects alive while the graph uses them. |
+| `LoadBegin()`, `LoadEnd()` | Status of binding and finishing network initialization. |
+| `IsRunning()` | True while the node has an active execution step. |
+| `Unload()` | Status of releasing the loaded network. |
 
-#### 4.8.2 ZtaStatus Load(const char *fname,TENSOR *_input, int numOutput,...)
+<a id="48-tflitenn"></a>
 
-Same as 2.7.1
+### 3.13 TfliteNn
 
-#### 4.8.3 ZtaStatus Unload()
+[TfliteNn](../SW/apps/nn/tf.h) runs supported existing TensorFlow Lite graphs. It accepts a TensorFlow Lite filename. The current detector uses [GraphNodeYolo](#311-graphnodeyolo).
 
-Unload and close the current TensorFlowLite model.
+#### 3.13.1 Class interface
+
+```cpp
+ZtaStatus Create(const char *fname, TENSOR *_input, int numOutput, ...);
+ZtaStatus Verify();
+ZtaStatus Unload();
+```
+
+#### 3.13.2 Input parameters
+
+| Name | Description |
+| --- | --- |
+| `fname` | Path to a readable `.tflite` file. |
+| `_input` | Input tensor matching the model. |
+| `numOutput` | Number of destination tensors that follow this argument. |
+
+#### 3.13.3 Output parameters
+
+| Name | Description |
+| --- | --- |
+| `...` | Exactly `numOutput` pointers of type `TENSOR *`, one for each output in model order. |
+| `Create()` | Status of recording the filename and tensor bindings. The graph reads the file during verification. |
+| `Verify()`, `Unload()` | Status of loading or releasing the model. |
+
+<a id="4-ai-stack"></a>
+<a id="4-ai-models-and-deployment"></a>
+
+## 4. Model files
+
+### 4.1 Choose the model files
+
+Each ZUF contains a model’s settings and weights. The installer prepares the converters. Use [ZTA Control → Model](GettingStarted.md#model-tab) to generate all models or select one from the list. **Terminal** reports progress and the final result.
+
+| Demo | Folder in `SW/models` | C++ and MicroPython ID | PC Sim file | FPGA file |
+| --- | --- | --- | --- | --- |
+| Object detection | [yolov10](#42-create-a-yolov10n-model) | `YOLOV10` | `YOLOV10.ZUF` | `YOLOV10.ZUF` |
+| Text and visual chat | [smolVLM2](#43-create-smolvlm2-models) | `SMOLVLM2` | `SMOLVLM2_PC.ZUF` | `SMOLVLM2.ZUF` |
+
+**Build from a terminal.** Run these commands to generate both models for both platforms.
+
+```sh
+cd ~/ztachip/SW/models
+make all
+```
+
+**PC Sim** reads each folder’s `generated/` directory directly. Leave **Copy to TFTP** unchecked. For a PC-only build, use `make all TARGET=pc-sim`.
+
+**FPGA** loads files from the TFTP server at `10.10.10.10`. In VS Code, check **Copy to TFTP** and choose the server folder before clicking **Generate**. To copy existing FPGA files without rebuilding, run the following in `SW/models` with your server folder.
+
+```sh
+make tftp MODEL=all TFTP_DIR="/path/to/tftp"
+```
+
+Use `make list-models` to see the exact folder names. For just one model, use `make MODEL=yolov10` or `make MODEL=smolVLM2`. Use the same `MODEL` value when copying. Pass the uppercase ID alone to the node.
+
+### 4.2 Create a YOLOv10n model
+
+```sh
+cd ~/ztachip/SW/models/yolov10
+make
+```
+
+The [converter](../SW/models/tools/cnn/README.md) downloads the pinned YOLOv10n ONNX export and COCO128 images, then calibrates and packs the model. The default is 320 × 320. Both targets use `generated/YOLOV10.ZUF`.
+
+- Choose `make SIZE=256`, `make SIZE=320` or `make SIZE=640` to replace the detector. Copy the new file to TFTP for FPGA.
+- Use `make check` to compare detections with ONNX Runtime on 64 images held out of calibration. This measures agreement with the source model.
+
+### 4.3 Create SmolVLM2 models
+
+```sh
+cd ~/ztachip/SW/models/smolVLM2
+make
+```
+
+The first build downloads about 1 GB. The encoder and language nodes share one file per platform. The FPGA uses packed weights and PC Sim needs row-major weights. Use `make TARGET=fpga` or `make TARGET=pc-sim` for a single platform.
+
+See the [Makefile](../SW/models/smolVLM2/Makefile) for options and the [converter guide](../SW/models/tools/vlm/README.md) for local checkpoints and validation reports.
+
+### 4.4 Upgrade existing models
+
+Regenerate with **Generate** or `make all`. If you need to reuse earlier weights offline, follow the [YOLOv10n migration](../SW/models/tools/cnn/README.md#older-images) or [SmolVLM2 migration](../SW/models/tools/vlm/README.md#upgrade-earlier-files). Renaming a file leaves its layout unchanged.
+
+### 4.5 Install and verify models
+
+Restart the app after updating the files. If a model is missing or incompatible, the serial console and display identify it. The bare-metal demo advances after eight seconds. MicroPython returns to the prompt.
+
+| What to check | Action |
+| --- | --- |
+| FPGA | Confirm the [FPGA files](#41-choose-the-model-files) are in the server folder. Check the requested filename in **ZTA Serial**. |
+| PC Sim | The simulator tries `ID_PC.ZUF` first, then `ID.ZUF` if absent. Check `SW/models/<folder>/generated/` or the directory specified by `ZTA_MODELS`. |
+| Wrong model or layout | Regenerate the selected model for the target. Copy it again for FPGA. The [ZUF inspector](../tools/zuf/README.md) shows the model identity. |
+| Graph verification fails | Check the input type, dimensions and layout in the [node reference](#3-graph-nodes). |
+
+<a id="47-add-a-model-family"></a>
+
+### 4.6 Add a model
+
+- Choose a unique folder name in `SW/models` using up to 63 letters, digits, underscores or hyphens. Names must also be unique in uppercase. Reserve `all`, `tool`, `tools` and the `_PC` suffix.
+- Give the folder a `Makefile` with a default build target. Write `generated/ID.ZUF` and, for a separate PC layout, `generated/ID_PC.ZUF`. Both [Make](../SW/models/Makefile) and the Model tab discover the folder automatically.
+- Reuse a converter in `SW/models/tools` when possible. For a new converter family, put its Python dependencies in the family’s `requirements.txt`. Use [zuf.py](../tools/zuf/README.md) to store the model name, component, schema, shapes and quantization settings.
+- For a CNN, add a header and source alongside [cnn.h](../SW/apps/cnn/cnn.h). Derive the new class from [GraphNodeCNN](#310-graphnodecnn). Its `Create()` selects the model and its `Decode()` interprets the outputs. Override `Configure()` to validate model-specific requirements and `RunCustom()` for extra operators. Both application builds find the new source automatically.
+- Check the PC output against the source model on the same inputs. Test a wrong identity and invalid layout. Verify accelerated kernels in Verilator before measuring the application on the board.

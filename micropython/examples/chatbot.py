@@ -1,7 +1,5 @@
 # Camera VLM / text LLM demo for the ztachip MicroPython runtime.
-# The two checkpoints actually used below are VISION_ZTA_Z.ZUF and TEXT_ZTA.ZUF;
-# make them available through the configured model-file loading mechanism
-# (for example, the board's TFTP download directory).
+# Both nodes share SMOLVLM2. The platform selects the appropriate ZUF.
 #
 # There are three independently scheduled graphs:
 #   graph:    camera -> color/layout copy -> display
@@ -79,11 +77,11 @@ graph=zta.Graph(n1)
 
 n3=zta.GraphNodeCopyAndTransform(tensorInput,t1,zta.COLOR,zta.PLANAR,zta.INT8,
                                  64,-16,512,512,0,0,512,512)
-n4=zta.GraphNodeVisionEncoder("VISION_ZTA_Z.ZUF",t1,t2)
+n4=zta.GraphNodeVisionEncoder("SMOLVLM2",t1,t2)
 graphVLM=zta.Graph(n3,n4)
 
-#n2=zta.GraphNodeLLM("TEXT_ZTA.ZUF",SYSTEM_PROMPT,0.6,0.9,0.05,40,40)
-n2=zta.GraphNodeLLM("TEXT_ZTA.ZUF",SYSTEM_PROMPT,0.0,0.0,0.0,0,80)
+#n2=zta.GraphNodeLLM("SMOLVLM2",SYSTEM_PROMPT,0.6,0.9,0.05,40,40)
+n2=zta.GraphNodeLLM("SMOLVLM2",SYSTEM_PROMPT,0.0,0.0,0.0,0,80)
 
 graphLLM=zta.Graph(n2)
 # The constructor has queued SystemPrompt. Wait for a question, then process

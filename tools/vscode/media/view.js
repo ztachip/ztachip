@@ -38,21 +38,66 @@ function runState(phase, percent) {
     if (state.dataset.phase !== phase) state.dataset.phase = phase;
     if (state.textContent !== label) text('runState', label);
 }
-function boardTab(open) {
-    show('properties', !open);
-    show('jtagPane', open);
-    $('projectTab').setAttribute('aria-selected', String(!open));
-    $('jtagTab').setAttribute('aria-selected', String(open));
-    if (open) post('jtag', { field: 'refresh' });
+const panes = { project: 'properties', jtag: 'jtagPane', model: 'modelPane' };
+let activeTab = 'project';
+function selectTab(id) {
+    activeTab = id;
+    for (const [tab, pane] of Object.entries(panes)) {
+        show(pane, tab === id);
+        $(tab + 'Tab').setAttribute('aria-selected', String(tab === id));
+        $(tab + 'Tab').tabIndex = tab === id ? 0 : -1;
+    }
+    if (id === 'jtag') post('jtag', { field: 'refresh' });
+    if (id === 'model') requestModels();
 }
-click('projectTab', () => boardTab(false));
-click('jtagTab', () => boardTab(true));
+for (const tab of Object.keys(panes)) click(tab + 'Tab', () => selectTab(tab));
 $('boardTabs').onkeydown = (event) => {
-    if (!['ArrowRight', 'ArrowLeft'].includes(event.key)) return;
-    const next = $('jtagPane').hidden;
-    boardTab(next);
-    $(next ? 'jtagTab' : 'projectTab').focus();
+    if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+    const tabs = Object.keys(panes).filter((tab) => !$(tab + 'Tab').hidden);
+    const offset = event.key === 'ArrowLeft' ? -1 : 1;
+    const next = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs.at(-1)
+        : tabs[(tabs.indexOf(activeTab) + offset + tabs.length) % tabs.length];
+    event.preventDefault();
+    selectTab(next);
+    $(next + 'Tab').focus();
 };
+selectTab('project');
+
+const directory = $('tftpDir'), tftp = $('tftp'), modelList = $('modelList');
+let modelRequest = 0, modelsReady = false;
+function enableGenerate() {
+    show('tftpFields', tftp.checked);
+    directory.disabled = $('browseTftp').disabled = tftp.disabled || !tftp.checked;
+    modelList.disabled = tftp.disabled || !modelsReady;
+    $('generate').disabled = modelList.disabled || (tftp.checked && !directory.value.trim());
+}
+function requestModels() {
+    modelsReady = false;
+    text('modelStatus', 'Reading model folders…');
+    enableGenerate();
+    post('listModels', { request: ++modelRequest });
+}
+function showModels(reply) {
+    if (reply.request !== modelRequest) return;
+    text('modelStatus', reply.error);
+    if (reply.error) {
+        modelList.replaceChildren();
+        return;
+    }
+    const ids = ['all', ...reply.names];
+    const selected = ids.includes(modelList.value) ? modelList.value : 'all';
+    options('modelList', ids, selected, { all: 'All models' });
+    // A size of one would switch the native list box to a drop-down.
+    modelList.size = Math.max(2, ids.length);
+    modelsReady = true;
+    enableGenerate();
+}
+directory.oninput = tftp.onchange = enableGenerate;
+directory.onchange = () => post('modelFolder', { value: directory.value });
+click('browseTftp', () => post('browseTftp'));
+click('generate', () => post('generate', {
+    model: modelList.value, value: tftp.checked ? directory.value : undefined,
+}));
 for (const field of ['refresh', 'browse', 'executable', 'bundled', 'defaults', 'test', 'log']) {
     click(field === 'refresh' ? 'rescan' : field, () => post('jtag', { field }));
 }
@@ -66,9 +111,11 @@ for (const id of ['endpoint', 'portNumber']) {
 }
 
 function updateBoard(b, locked) {
-    show('boardTabs', !!b);
-    show('propertiesTitle', !b);
-    if (!b) return boardTab(false);
+    show('jtagTab', !!b);
+    if (!b) {
+        if (activeTab === 'jtag') selectTab('project');
+        return;
+    }
     for (const el of $('jtagPane').querySelectorAll('button, input, select')) el.disabled = locked;
     for (const key of ['digilent', 'custom', 'external']) show(key + 'Options', b.profile === key);
     show('autoServer', b.profile !== 'external');
@@ -105,6 +152,14 @@ function updateBoard(b, locked) {
 }
 function update(m) {
     const locked = m.busy || m.building || !!m.panelAction || !m.selection;
+    show('boardTabs', !!m.selection);
+    show('propertiesTitle', !m.selection);
+    if (!m.selection) selectTab('project');
+    // Status updates must leave a path being typed intact.
+    if (document.activeElement !== directory) directory.value = m.tftpDir || '';
+    tftp.disabled = locked;
+    text('generate', m.panelAction === 'model' ? 'Generating…' : 'Generate');
+    enableGenerate();
     updateBoard(m.selection?.target === 'fpga' ? m.jtag : undefined, locked);
     const ending = m.panelAction === 'stop' || m.panelAction === 'restart';
     const phase = ending ? m.panelAction
@@ -137,6 +192,7 @@ function update(m) {
 for (const id of ['folder', 'build', 'rebuild', 'debug', 'run', 'continue', 'break', 'stop', 'restart']) click(id, () => post(id));
 window.addEventListener('message', ({ data }) => {
     if (data.type === 'state') update(data);
+    if (data.type === 'modelList') showModels(data);
     if (data.type === 'progress' && $('runState').dataset.phase === 'loading') runState('loading', data.percent);
 });
 update({});

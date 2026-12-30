@@ -46,20 +46,7 @@ Agree on the data layout, representative examples and acceptance criteria with t
 
 Use an x86-64 Linux worker. The project targets Ubuntu 22.04 or newer. Allow at least 6 GB for toolchain setup, plus space for packages, the checkout, builds and fixtures. Use a writable native Linux filesystem with executable files, a path without spaces, a writable `/tmp` and local TCP loopback. The simulator launches a local GDB server. Keep separate checkouts or worktrees for concurrent jobs because generated kernel files are shared within one checkout.
 
-On a new worker, install Git if necessary and obtain the project. If a job has already checked out a specific commit, keep that checkout.
-
-```bash
-sudo apt update
-sudo apt install git
-git clone https://github.com/ztachip/ztachip.git
-cd ztachip
-```
-
-**Machine setup requires an administrator.** Run the following once from a regular account on a new machine. The [installer](../install-toolchain.sh) requests approval for missing Ubuntu packages. A successful reinstall replaces the entire `/opt/ztachip` directory. Keep this step out of routine CI jobs.
-
-```bash
-sudo ./install-toolchain.sh
-```
+For a new development machine, follow [First install](GettingStarted.md#first-install). On a CI worker, keep the checkout selected by the job. Provision the toolchain once outside routine builds. A full installation replaces `/opt/ztachip`.
 
 For an unprivileged worker, provision the image in advance with the toolchain and OS dependencies. Use a regular user in containers. The installer checks for the invoking user and rejects a direct root session, including for `--check`. The tools include the RV32 compiler, GDB with its private Python runtime and a VexRiscv-capable OpenOCD. Make uses the [managed installation](../tools/toolchain.mk) under `/opt/ztachip/current` by default. If it was installed under a custom prefix, export `ZTA_TOOLCHAIN_HOME` pointing to the directory containing `current`. Keep the [pinned archives](../tools/toolchain/sources) available to the image build. The checkout supplies GHDL. The HW simulation build also needs Verilator and a host C++ compiler.
 
@@ -82,7 +69,7 @@ tools/ghdl/ghdl/bin/ghdl --version
 
 The tool check links RV32 C and C++, runs the Python-enabled GDB with the project commands, and checks OpenOCD driver support without connecting to a device. Look for `OpenOCD with VexRiscv and FTDI OK` and the active toolchain path. `make -s zta-gdb TARGET=fpga` prints the validated debugger path. Its target selection does not touch hardware.
 
-For a routine source update in a clean tracking clone, run `git pull --ff-only` and repeat the checks. Stop on a diverged branch. In CI, record the exact revision selected by the job instead. Check for stale `RISCV_PATH`, `RISCV_NAME`, `CROSS` or `GDB` overrides before replacing an installation. See [toolchain setup](../tools/toolchain/README.md) for other installation layouts.
+Use the [update procedure](GettingStarted.md#upgrade-only) for a developer installation. In CI, record the revision selected by the job and keep the job checkout intact. Before an inference test, [generate the required models](visionai_programmer_guide.md#41-choose-the-model-files). Check for stale `RISCV_PATH`, `RISCV_NAME`, `CROSS` or `GDB` overrides before replacing an installation. See [toolchain setup](../tools/toolchain/README.md) for other layouts.
 
 ## 2. Build, run and debug
 
@@ -142,7 +129,7 @@ Expect both `hal_headless` and `hal_pc_video` to pass. For an application sessio
 | `make debug TARGET=pc-sim MODE=bare-metal DEBUG=yes` | Start native GDB at `main`. Use `break Graph::Verify`, `continue`, `bt` and `info locals`. |
 | `make build TARGET=pc-sim MODE=bare-metal DEBUG=yes` | Compile without launching the demo. Useful before a custom native GDB script. |
 
-The [PC HAL](../SW/hal/pc/hal.c) and [device implementation](../SW/sim_pc/base/sim_pc.c) use BMP frames, an SDL display and synchronous CPU reference kernels. Set `ZTA_CAMERA` to an absolute BMP path to use a single input, or `ZTA_MODELS` to the directory of PC model files in the stock demo. See the [PC model instructions](../SW/apps/llm/models/README.md#pc-simulation). Host timings do not predict FPGA throughput. For headless CI, check outputs directly in a [finite program](#31-change-the-application).
+The [PC HAL](../SW/hal/pc/hal.c) and [device implementation](../SW/sim_pc/base/sim_pc.c) use BMP frames, an SDL display and synchronous CPU reference kernels. The simulator looks in `SW/models/yolov10/generated/` and `SW/models/smolVLM2/generated/`. Set `ZTA_CAMERA` to an absolute BMP path to use a single input, or `ZTA_MODELS` to the directory of PC model files in the stock demo. See the [model file table](visionai_programmer_guide.md#41-choose-the-model-files). Host timings do not predict FPGA throughput. For headless CI, check outputs directly in a [finite program](#31-change-the-application).
 
 ### 2.3 MicroPython
 
@@ -286,7 +273,7 @@ See [Graph structure](visionai_programmer_guide.md#21-graph-structure), the [sch
 | `kernels/OP.m` and `kernels/OP.p` | One matching stem per operation. The selected modules’ generated kernels and common initialization kernel are linked. |
 | `reference/*.c` and `reference/*.cpp` | All modules’ reference implementations enter `libzta_ref.a`. The linker pulls needed objects. A broken reference can fail an unrelated build. |
 | `*.cpp` at the module root | The selected module’s top-level C++ files are compiled. For example, `SW/apps/gaussian/gaussian.cpp`. |
-| `test/files.txt` | List required filenames from `SW/fs`, one per line. The [embedder](../SW/tests/embed.py) builds the test file table. |
+| `test/files.txt` | List required filenames from `SW/fs`, one per line. The [embedder](../SW/fs/embed.py) builds the test file table. |
 | `test/test.mk` | Optional fixture rules and extra dependencies. Write generated data under `$(OBJDIR)`. See [resize](../SW/apps/resize/test/test.mk). |
 | `test/setup.gdb`, `test/debug.gdb`, `test/verify.gdb` | Optional per-module replacements for the corresponding default scripts. Each file is selected independently. |
 

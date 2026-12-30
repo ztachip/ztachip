@@ -1,6 +1,6 @@
 [&#8592; Home](../Documentation/index.md)
 
-# ztachip MicroPython User Guide
+# ZTACHIP MicroPython User Guide
 
 <details>
 <summary><b>Contents</b></summary>
@@ -13,7 +13,7 @@
     - [1.2.3 GraphNodeGaussian](#123-graphnodegaussianinputoutput)
     - [1.2.4 GraphNodeHarris](#124-graphnodeharrisinput)
     - [1.2.5 GraphNodeOpticalFlow](#125-graphnodeopticalflowinputoutput)
-    - [1.2.6 GraphNodeResize](#126-graphnoderesizewidthheight)
+    - [1.2.6 GraphNodeResize](#126-graphnoderesizeinput-output-width-height)
     - [1.2.7 GraphNodeImageClassifier](#127-graphnodeimageclassifierinput)
     - [1.2.8 GraphNodeObjectDetection](#128-graphnodeobjectdetectioninput)
     - [1.2.9 GraphNodeLLM](#129-graphnodellm)
@@ -26,47 +26,35 @@
 - [3. Drawing functions](#3-drawing-functions)
   - [3.1 zta.CanvasDrawText](#31-ztacanvasdrawtexttextrowcol)
   - [3.2 zta.CanvasDrawPoint](#32-ztacanvasdrawpointrc)
-  - [3.3 zta.CanvasDrawRectangle](#33-ztacanvasdrawrectangletop_left_rowtop_lef_colbot_right_rowbot_right_col)
+  - [3.3 zta.CanvasDrawRectangle](#33-ztacanvasdrawrectangletop_left-bottom_right)
   - [3.4 zta.DisplayFlushCanvas](#34-ztadisplayflushcanvas)
 - [4. Camera function](#4-camera-function)
   - [4.1 CameraCapture](#41-cameracapture)
 - [5. Miscellaneous functions](#5-miscellaneous-functions)
   - [5.1 SetLed](#51-setledledval)
   - [5.2 ButtonState](#52-buttonstate)
-  - [5.3 GetElapsesTimeMsec](#53-getelapsestimemsec)
+  - [5.3 GetElapsedTimeMsec](#53-getelapsedtimemsec)
   - [5.4 DeleteAll](#54-deleteall)
 
 </details>
 
 ## 1. Introduction
 
-ztachip provides a Python interface to construct a graph of execution and then to schedule for the execution of the Graph.
-
-Graph performs many vision and AI tasks. The execution of the Graph is running with full ztachip acceleration mode so there is not much loss of performance when applications are running as python programs.
-
-A Graph object is composed of GraphNode objects and Tensor objects:
-
-- Tensors are data objects used to pass data between GraphNodes
-
-- GraphNode is the processing node of a Graph. It performs on the input Tensors and produces output on the output Tensors.
-
-ztachip python programming begins with the import of module zta
+Import `zta`, connect processing nodes with tensors and pass the nodes to `zta.Graph` in execution order. The board runs the accelerated kernels. PC Sim runs the same graph with reference kernels.
 
 ```python
 import zta
 ```
 
-Many examples on how to use the Python API are provided [here](examples)
+For a working example, try [object detection](examples/object_detect.py), [Multitask](examples/advanced_example.py) or the [visual chatbot](examples/chatbot.py). Follow the [VisionAI model instructions](../Documentation/visionai_programmer_guide.md#41-choose-the-model-files) before running them. Missing or incompatible models raise `ValueError` and show recovery steps on the console and display.
 
 ### 1.1 Tensor objects
 
-There are 3 types of tensors to be created by the functions below
-
-- TensorCamera(): Tensor that is mapped to image capture from Camera
-
-- TensorDisplay(): Tensor that is mapped to the display canvas. Display canvas are working copy for the next display output.
-
-- Tensor(): temporary tensor used to carry intermediate results between GraphNodes.
+| Constructor | Use |
+| --- | --- |
+| `zta.TensorCamera()` | Read the latest captured frame. |
+| `zta.TensorDisplay()` | Write to the display canvas. |
+| `zta.Tensor()` | Pass a result from one node to the next. |
 
 ### 1.2 GraphNode objects
 
@@ -76,94 +64,45 @@ There are 3 types of tensors to be created by the functions below
 
 `zta.GraphNodeCopyAndTransform(input, output, color, format, dtype)` copies and converts a tensor. Append either `row, col` for display placement or eight region arguments as in the [vision encoder example](#1210-graphnodevisionencoder).
 
-Parameters:
-
-| Name | Description |
+| Argument | Meaning |
 | --- | --- |
-| input | input tensor to this GraphNode |
-| output | output tensor from this GraphNode |
-| color | color of the resulted output tensor<br>zta.MONO1: Single channel monochrome<br>zta.MONO3: 3-channel monochrome where R,G,B channels have same value.<br>zta.COLOR: 3-channel RGB color. |
-| format | Format of the resulted output tensor<br>zta.PLANAR: channels are separated as RRR....GGG....BBB....<br>zta.INTERLEAVED: channels are separated as RGBRGBRGB.... |
-| dtype | Output element type, for example `zta.UINT8` or `zta.INT8`. |
-| row, col | Display position, defaulting to (0, 0). |
-| clip_x, clip_y, clip_w, clip_h | Source rectangle in pixels. |
-| dst_x, dst_y, dst_w, dst_h | Destination origin and output dimensions in pixels. |
+| `input`, `output` | Source and destination tensors. |
+| `color` | `zta.MONO1` for one grayscale channel, `zta.MONO3` for three identical channels or `zta.COLOR` for RGB. |
+| `format` | `zta.PLANAR` groups pixels by channel. `zta.INTERLEAVED` groups channels by pixel. |
+| `dtype` | Output type, such as `zta.UINT8` or `zta.INT8`. |
+| `row, col` | Display origin. Defaults to `(0, 0)`. |
+| `clip_x, clip_y, clip_w, clip_h` | Source rectangle in pixels. |
+| `dst_x, dst_y, dst_w, dst_h` | Destination origin and canvas size. |
 
 #### 1.2.2 GraphNodeCanny(input,output)
 
-This graphNode performs Canny edge detection algorithm.
-
-Edge detection threshold is set by GraphNodeCanny.SetThreshold(loThreshold,hiThreshold)
-
-Parameters:
-
-| Name | Description |
-| --- | --- |
-| input | Input tensor. This node expects input to be color=zta.MONO1 and format=zta.PLANAR. |
-| output | Output tensor. It has color=zta.MONO1 and format=zta.PLANAR |
+[Detect edges](examples/edge_detection.py) in a planar grayscale image. The output is also planar grayscale. Call `node.SetThreshold(low, high)` to adjust sensitivity.
 
 #### 1.2.3 GraphNodeGaussian(input,output)
 
-This graphNode performs Gaussian blurring algorithm.
-
-Gaussian sigma is set by GraphNodeGaussian.SetSigma(sigma)
-
-Parameters:
-
-| Name | Description |
-| --- | --- |
-| input | Input tensor. This node expects input to be color=zta.COLOR and format=zta.PLANAR. |
-| output | Output tensor. Output has color=zta.COLOR and format=zta.PLANAR |
+[Blur an image](examples/blurring.py) with a Gaussian filter. Use planar input and output. Call `node.SetSigma(sigma)` to adjust the blur.
 
 #### 1.2.4 GraphNodeHarris(input)
 
-This graphNode performs Harris-Corner point-of-interest detection algo.
-
-The resulted point-of-interests are then retrieved by calling GetPOI() which returns a list of POI coordinates [col,row]....
-
-Parameters:
-
-| Name | Description |
-| --- | --- |
-| input | Input tensor. This node expects input to be color=zta.MONO1 and format=zta.PLANAR. |
+[Find corners](examples/point_of_interest.py) in a planar grayscale image. After the graph finishes, `node.GetPOI()` returns up to 32 `(column, row)` pairs. Draw each point with `zta.CanvasDrawPoint(row, column)`.
 
 #### 1.2.5 GraphNodeOpticalFlow(input,output)
 
-This GraphNode performs motion detection using OpticalFlow algo.
+[Estimate motion](examples/motion_detect.py) between consecutive planar grayscale frames. The output is a planar RGB image showing motion in color.
 
-Parameters:
+<a id="126-graphnoderesizewidthheight"></a>
 
-| Name | Description |
-| --- | --- |
-| input | Input tensor. This node expects input to have color=zta.COLOR and format=zta.PLANAR |
-| output | Motion is produced as color-coded pixel. Output has color=zta.COLOR and format=zta.PLANAR |
+#### 1.2.6 GraphNodeResize(input, output, width, height)
 
-#### 1.2.6 GraphNodeResize(width,height)
-
-This GraphNode performs image resize. Currently only image reduction is supported.
-
-Parameters:
-
-| Name | Description |
-| --- | --- |
-| input | Input tensor. This node expects input to have color=zta.COLOR and format=zta.PLANAR |
-| output | Output tensor has color=zta.COLOR and format=zta.PLANAR |
+Resize a planar `zta.UINT8` image. Pass the destination width and height in pixels. For YOLOv10n, use `detector.GetInputSize()` for both.
 
 #### 1.2.7 GraphNodeImageClassifier(input)
 
-This GraphNode performs Mobinet image classification from TensorFlowLite.
-
-Top 5 classification results are returned by calling GraphNodeImageClassifier.GetTop5 which returns a list of 5 tuples [probability,name]...
-
-Parameters:
-
-| Name | Description |
-| --- | --- |
-| input | Input tensor. This node expects input to have color=zta.COLOR and format=zta.PLANAR and image size=224x224 |
+[Classify a 224 × 224 planar RGB image](examples/image_classification.py) with MobileNetV2. After the graph finishes, `node.GetTop5()` returns five `(score, label)` pairs.
 
 #### 1.2.8 GraphNodeObjectDetection(input)
 
-Use `zta.GraphNodeObjectDetection(input)` for YOLOv10n. The MicroPython firmware includes the 320 × 320 detector. See the Vision-AI guide to [build a different resolution](../Documentation/visionai_programmer_guide.md#42-create-a-yolov10n-model) and [install the model](../Documentation/visionai_programmer_guide.md#45-install-and-verify-models).
+[YOLOv10n](../Documentation/visionai_programmer_guide.md#311-graphnodeyolo) accepts planar RGB input. The optional second argument defaults to `"YOLOV10"`. Read the model size before creating the resize node.
 
 ```python
 import zta
@@ -172,7 +111,7 @@ camera = zta.TensorCamera()
 rgb = zta.Tensor()
 image = zta.Tensor()
 copy = zta.GraphNodeCopyAndTransform(camera, rgb, zta.COLOR, zta.PLANAR, zta.UINT8)
-detector = zta.GraphNodeObjectDetection(image)
+detector = zta.GraphNodeObjectDetection(image, "YOLOV10")
 side = detector.GetInputSize()
 resize = zta.GraphNodeResize(rgb, image, side, side)
 graph = zta.Graph(copy, resize, detector)
@@ -184,19 +123,21 @@ for left, top, right, bottom, percent, label in detector.GetObjects():
 zta.DeleteAll()
 ```
 
-`GetInputSize()` reads the square side from the loaded model. Use it in place of a hard-coded resize. `GetObjects()` returns a list of up to four tuples after the graph finishes. The coordinates use full-display pixels and the confidence is an integer percentage. Drawing functions accept row first, so pass `(top, left)` and `(bottom, right)`. For a half-size tile divide both coordinates by two. A missing or mismatched model raises `ValueError`. See [object_detect.py](examples/object_detect.py) and the [four-panel example](examples/advanced_example.py).
+`GetObjects()` returns up to four detections. The coordinates use full-display pixels. Confidence is an integer percentage. To draw a box, call `zta.CanvasDrawRectangle((top, left), (bottom, right))`. Halve both coordinates for a half-size tile.
+
+For live video, run a separate display graph while inference works on the previous frame. [object_detect.py](examples/object_detect.py) uses `RunWithTimeout(1)` between captures. [Multitask](examples/advanced_example.py) gives inference 15 ms at a time.
 
 #### 1.2.9 GraphNodeLLM
 
-Follow the [SmolVLM2 conversion instructions](../Documentation/visionai_programmer_guide.md#43-create-smolvlm2-models) and the [installation table](../Documentation/visionai_programmer_guide.md#41-choose-the-model-files). For the shared prompt and memory rules see [GraphNodeLLM](../Documentation/visionai_programmer_guide.md#38-graphnodellm).
+Pass `"SMOLVLM2"` to both the language and vision nodes. They share the same model file. See [GraphNodeLLM](../Documentation/visionai_programmer_guide.md#38-graphnodellm) for prompt and memory management.
 
-`zta.GraphNodeLLM(modelFile, systemPrompt, temperature, top_p, min_p, top_k, maxTokenResponse)` loads the text model and queues the system prompt. Pass all seven arguments in order. A temperature of zero selects greedy decoding and ignores the three sampling filters. This example limits each reply to 40 tokens.
+`zta.GraphNodeLLM(modelId, systemPrompt, temperature, top_p, min_p, top_k, maxTokenResponse)` loads the text model and queues the system prompt. Pass all seven arguments in order. A temperature of zero selects greedy decoding and ignores the three sampling filters. This example limits each reply to 40 tokens.
 
 ```python
 import zta
 
 system = "You are a helpful assistant"
-llm = zta.GraphNodeLLM("TEXT_ZTA.ZUF", system, 0.0, 0.0, 0.0, 0, 40)
+llm = zta.GraphNodeLLM("SMOLVLM2", system, 0.0, 0.0, 0.0, 0, 40)
 chat = zta.Graph(llm)
 
 def ask(question):
@@ -216,7 +157,7 @@ Call `ask("What is a neural network?")` for text chat. Prompts run in submission
 
 #### 1.2.10 GraphNodeVisionEncoder
 
-Use `zta.GraphNodeVisionEncoder(modelFile, image, tokens)` with the [vision component and input format](../Documentation/visionai_programmer_guide.md#37-graphnodevisionencoder). The example below uses the `llm`, `system` and `ask` objects from the preceding section.
+Use `zta.GraphNodeVisionEncoder(modelId, image, tokens)` with the [vision component and input format](../Documentation/visionai_programmer_guide.md#37-graphnodevisionencoder). The example below uses the `llm`, `system` and `ask` objects from the preceding section.
 
 ```python
 camera = zta.TensorCamera()
@@ -224,7 +165,7 @@ image = zta.Tensor()
 tokens = zta.Tensor()
 copy = zta.GraphNodeCopyAndTransform(camera, image, zta.COLOR, zta.PLANAR,
                                      zta.INT8, 64, -16, 512, 512, 0, 0, 512, 512)
-encoder = zta.GraphNodeVisionEncoder("VISION_ZTA_Z.ZUF", image, tokens)
+encoder = zta.GraphNodeVisionEncoder("SMOLVLM2", image, tokens)
 vision = zta.Graph(copy, encoder)
 
 # Run once per new image, using llm and ask() from the previous section.
@@ -251,7 +192,7 @@ Run the graph to completion before returning.
 
 ### 2.2 Graph.RunWithTimeout(timeout_in_ms)
 
-Start or resume the graph for one time slice. The timeout is a cooperative budget in milliseconds. A running operation may take longer.
+Start or resume the graph. A positive timeout lets multiple steps share one budget in milliseconds, including waits for accelerator jobs. Execution stops when the graph completes or the budget expires between steps. One step may overrun. Use `0` to attempt just one step. A negative timeout raises `ValueError`. Check `IsBusy()` before reading the results.
 
 ### 2.3 Graph.IsBusy()
 
@@ -266,74 +207,48 @@ Return `True` while execution is incomplete. Call `RunWithTimeout()` again to co
 
 ## 3. Drawing functions
 
-Drawing is done on a canvas work area defined by TensorDisplay and not directly to the display.
+Draw on the `TensorDisplay` canvas, then call `zta.DisplayFlushCanvas()` once per frame. Drawing coordinates take the row first.
 
 ### 3.1 zta.CanvasDrawText(text,row,col)
 
-Draw a string at location [row,col].
-
-Parameters:
-
-| Name | Description |
-| --- | --- |
-| text | String to be displayed. |
-| row | Row where the string is displayed. |
-| col | Column where the string is displayed. |
+Draw `text` starting at `(row, col)`.
 
 ### 3.2 zta.CanvasDrawPoint(r,c)
 
-Draw a point at location [row,col].
+Mark a point at row `r` and column `c`.
 
-Parameters:
+<a id="33-ztacanvasdrawrectangletop_left_rowtop_lef_colbot_right_rowbot_right_col"></a>
 
-| Name | Description |
-| --- | --- |
-| r | Row where the point is drawn. |
-| c | Column where the point is drawn. |
+### 3.3 zta.CanvasDrawRectangle(top_left, bottom_right)
 
-### 3.3 zta.CanvasDrawRectangle([top_left_row,top_lef_col],[bot_right_row,bot_right_col])
-
-Draw a rectangle by specifying the topleft and botright corners.
-
-Parameters:
-
-| Name | Description |
-| --- | --- |
-| top_left_row | Row of the top-left corner of the rectangle. |
-| top_lef_col | Column of the top-left corner of the rectangle. |
-| bot_right_row | Row of the bottom-right corner of the rectangle. |
-| bot_right_col | Column of the bottom-right corner of the rectangle. |
+Pass two tuples, `(top, left)` and `(bottom, right)`, in pixels.
 
 ### 3.4 zta.DisplayFlushCanvas()
 
-Flush the canvas to the display screen.
+Show the completed canvas on the display.
 
 ## 4. Camera function
 
 ### 4.1 CameraCapture()
 
-Return True is a new camera capture becomes available, False otherwise.
+`zta.CameraCapture()` returns `True` when a new frame is available and `False` otherwise.
 
 ## 5. Miscellaneous functions
 
 ### 5.1 SetLed(ledVal)
 
-Set LED.
-
-Parameters:
-
-| Name | Description |
-| --- | --- |
-| ledVal | Bit mask selecting which LEDs are on. Bit 0 is the first LED, bit 1 the second, and so on. |
+`zta.SetLed(ledVal)` accepts a bit mask. Bit 0 controls the first LED, bit 1 the second and so on.
 
 ### 5.2 ButtonState()
 
-Return button state (True is pressed, False otherwise).
+`zta.ButtonState()` returns zero when no button is pressed. In PC Sim, press `F1` to simulate a button press.
 
-### 5.3 GetElapsesTimeMsec()
+<a id="53-getelapsestimemsec"></a>
 
-Return time in msec from previous call to this function.
+### 5.3 GetElapsedTimeMsec()
+
+Call `zta.GetElapsedTimeMsec()` once before the operation and again after it. The second call returns the elapsed milliseconds.
 
 ### 5.4 DeleteAll()
 
-To release all previously allocated Graph, GraphNode and Tensor objects. Call before exiting Python program.
+Call `zta.DeleteAll()` when the script finishes to release its graphs, nodes and tensors.

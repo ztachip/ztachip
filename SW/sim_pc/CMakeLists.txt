@@ -20,6 +20,7 @@ endif()
 
 get_filename_component(SW "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(APPS "${SW}/apps")
+set(PC_MODELS "${SW}/models")
 if(NOT ZTA_MICROPY_LIB)
     set(ZTA_MAIN "${SW}/src/main.cpp" CACHE FILEPATH "Bare-metal application entry point")
     get_filename_component(ZTA_MAIN "${ZTA_MAIN}" ABSOLUTE)
@@ -36,12 +37,13 @@ add_subdirectory(base)
 # The application entry point, graph nodes, tensor math and SSD interpreter
 # are the same sources used by the board. Only the kernel dispatch changes.
 set_source_files_properties("${APPS}/llm/reference/llm_ref.c" PROPERTIES LANGUAGE CXX)
+# Match SW/makefile. Tests below deliberately select only the nodes they exercise.
+file(GLOB CNN_NODES CONFIGURE_DEPENDS "${APPS}/cnn/*.cpp")
 add_executable(sim_pc
     ../apps/gdi/gdi.cpp
     ../apps/equalize/equalize.cpp
-    ../apps/yolo/yolo.cpp
-    ../apps/yolo/attention.cpp
-    ../apps/yolo/reference/yolo_ref.cpp
+    ${CNN_NODES}
+    ../apps/cnn/reference/cnn_ref.cpp
     ../apps/nn/nn.cpp
     ../apps/nn/nn_add.cpp
     ../apps/nn/nn_concat.cpp
@@ -80,19 +82,27 @@ endif()
 if(ZTA_MICROPY_LIB OR ZTA_MAIN STREQUAL "${SW}/src/main.cpp")
     target_compile_definitions(zta_sim_pc PRIVATE
         ZTA_DEMO_FS="${SW}/fs" ZTA_CAMERA_DIR="${SW}/sim_pc"
-        ZTA_MODEL_DIR="${APPS}/llm/models/generated_pc")
+        ZTA_MODEL_DIR="${PC_MODELS}")
 endif()
 target_link_libraries(sim_pc PRIVATE zta_sim_pc)
-target_compile_definitions(sim_pc PRIVATE SIM_PC_FS_DIR="${SW}/fs")
+target_compile_definitions(sim_pc PRIVATE SIM_PC_FS_DIR="${SW}/fs" SIM_PC_MODEL_DIR="${PC_MODELS}")
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT sim_pc)
 set_target_properties(sim_pc PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Headless detector test. Use the same runtime and CPU kernels as sim_pc.
 add_executable(yolo_check EXCLUDE_FROM_ALL
-    ../apps/yolo/models/pc.cpp ../apps/yolo/yolo.cpp ../apps/yolo/attention.cpp
+    ../apps/cnn/test/pc/yolo_check.cpp ../apps/cnn/cnn.cpp
+    ../apps/cnn/yolo.cpp
     ../apps/llm/reference/llm_ref.c
-    ../apps/yolo/reference/yolo_ref.cpp ../apps/resize/resize.cpp
+    ../apps/cnn/reference/cnn_ref.cpp ../apps/resize/resize.cpp
     ../apps/resize/reference/resize_ref.c)
 target_include_directories(yolo_check PRIVATE "${SW}/src")
 target_link_libraries(yolo_check PRIVATE zta_sim_pc)
 target_sources(zta_sim_pc PRIVATE "${SW}/base/zuf.cpp")
+
+# The small ONNX smoke test must link without the detector or its attention stack.
+add_executable(cnn_check EXCLUDE_FROM_ALL
+    ../apps/cnn/test/pc/cnn_check.cpp ../apps/cnn/cnn.cpp
+    ../apps/cnn/reference/cnn_ref.cpp)
+target_include_directories(cnn_check PRIVATE "${SW}/src")
+target_link_libraries(cnn_check PRIVATE zta_sim_pc)

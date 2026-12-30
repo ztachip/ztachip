@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
     const auto cameraDir = assets.parent_path() / "sim_pc";
     const auto first = argc > 1 ? fs::absolute(argv[1]) : cameraDir / "camera.bmp";
     const auto second = cameraDir / "camera2.bmp";
-    const auto models = argc > 2 ? fs::absolute(argv[2]) : assets.parent_path() / "apps/llm/models/generated_pc";
+    const auto models = argc > 2 ? fs::absolute(argv[2]) : fs::path(SIM_PC_MODEL_DIR);
     std::error_code error;
     fs::current_path(assets, error);
     if (error) {

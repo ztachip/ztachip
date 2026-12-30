@@ -2,7 +2,7 @@
 # common SPU builder from ztalib.c so lookup tables match the hardware build.
 set_source_files_properties("${SW}/base/util.c" PROPERTIES LANGUAGE CXX)
 add_library(zta_sim_pc STATIC
-    sim_pc.c sim_pc.h
+    sim_pc.c sim_pc.h models.cpp
     "${SW}/hal/pc/hal.c" "${SW}/hal/no_board_io.c"
     "${SW}/base/graph.cpp"
     "${SW}/base/tensor.cpp"

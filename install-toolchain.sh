@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# First-time setup or clean reinstall for Ubuntu x86-64.
+# Ubuntu x86-64 toolchain, model converters and VS Code setup.
 set -euo pipefail
 umask 022
 cd "$(dirname "$0")"
@@ -17,15 +17,19 @@ ask() {
 }
 usage() {
     echo 'Usage: sudo ./install-toolchain.sh [--no-system]'
+    echo '       ./install-toolchain.sh --update [--no-system]'
     echo '       ./install-toolchain.sh --check'
-    echo '  Setup is only required once. Rerunning it replaces the entire toolchain directory.'
+    echo '  A full install replaces the toolchain directory and sets up model converters.'
+    echo '  --update     After git pull, update the VS Code extension and model converters.'
     echo '  --check      Verify the installation without changing it.'
     echo '  --no-system  Skip Ubuntu package setup. Use preinstalled prerequisites.'
     echo '  ZTA_TOOLCHAIN_HOME sets the installation directory (default /opt/ztachip).'
 }
 for option in "$@"; do
     case "$option" in
-        --check) mode=check ;;
+        --check|--update)
+            [[ $mode == install ]] || die "Choose either --check or --update."
+            mode=${option#--} ;;
         --no-system) system=no ;;
         --help|-h) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
@@ -37,7 +41,7 @@ unset PYTHONHOME PYTHONPATH CROSS CROSS_COMPILE
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
 # Enter sudo once for the installation. Keep the caller's account for all
 # downloads, compilation and debugger checks.
-if [[ $mode != check && $EUID != 0 ]]; then
+if [[ $mode == install && $EUID != 0 ]]; then
     command -v sudo >/dev/null || die "Install sudo and rerun sudo ./install-toolchain.sh."
     exec sudo ZTA_TOOLCHAIN_HOME="$home" /bin/bash "$sdk/install-toolchain.sh" "$@"
 fi
@@ -52,7 +56,43 @@ as_user() { "${user_cmd[@]}" "$@"; }
 check() { as_user python3 "$tools/check.py" "$1"; }
 if [[ $mode == check ]]; then
     check "$home/current"
+    as_user make --no-print-directory -C "$sdk/SW/models" check-setup
     echo "Active toolchain: $(readlink -f "$home/current")"
+    exit
+fi
+
+# Install converter dependencies as the caller. Only an explicit Generate
+# or make command should download weights or replace existing ZUF files.
+setup_converters() {
+    as_user make --no-print-directory -C "$sdk/SW/models" setup
+}
+# Install into the developer's extension directory, even under sudo.
+# Command-line users can install VS Code later and rerun --update.
+finish_setup() {
+    if as_user sh -c 'command -v code >/dev/null'; then
+        as_user code --install-extension "$sdk/tools/vscode/ztachip.vsix" --force
+        if ! as_user code --list-extensions | grep -Fxi 'ms-vscode.cpptools' >/dev/null; then
+            as_user code --install-extension ms-vscode.cpptools ||
+                echo 'C/C++ debugging support was unavailable. Retry ./install-toolchain.sh --update when online.' >&2
+        fi
+        echo 'Open the project in VS Code or run Developer: Reload Window.'
+    else
+        echo 'VS Code was not found. To enable the IDE later, install VS Code and run ./install-toolchain.sh --update.'
+    fi
+    echo 'To generate models, use ZTA Control > Model > Generate or run make -C SW/models all.'
+    echo 'For FPGA, check Copy to TFTP and choose the server directory before generating.'
+}
+if [[ $mode == update ]]; then
+    # Older SDK installations predate the model converters. Elevate only
+    # the Ubuntu package install if this dependency is missing.
+    if ! as_user python3 -c 'import venv, ensurepip' >/dev/null 2>&1; then
+        [[ $system == yes ]] || die "Install python3-venv before running --update --no-system."
+        ask "Install the missing Ubuntu package python3-venv?" || die "Update cancelled."
+        sudo apt-get update
+        sudo apt-get install --yes --no-remove --no-install-recommends python3-venv
+    fi
+    setup_converters
+    finish_setup
     exit
 fi
 
@@ -80,7 +120,7 @@ fi
 
 if [[ $system == yes ]]; then
     command -v apt-get >/dev/null || die "Use Ubuntu or install prerequisites and pass --no-system."
-    packages=(ca-certificates curl git build-essential cmake flex bison python3 python3-numpy
+    packages=(ca-certificates curl git build-essential cmake flex bison python3 python3-venv python3-numpy
         gdb verilator libsdl2-dev libmpc3 libmpfr6 libgmp10 libexpat1 libncursesw6 libtinfo6
         zlib1g autoconf automake libtool pkg-config texinfo libusb-1.0-0-dev libyaml-dev)
     missing=()
@@ -96,6 +136,9 @@ if [[ $system == yes ]]; then
         apt-get install --yes --no-remove --no-install-recommends "${missing[@]}"
     fi
 fi
+
+# Check the converters before replacing a working installation.
+setup_converters
 
 # Always build in an empty directory. Only verified input archives are reused.
 revision=$(cat "$tools"/{sources,gdb.sh,build.sh} | sha256sum | cut -c1-16)
@@ -134,18 +177,5 @@ trap - EXIT
 cleanup
 echo "Installed a fresh toolchain at $home."
 flock -u 9
-
-cat <<'NEXT_STEPS'
-ZTACHIP toolchain ready. Run ./install-toolchain.sh --check at any time.
-
-Optional VS Code setup for later
-  Install VS Code from https://code.visualstudio.com/download (Ubuntu x64 .deb).
-  From the repository root, run these commands as your regular user without sudo.
-
-    code --install-extension ms-vscode.cpptools
-    code --install-extension ./tools/vscode/ztachip.vsix --force
-    code .
-
-For installation through the VS Code menus, see tools/vscode/README.md.
-For optional FPGA board setup, see tools/toolchain/README.md.
-NEXT_STEPS
+finish_setup
+echo 'ZTACHIP toolchain ready. After git pull, run ./install-toolchain.sh --update.'

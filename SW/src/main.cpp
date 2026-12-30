@@ -30,7 +30,9 @@ int main() {
    NetInit(0x0a0a0a63); // My local IP=10.10.10.99
 
 #ifdef ZTACHIP_LLM_TEST
-   // Run chatbot with smollm2-135M LLM model
+   // This standalone chat loop bypasses HalVideoInit. Allow model errors
+   // to reach the display without requiring a camera.
+   if(HalHas(HAL_DISPLAY)) DisplayInit(DISPLAY_WIDTH,DISPLAY_HEIGHT);
    for(;;) {
       chat();
    }

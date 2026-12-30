@@ -45,8 +45,6 @@
         '51-bare-metal-camera-demo': 'Bare metal camera',
         '52-micropython-camera-demo': 'MicroPython camera',
         '53-bare-metal-visual-chatbot': 'Visual chatbot',
-        '532-start-the-tftp-server': 'TFTP setup',
-        '533-use-the-chatbot': 'Run the chatbot',
         '54-visual-chatbot-integrated-with-micropython': 'MicroPython chat',
         '55-simulate-ztachip-on-pc': 'PC Sim',
         '56-debug-kernel-functions-with-the-hw-simulator': 'HW simulator',
@@ -60,12 +58,13 @@
         const current = document.querySelector('.sec.on');
         const target = document.getElementById(location.hash.slice(1));
         const methods = current.querySelectorAll('.method');
-        if (methods.length) {
-            const selected = target?.closest('.method') || methods[0];
-            for (const method of methods) method.hidden = method !== selected;
-            if (selected.contains(target)) window.scrollTo(0, 0);
-        }
-        const options = current.querySelectorAll('.alternatives a');
+        // The installation question and each answer share one chapter.
+        // Use the active answer's links so Update can go straight to VS Code.
+        const selected = target?.closest('.method') || methods[0];
+        for (const method of methods) method.hidden = method !== selected;
+        if (selected) window.scrollTo(0, 0);
+        const options = (selected || current).querySelectorAll('.alternatives a');
+        next.onclick = options.length ? () => options[0].click() : () => window.secStep(1);
         back.querySelector('.lbl').textContent = 'Back';
         if (history.state?.guide) back.classList.remove('off');
         back.disabled = back.classList.contains('off');
@@ -97,7 +96,9 @@
     document.addEventListener('click', event => {
         if (event.target.closest('a[href^="#"]')) refresh();
     });
-    // The shared pager updates this count on direct links, arrows and Back.
+    // Back can switch between the question and an answer without changing
+    // the page number, so refresh even if the pager text stays the same.
+    window.addEventListener('hashchange', refresh);
     new MutationObserver(refresh).observe(count, {childList:true});
     refresh();
 })();

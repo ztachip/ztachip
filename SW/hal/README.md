@@ -60,9 +60,8 @@ is `OPENOCD=localhost:3333`. The FPGA UART is on the physical board.
 
 ## Setup
 
-For the first installation on an Ubuntu x86-64 machine, run
-`sudo ./install-toolchain.sh` at the repository root. Rerunning it replaces
-the entire toolchain. For a read-only check, use `./install-toolchain.sh --check`.
+Choose [First install or Update](../../Documentation/GettingStarted.md#1-install-or-update-ztachip) for Ubuntu. To check an existing toolchain, run `./install-toolchain.sh --check` from the repository root.
+
 Use GNU Make, Python 3 and a C++17 compiler. [PC simulation](../sim_pc/README.md)
 requires CMake 3.21+ and SDL2. RV32 builds use the ztachip toolchain under
 `/opt/ztachip/current/riscv` (legacy fallback `/opt/riscv`), Flex, Bison and NumPy. For a different toolchain location add

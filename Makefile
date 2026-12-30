@@ -14,3 +14,16 @@ list-kernels:
 
 sim verify:
 	$(MAKE) -C tools/verilator $@
+
+# A plain "make MODEL=..." is the same as in SW/models. The build target
+# at this level still builds firmware, so keep "make model" as an alias.
+ifeq ($(origin MODEL),command line)
+.DEFAULT_GOAL := model
+endif
+.PHONY: model model-help tftp embed yolo-onnx check-yolo-onnx
+model model-help tftp embed:
+	$(MAKE) --no-print-directory -f SW/models/Makefile $@
+
+# Keep existing ONNX shortcuts independent of generic model discovery.
+yolo-onnx check-yolo-onnx:
+	$(MAKE) --no-print-directory -f SW/models/yolov10/Makefile $(if $(filter check-yolo-onnx,$@),check)

@@ -221,7 +221,7 @@ section[aria-disabled='true'] {
     display: flex;
     border-bottom: 1px solid var(--edge);
     margin: -8px 0 14px;
-    gap: 12px;
+    gap: clamp(4px, 4vw, 12px);
 }
 #settings #boardTabs button, #settings #jtagPane .link {
     padding: 0 3px;
@@ -242,7 +242,7 @@ section[aria-disabled='true'] {
 #settings #jtagPane .link:hover { text-decoration: underline; }
 #jtagPane label { display: grid; gap: 4px; margin: 0 0 12px; }
 #jtagPane :is(select, input) { width: 100%; }
-#jtagPane .hint, #fileName {
+#jtagPane .hint, #modelPane .hint, #fileName {
     overflow-wrap: anywhere;
     color: var(--muted);
     font-size: 12px;
@@ -256,3 +256,39 @@ section[aria-disabled='true'] {
 #jtagPane #test { width: 100%; justify-content: center; }
 #jtagPane #testReport.failed { color: var(--vscode-errorForeground, #ff9286); }
 #binaryName { overflow-wrap: anywhere; color: var(--fg); font-family: var(--mono); }
+#modelPane label[for="modelList"] { font-size: inherit; color: var(--fg); font-weight: 600; }
+#modelList {
+    display: block;
+    margin-top: 6px;
+    padding: 2px;
+    width: 100%;
+    height: auto;
+    border-color: var(--vscode-dropdown-border, var(--edge));
+}
+#modelList option { padding: 5px 7px; }
+#modelList option:checked {
+    background: var(--vscode-list-activeSelectionBackground, var(--accent));
+    color: var(--vscode-list-activeSelectionForeground, white);
+}
+#modelPane .option {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 0;
+    font-size: inherit;
+    color: var(--fg);
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+#modelPane .option input {
+    accent-color: var(--accent);
+    width: 14px;
+    height: 14px;
+    flex: none;
+    margin: 0;
+}
+#tftpOption { border-top: 1px solid var(--edge); margin-top: 10px; }
+#tftpFields label { margin: 6px 0 5px; }
+#modelStatus:empty { display: none; }
+#tftpDir { min-width: 0; flex: 1; height: 31px; }
+#generate { width: 100%; justify-content: center; margin-top: 16px; }

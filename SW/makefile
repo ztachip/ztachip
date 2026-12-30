@@ -19,6 +19,8 @@ MULDIV=yes
 # PC builds continue to use sim_pc/CMakeLists.txt. The FPGA application
 # remains the default. Each RV32 platform gets its own object directory.
 
+# One source file per CNN graph node. Keep tests and PC references in subdirectories.
+CNN_NODES := $(wildcard apps/cnn/*.cpp)
 APP_SRCS = base/newlib.c \
 	base/ztalib.c \
 	base/ztalog.c \
@@ -45,13 +47,12 @@ APP_SRCS = base/newlib.c \
 	apps/gaussian/gaussian.cpp \
 	apps/equalize/kernels/equalize.m.c \
 	apps/equalize/equalize.cpp \
-	apps/yolo/attention.cpp \
-	apps/yolo/yolo.cpp \
-	apps/yolo/kernels/yolo.m.c \
-	apps/yolo/kernels/point.m.c \
-	apps/yolo/kernels/yolo_dw.m.c \
-	apps/yolo/kernels/yolo_psa.m.c \
-	apps/yolo/kernels/yolo_dwp.m.c \
+	$(CNN_NODES) \
+	apps/cnn/kernels/cnn.m.c \
+	apps/cnn/kernels/point.m.c \
+	apps/cnn/kernels/cnn_dw.m.c \
+	apps/cnn/kernels/yolo_psa.m.c \
+	apps/cnn/kernels/cnn_dwp.m.c \
 	apps/nn/nn_add.cpp \
 	apps/nn/nn_concat.cpp \
 	apps/nn/nn_conv2d.cpp \
@@ -168,20 +169,31 @@ RISCV_OBJDUMP = $(RISCV_PATH)/bin/$(RISCV_NAME)-objdump
 RISCV_CC=$(RISCV_PATH)/bin/$(RISCV_NAME)-gcc
 RISCV_AR=$(RISCV_PATH)/bin/$(RISCV_NAME)-ar
 
-CFLAGS += $(EXTRA_CFLAGS) -MD -fstrict-volatile-bitfields -fno-strict-aliasing
+# Header moves (e.g. apps/yolo to apps/cnn) must not strand incremental
+# builds with a missing prerequisite. GCC emits a dummy rule for each header.
+DEPFLAGS := -MD -MP
+CFLAGS += $(EXTRA_CFLAGS) $(DEPFLAGS) -fstrict-volatile-bitfields -fno-strict-aliasing
 LDFLAGS +=  -nostdlib -lgcc -lc -lm -lstdc++ -lgcc -lc -lgcc -mcmodel=medany -nostartfiles -ffreestanding -Wl,-Bstatic,-T,$(LDSCRIPT),-Map,$(OBJDIR)/$(PROJ_NAME).map,--print-memory-usage
 
-# The camera demo and MicroPython share the embedded detector. An .incbin
-# input is invisible to GCC's dependency scanner, so track the model here.
-# Custom entry points and standalone tests do not need the camera weights.
+# Applications fetch models from the TFTP folder by default. Only models
+# explicitly staged by the developer are eligible for an opt-in build.
 ifeq ($(strip $(TEST_KERNEL) $(PROBE_SRCS)),)
 APP_MAIN := $(or $(PROJECT_MAIN),$(MAIN),src/main.cpp)
 ifneq ($(filter $(abspath src/main.cpp),$(abspath $(APP_MAIN)))$(filter yes,$(LIBRARY_ONLY)),)
-$(OBJDIR)/base/newlib.o $(OBJDIR)/base/zuf.o: private CFLAGS += -DZTA_YOLO_DEMO
-$(OBJDIR)/base/newlib.o: fs/Y10N.ZUF
-# Let linker.ld place each PCORE program on a 4 KiB boundary, as in
-# the standalone tests. The camera switches programs between graph steps.
+# Keep camera PCORE programs on 4 KiB boundaries.
 $(OBJDIR)/%.m.o: private CFLAGS += -fdata-sections
+endif
+EMBED_MODELS ?= no
+# .incbin inputs are invisible to GCC. Check for added/removed filenames
+# and also track the files themselves for same-size weight replacements.
+.PHONY: check-model-files
+$(OBJDIR)/model_files.h: check-model-files fs/embed.py | $(OBJDIR)
+	@python3 fs/embed.py "$@" --models "$(EMBED_MODELS)"
+$(OBJDIR)/base/newlib.o $(OBJDIR)/base/zuf.o: private CFLAGS += -DZTA_EMBEDDED_MODELS
+$(OBJDIR)/base/newlib.o: private CFLAGS += -I"$(OBJDIR)"
+$(OBJDIR)/base/newlib.o: $(OBJDIR)/model_files.h
+ifeq ($(EMBED_MODELS),yes)
+$(OBJDIR)/base/newlib.o: $(wildcard fs/models/*.ZUF)
 endif
 endif
 
@@ -284,8 +296,10 @@ endif
 # Refresh the objects once on a compiler switch, including a clean reinstall. Old
 # dependency files may still reference headers below a removed toolchain.
 TOOLCHAIN_STAMP := $(OBJDIR)/.toolchain
+# Ignore pre-migration dependency files once, before their first -MP build.
 TOOLCHAIN_ID := $(realpath $(RISCV_CC))
 ifneq ($(TOOLCHAIN_ID),)
+TOOLCHAIN_ID += $(DEPFLAGS)
 ifneq ($(strip $(file <$(TOOLCHAIN_STAMP))),$(TOOLCHAIN_ID))
 .PHONY: compiler-changed
 $(TOOLCHAIN_STAMP): compiler-changed

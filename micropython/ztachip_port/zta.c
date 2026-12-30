@@ -784,15 +784,16 @@ static mp_obj_t zta_GraphNodeObjectDetection_Print(mp_obj_t self_in) {
 static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeObjectDetection_Print_obj, zta_GraphNodeObjectDetection_Print);
 
 static mp_obj_t zta_GraphNodeObjectDetection_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *args) {
-    mp_arg_check_num(n_args,n_kw,1,1,false);
+    mp_arg_check_num(n_args,n_kw,1,2,false);
     if(!mp_obj_is_type(args[0],&zta_type_Tensor))
         mp_raise_TypeError(MP_ERROR_TEXT("Expected a planar RGB input tensor"));
     zta_GraphNode_obj_t *self = mp_obj_malloc(zta_GraphNode_obj_t,type);
     zta_Tensor_obj_t *input = MP_OBJ_TO_PTR(args[0]);
     self->numTensor=0;
-    self->hwd=MPY_GraphNodeYolo_Create(input->hwd);
+    const char *id=n_args==2 ? mp_obj_str_get_str(args[1]) : "YOLOV10";
+    self->hwd=MPY_GraphNodeYolo_Create(input->hwd,id);
     if(!self->hwd)
-        mp_raise_ValueError(MP_ERROR_TEXT("Y10N.ZUF requires YOLOv10n detection"));
+        mp_raise_ValueError(MP_ERROR_TEXT("Model missing or incompatible. Regenerate in ZTA Control > Model."));
     return MP_OBJ_FROM_PTR(self);
 }
 
@@ -868,7 +869,7 @@ static mp_obj_t zta_GraphNodeLLM_make_new(const mp_obj_type_t *type, size_t n_ar
                                     mp_obj_get_float(args[4]),
                                     mp_obj_get_int(args[5]),
                                     mp_obj_get_int(args[6]));
-    if(!self->hwd) mp_raise_ValueError(MP_ERROR_TEXT("Expected a SmolVLM2 text ZUF"));
+    if(!self->hwd) mp_raise_ValueError(MP_ERROR_TEXT("Model missing or incompatible. Regenerate in ZTA Control > Model."));
     self->numTensor=0;
     return MP_OBJ_FROM_PTR(self);
 }
@@ -937,7 +938,7 @@ static mp_obj_t zta_GraphNodeVisionEncoder_make_new(const mp_obj_type_t *type, s
     zta_Tensor_obj_t *tensorOutput = MP_OBJ_TO_PTR(args[2]);
 
     self->hwd=MPY_GraphNodeVisionEncoder_Create(mp_obj_str_get_str(args[0]),tensorInput->hwd,tensorOutput->hwd);
-    if(!self->hwd) mp_raise_ValueError(MP_ERROR_TEXT("Expected a SmolVLM2 vision ZUF"));
+    if(!self->hwd) mp_raise_ValueError(MP_ERROR_TEXT("Model missing or incompatible. Regenerate in ZTA Control > Model."));
     self->numTensor=0;
     return MP_OBJ_FROM_PTR(self);
 }
@@ -1048,8 +1049,11 @@ static MP_DEFINE_CONST_FUN_OBJ_1(zta_Graph_Run_obj, zta_Graph_Run);
 
 static mp_obj_t zta_Graph_RunWithTimeout(mp_obj_t self_in,mp_obj_t _timeout) {
     zta_Graph_obj_t *self = MP_OBJ_TO_PTR(self_in);
-    int timeout= mp_obj_get_int(_timeout);
-    MPY_Graph_RunWithTimeout(self->hwd,timeout);
+    int timeout=mp_obj_get_int(_timeout);
+    if(timeout<0)
+        mp_raise_ValueError(MP_ERROR_TEXT("Expected a nonnegative timeout"));
+    if(!MPY_Graph_RunWithTimeout(self->hwd,timeout))
+        mp_raise_msg(&mp_type_RuntimeError,MP_ERROR_TEXT("Graph execution failed"));
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(zta_Graph_RunWithTimeout_obj, zta_Graph_RunWithTimeout);

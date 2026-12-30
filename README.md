@@ -1,46 +1,19 @@
 # ZTACHIP
 
-## First installation on a Linux machine
+## Install or update
 
-On an x86-64 Ubuntu desktop, use a checkout in your home folder. Install Git first if necessary.
+**Is this a first install or an update?** Choose the instructions for your Ubuntu machine.
 
-```sh
-git clone https://github.com/ztachip/ztachip.git
-cd ztachip
-sudo ./install-toolchain.sh
-```
+- [First install](Documentation/GettingStarted.md#first-install) sets up the toolchain, model converters and VS Code extensions.
+- [Update](Documentation/GettingStarted.md#upgrade-only) keeps the toolchain and refreshes the converters and extensions.
 
-Run the installer **only on your first ZTACHIP setup on this machine**.
-A normal Git pull or a second checkout can use the existing installation.
-Running the installer again **replaces everything under `/opt/ztachip`**.
-To verify the tools without changing them, run `./install-toolchain.sh --check`.
+Both procedures replace `~/ztachip` with a fresh clone. Push your commits and save local files outside the checkout first.
 
-## Optional VS Code setup
+## Run the demos
 
-The command-line tools are ready to use. To add the IDE later, [download VS Code](https://code.visualstudio.com/download)
-and install the Ubuntu x64 `.deb` package. From the repository root, run the
-following commands as your regular user without sudo.
+Open the project in VS Code and click the **Z** chip. Follow the [tutorials](Documentation/GettingStarted.md#5-tutorials) to generate the models and run the camera or chatbot demo. For PC Sim, leave **Copy to TFTP** unchecked.
 
-```sh
-code --install-extension ms-vscode.cpptools
-code --install-extension ./tools/vscode/ztachip.vsix --force
-code .
-```
-
-The first command installs Microsoft C/C++ for debugging. The second installs
-the [bundled ZTACHIP extension](tools/vscode/ztachip.vsix). You can also
-[install it from the VS Code menus](tools/vscode/README.md#install-or-update).
-
-In VS Code, open the **Z** chip and choose a program and target. For a first test
-without hardware, choose **Kernel test → simple → HW simulator**.
-
-When you connect a programmed FPGA, check [USB access](tools/toolchain/README.md#connect-the-default-board)
-and select **FPGA → JTAG → Test connection**. The default profile starts
-OpenOCD for you. Configure serial output under **JTAG → UART port** when needed.
-Return to **Project** and press **F5** to debug.
-
-See [installation and board setup](tools/toolchain/README.md),
-[VS Code](tools/vscode/README.md) or the [Make commands](SW/hal/README.md).
+For a first test without hardware or models, choose **Kernel test → simple → HW simulator**. See [board setup](tools/toolchain/README.md#connect-the-default-board), [VS Code controls](tools/vscode/README.md), [model commands](Documentation/visionai_programmer_guide.md#41-choose-the-model-files) or [Make targets](SW/hal/README.md).
 
 ---
 

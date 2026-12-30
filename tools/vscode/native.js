@@ -187,26 +187,29 @@ async function beforeLaunch(tasks, task, token) {
             if (!early.has(e.execution)) early.set(e.execution, undefined);
         } else if (e.execution === execution) done(undefined);
     });
-    const cancelled = token.onCancellationRequested(() => {
+    const cancelled = token?.onCancellationRequested(() => {
         execution?.terminate();
         done(undefined);
     });
     try {
-        if (token.isCancellationRequested) return false;
+        if (token?.isCancellationRequested) return false;
         execution = await tasks.executeTask(task);
-        if (token.isCancellationRequested) {
+        if (token?.isCancellationRequested) {
             execution.terminate();
             return false;
         }
         if (early.has(execution)) done(early.get(execution));
         const code = await ended;
-        if (token.isCancellationRequested || code === undefined) return false;
+        if (token?.isCancellationRequested || code === undefined) return false;
+        // model.sh already prints the outcome in Terminal. Throwing here
+        // would repeat an expected task failure in a notification popup.
+        if (task.definition?.action === 'model') return code === 0;
         if (code !== 0) throw Error('Build failed or was cancelled. See the ZTACHIP build task in Terminal.');
         return true;
     } finally {
         listener.dispose();
         taskEnd?.dispose();
-        cancelled.dispose();
+        cancelled?.dispose();
     }
 }
 

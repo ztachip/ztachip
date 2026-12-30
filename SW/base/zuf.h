@@ -72,10 +72,11 @@ public:
     ZUF& operator=(const ZUF&) = delete;
     ZtaStatus Create(const char* fname, const char* model, const char* component);
     ZtaStatus CreateComplete();
-    // Verify both identifiers before using embedded storage or downloading.
+    // id is the uppercased model folder name, e.g. SMOLVLM2. The platform
+    // resolves the filename. Verify family and component before exposing it.
     // Treat views into embedded data as read-only.
     // All returned array views expire at Close(), Open() or destruction.
-    ZtaStatus Open(const char* fname, const char* model, const char* component,
+    ZtaStatus Open(const char* id, const char* model, const char* component,
                    uint32_t maxBytes = UINT32_MAX);
     void Close();
     void WriteItemU32(const char* key, uint32_t v);
@@ -125,7 +126,9 @@ private:
     void writeConfig(ZUF_TYPE type, const char* key, uint32_t numItems, void* items);
 private:
     FILE* m_fp;
-    uint8_t* m_buf; // Owned download allocation, null for a built-in file.
+    struct Download;
+    static Download *downloads;
+    Download *m_download; // Shared by live nodes only. Null for embedded files.
     uint8_t* m_top; // Aligned start of the file, possibly borrowed from newlib.
     uint32_t m_length;
     size_t m_wpos;

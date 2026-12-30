@@ -11,6 +11,10 @@ ifneq ($(strip $(TEST_KERNEL)),)
 ifneq ($(words $(TEST_KERNEL)),1)
 $(error Select one TEST_KERNEL from $(TEST_CHOICES))
 endif
+# Old scripts may still request the detector suite by its former module name.
+ifneq ($(filter yolo YOLO,$(TEST_KERNEL)),)
+override TEST_KERNEL := cnn
+endif
 override TEST_KERNEL := $(strip $(foreach m,$(TEST_CHOICES),$(if $(filter $(m) $(call upper,$(m)),$(TEST_KERNEL)),$(m))))
 ifeq ($(TEST_KERNEL),)
 $(error Unknown TEST_KERNEL. Choose $(TEST_CHOICES))

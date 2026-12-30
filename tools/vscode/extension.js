@@ -6,6 +6,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const project = require('./project');
+const models = require('./models');
 const download = require('./download');
 const board = require('./board');
 const jtag = require('./jtag');
@@ -117,6 +118,7 @@ function activate(context) {
         send({
             type: 'state',
             selection,
+            tftpDir: state.get('tftpDir', ''),
             jtag: selection?.target === 'fpga' ? { ...boardSettings(), devices, uart, boardTest } : undefined,
             kernels,
             targets: project.modes,
@@ -461,7 +463,7 @@ function activate(context) {
         let j;
         try {
             await requireProject(scope);
-            if (job || builds.running) throw Error('A ZTACHIP build or session is already active.');
+            if (job || builds.running || panelAction === 'model') throw Error('A ZTACHIP build or session is already active.');
             const choice = { ...selection },
                 root = folder.uri.fsPath;
             const withDebug = !configIn.noDebug,
@@ -779,12 +781,50 @@ function activate(context) {
         }
     }
 
+    async function prepareModels(m) {
+        await requireProject();
+        if (job || builds.running || panelAction) return;
+        const scope = folder;
+        panelAction = m.type === 'generate' ? 'model' : 'browseTftp';
+        try {
+            if (m.type === 'browseTftp') {
+                const paths = await ui.showOpenDialog({
+                    title: 'Choose TFTP folder', canSelectFolders: true, canSelectFiles: false,
+                    canSelectMany: false, openLabel: 'Use folder',
+                });
+                if (paths?.length) await state.update('tftpDir', paths[0].fsPath);
+            } else {
+                render();
+                if (m.value !== undefined) await state.update('tftpDir', models.tftpFolder(m.value));
+                await models.generate(vscode, scope, m.model, m.value);
+            }
+        } finally {
+            panelAction = undefined;
+            render();
+        }
+    }
+
     async function message(id, m) {
         if (id === projectView) {
             if (m.type === 'build' || m.type === 'rebuild') return runBuild(m.type);
             if (['debug', 'run', 'continue', 'break', 'stop', 'restart'].includes(m.type))
                 return executePanelAction(m.type);
             if (m.type === 'choose') return choose(m.field, m.value);
+            if (m.type === 'modelFolder' && typeof m.value === 'string' && !panelAction)
+                return state.update('tftpDir', m.value);
+            if (m.type === 'listModels') {
+                const view = views.get(id);
+                const reply = { type: 'modelList', request: m.request };
+                try {
+                    await requireProject();
+                    reply.names = await models.listModels(folder);
+                } catch (err) {
+                    reply.error = err.message;
+                }
+                if (view === views.get(id)) return view.panel.webview.postMessage(reply);
+                return;
+            }
+            if (m.type === 'generate' || m.type === 'browseTftp') return prepareModels(m);
             if (m.type === 'jtag' && selection?.target === 'fpga') {
                 if (m.field === 'log') {
                     const file = jtag.logPath(boardSettings());

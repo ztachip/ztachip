@@ -100,6 +100,26 @@ ZtaStatus Graph::Abort() {
    return ZtaStatusOk;
 }
 
+// A pending step can mean a slice was submitted or its job is still in
+// flight. Give short steps the rest of the window, including queue waits.
+// Check the clock between steps only. An individual step can overrun.
+// A zero budget polls once so a cheap display can refresh between steps.
+ZtaStatus Graph::RunFor(int budgetMs) {
+   if(budgetMs<=0)
+      return run(budgetMs);
+   const uint32_t start=TimeGet();
+   int remaining=budgetMs;
+   for(;;) {
+      ZtaStatus rc=run(remaining);
+      if(rc!=ZtaStatusPending)
+         return rc;
+      const uint32_t elapsed=TimeGet()-start; // Unsigned for timer wrap.
+      if(elapsed>=(uint32_t)budgetMs)
+         return ZtaStatusPending;
+      remaining=budgetMs-(int)elapsed;
+   }
+}
+
 // Execute graph
 
 ZtaStatus Graph::run(int timeout) {

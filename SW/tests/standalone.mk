@@ -33,8 +33,8 @@ $(TEST_MANIFEST): check-test-modules | $(OBJDIR)
 	@cmp -s $@.tmp $@ && rm -f $@.tmp || mv -f $@.tmp $@
 -include $(OBJDIR)/tests/runner.d
 $(OBJDIR)/base/newlib.o: $(OBJDIR)/test_files.h
-$(OBJDIR)/test_files.h: tests/embed.py $(TEST_LISTS) $(addprefix fs/,$(TEST_FILES)) $(TEST_MANIFEST) | $(OBJDIR)
-	python3 tests/embed.py "$@" $(TEST_FILES)
+$(OBJDIR)/test_files.h: fs/embed.py $(TEST_LISTS) $(addprefix fs/,$(TEST_FILES)) $(TEST_MANIFEST) | $(OBJDIR)
+	python3 fs/embed.py "$@" $(TEST_FILES)
 $(REF_LIB): $(REF_OBJS) $(TEST_MANIFEST)
 	rm -f $@
 	$(RISCV_AR) rcs $@ $(REF_OBJS)

@@ -140,7 +140,7 @@ ZtaStatus GraphNodeLLM::loadModel(const char* checkpoint_path) {
 
     printf("Opening model\r\n");
 
-    if(m_zuf.Open(checkpoint_path,"SmolVLM2","text") != ZtaStatusOk)
+    if(m_zuf.Open(checkpoint_path,"SmolVLM2","vlm") != ZtaStatusOk)
         return ZtaStatusFail;
 
     if(!smolWeightLayout(m_zuf,LLM_WEIGHT_LAYOUT))

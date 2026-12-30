@@ -60,9 +60,9 @@ public:
    Graph();
    ~Graph();
    ZtaStatus Clear();
-   ZtaStatus Abort();
-   // Stop scheduling and drain queued work; keep the node list. The caller
+   // Stop scheduling and drain queued work. Keep the node list. The caller
    // must also Clear/Reset stateful nodes before the next run.
+   ZtaStatus Abort();
    ZtaStatus Add(GraphNode *node);
    ZtaStatus Verify();
    ZtaStatus Prepare();
@@ -72,7 +72,10 @@ public:
       else
          return false;
    }
+   // Run(nonnegative) attempts one node step. RunFor spends a shared
+   // millisecond budget across steps, stopping at the end of this graph.
    inline ZtaStatus Run(int timeout) {return run(timeout);}
+   ZtaStatus RunFor(int budgetMs);
    inline ZtaStatus RunUntilCompletion() {
       ZtaStatus rc;
 	  for(;;) {

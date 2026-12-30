@@ -8,6 +8,9 @@
 extern "C" {
 #endif
 
+// Headless graph tests can select the input directory without starting video.
+void SimPcSetModelDirectory(const char *root);
+
 // PC only. HalVideoInit calls this after the application resolves its paths.
 // Video startup is independent of the vision demo's model and label files.
 //
@@ -15,8 +18,8 @@ extern "C" {
 // bitmap2   Optional second picture. F2 switches between the two loaded
 //           images once per press. Each capture repeats the selected image
 //           until the next press. Pass NULL for a fixed camera with F2 disabled.
-// modelDir  Directory containing the SIM_PC ZUF files. The path is copied
-//           here and the files are opened later by NetTftpDownload.
+// modelDir  SW/models, or an override directory containing the ZUF files
+//           directly. NetTftpDownload opens each file on demand.
 // Call once on the demo thread. Start the demo only on ZtaStatusOk.
 // On failure SimPcInit prints a diagnostic and returns ZtaStatusFail.
 ZtaStatus SimPcInit(const char *bitmap, const char *bitmap2, const char *modelDir);

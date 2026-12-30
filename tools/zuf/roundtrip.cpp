@@ -7,18 +7,21 @@
 #include <cassert>
 #include <cstring>
 
+static const char *fixtures[3];
 static unsigned transfers;
 alignas(4096) static uint8_t image[8192];
 static size_t imageBytes;
 
 const uint8_t *ztaBuiltinFile(const char *name, size_t *bytes) {
-    *bytes = strcmp(name, "Y10N.ZUF") == 0 ? imageBytes : 0;
+    *bytes = strcmp(name, "YOLOV10.ZUF") == 0 ? imageBytes : 0;
     return *bytes ? image : nullptr;
 }
 
 size_t NetTftpDownload(uint32_t, char *name, uint8_t *buf, size_t bytes, bool) {
     ++transfers;
-    FILE *file = fopen(name, "rb");
+    int i = !strcmp(name,"TEST.ZUF") ? 0 : !strcmp(name,"OLD.ZUF") ? 1 : 2;
+    assert(i<2 || !strcmp(name,"BAD.ZUF"));
+    FILE *file = fopen(fixtures[i], "rb");
     if (!file) return 0;
     size_t n = fread(buf, 1, bytes, file);
     fclose(file);
@@ -29,6 +32,7 @@ int main(int argc, char **argv) {
     assert(argc == 5);
     ZUF file;
     const char *src = argv[1];
+    for(int i=0;i<3;++i) fixtures[i]=argv[i+1];
     FILE *in = fopen(src, "rb");
     assert(in);
     imageBytes = fread(image, 1, sizeof(image), in);
@@ -41,31 +45,45 @@ int main(int argc, char **argv) {
     uint8_t *ptr, *again;
     uint32_t n;
     for (int i = 0; i < 2; ++i) {
-        assert(file.Open("Y10N.ZUF", "YOLOv10", "detection") == ZtaStatusOk);
+        assert(file.Open("YOLOV10", "YOLOv10", "detection") == ZtaStatusOk);
         assert(file.ReadArrayU8("weights", n, &ptr) && n == 512 && ptr == image + 4096);
         file.Close();
     }
-    assert(file.Open("Y10N.ZUF", "SmolVLM2", "text") == ZtaStatusFail);
-    assert(file.Open("Y10N.ZUF", "YOLOv10", "detection", 128) == ZtaStatusFail);
+    assert(file.Open("YOLOV10", "SmolVLM2", "text") == ZtaStatusFail);
+    assert(file.Open("YOLOV10", "YOLOv10", "detection", 128) == ZtaStatusFail);
     --imageBytes;
-    assert(file.Open("Y10N.ZUF", "YOLOv10", "detection") == ZtaStatusFail);
+    assert(file.Open("YOLOV10", "YOLOv10", "detection") == ZtaStatusFail);
     ++imageBytes;
     image[imageBytes-1] = 1;
-    assert(file.Open("Y10N.ZUF", "YOLOv10", "detection") == ZtaStatusFail);
+    assert(file.Open("YOLOV10", "YOLOv10", "detection") == ZtaStatusFail);
     assert(transfers == 0 && !file.ReadArrayU8("weights", n, &ptr));
 
+    assert(file.Open("yolov10", "YOLOv10", "detection")==ZtaStatusFail);
+    assert(file.Open("YOLOV10.ZUF", "YOLOv10", "detection")==ZtaStatusFail);
+    assert(file.Open("TEST_PC", "YOLOv10", "detection")==ZtaStatusFail);
+    assert(transfers==0);
+
     // Non-embedded files still probe identity before a full download.
-    assert(file.Open(src, "SmolVLM2", "text") == ZtaStatusFail && transfers == 1);
-    assert(file.Open(src, "YOLOv10", "vision") == ZtaStatusFail && transfers == 2);
-    assert(file.Open(src, "YOLOv10", "detection", 128) == ZtaStatusFail && transfers == 3);
-    assert(file.Open(src, "YOLOv10", "detection") == ZtaStatusOk && transfers == 5);
+    assert(file.Open("TEST", "SmolVLM2", "text") == ZtaStatusFail && transfers == 1);
+    assert(file.Open("TEST", "YOLOv10", "vision") == ZtaStatusFail && transfers == 2);
+    assert(file.Open("TEST", "YOLOv10", "detection", 128) == ZtaStatusFail && transfers == 3);
+    assert(file.Open("TEST", "YOLOv10", "detection") == ZtaStatusOk && transfers == 5);
     assert(file.ReadArrayU8("weights", n, &ptr) && n == 512);
     assert(file.ReadArrayU8("weights", n, &again) && ptr == again);
     assert(reinterpret_cast<uintptr_t>(ptr) % 4096 == 0);
     for (unsigned i=0; i<n; ++i) assert(ptr[i] == (uint8_t)i);
-    assert(file.Open(argv[2], "YOLOv10", "detection") == ZtaStatusFail && transfers == 6);
+    // Simulate the two nodes that share one model. Closing the first
+    // must keep the second node's views valid, with no second transfer.
+    ZUF second;
+    assert(second.Open("TEST", "SmolVLM2", "vlm")==ZtaStatusFail);
+    assert(second.Open("TEST", "YOLOv10", "detection", 128)==ZtaStatusFail);
+    assert(second.Open("TEST", "YOLOv10", "detection")==ZtaStatusOk && transfers==5);
+    file.Close();
+    assert(second.ReadArrayU8("weights",n,&again) && ptr==again && again[42]==42);
+    second.Close();
+    assert(file.Open("OLD", "YOLOv10", "detection") == ZtaStatusFail && transfers == 6);
     assert(!file.ReadArrayU8("weights", n, &ptr));
-    assert(file.Open(argv[3], "YOLOv10", "detection") == ZtaStatusFail && transfers == 8);
+    assert(file.Open("BAD", "YOLOv10", "detection") == ZtaStatusFail && transfers == 8);
     assert(!file.ReadArrayU8("weights", n, &ptr));
 
     // Write an independent fixture. Python checks it byte for byte.

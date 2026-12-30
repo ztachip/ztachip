@@ -2,57 +2,9 @@
 
 ## First installation on an Ubuntu desktop
 
-Use x86-64 Linux. Ubuntu 22.04 or newer is the intended setup. Keep the checkout
-under your home directory on the Linux disk. Reserve at least 6 GB for the first
-toolchain installation, plus space for Ubuntu packages, builds and models. A
-VirtualBox shared folder works well for transferring files into the VM.
+Follow [First install](../../Documentation/GettingStarted.md#first-install) on a new computer or [Update](#update-the-checkout-or-extension) if you have the toolchain. Both start with a fresh clone. Save your work outside `~/ztachip` first.
 
-```sh
-# Install Git if it is missing.
-sudo apt update
-sudo apt install git
-git clone https://github.com/ztachip/ztachip.git
-cd ztachip
-sudo ./install-toolchain.sh
-./install-toolchain.sh --check
-```
-
-**Run the installer only once per machine or VM.** Once installed, the same
-tools serve other checkouts and regular Git updates. If a VM already has
-ZTACHIP installed, run `./install-toolchain.sh --check` to verify it.
-
-**Every installation is a clean installation.** Rerunning the installer deletes
-all previous releases and any other files in `/opt/ztachip` after the replacement
-passes validation. Reserve that directory for ZTACHIP. There is no separate
-deletion prompt or saved rollback copy.
-
-Start the installer from your regular Linux account. It requests sudo automatically
-if you omit it. Ubuntu may ask for your password.
-
-Downloads, compilation and checks run as the user who invoked sudo. The
-installer asks before installing missing Ubuntu packages. It leaves USB
-permissions, serial port choices, VS Code and extensions untouched.
-
-## Optional VS Code setup
-
-You can use Make and GDB immediately. When you want the IDE, download the
-x64 `.deb` from [Microsoft](https://code.visualstudio.com/download) and open it
-in Ubuntu’s software center to install VS Code. If VS Code is already installed,
-skip that step.
-
-From the ZTACHIP repository root, use your regular account without sudo to install
-Microsoft C/C++ and the ZTACHIP extension and open the project.
-
-```sh
-code --install-extension ms-vscode.cpptools
-code --install-extension ./tools/vscode/ztachip.vsix --force
-code .
-```
-
-If the folder is already open, run **Developer: Reload Window**. Open the **Z**
-chip in the Activity Bar. The [VS Code guide](../vscode/README.md#install-or-update)
-also covers installation from the Extensions view. You can install or update
-the plugin at any time without rerunning the toolchain installer.
+Allow at least 6 GB for the toolchain, plus space for packages, builds and models. The installer sets up the model converters and, when VS Code is available, the extensions. Generate models separately using the [tutorials](../../Documentation/GettingStarted.md#5-tutorials) or [model commands](../../Documentation/visionai_programmer_guide.md#41-choose-the-model-files).
 
 ## Check the installation without USB
 
@@ -175,12 +127,7 @@ the exact ELF path.
 
 ## Update the checkout or extension
 
-Use `git pull --ff-only` for normal source updates. If the bundled extension
-changed, run the command below and then choose **Developer: Reload Window**.
-
-```sh
-code --install-extension ./tools/vscode/ztachip.vsix --force
-```
+Follow [Update](../../Documentation/GettingStarted.md#upgrade-only) to replace the checkout and refresh the converters and VS Code extensions. The compiler and debugger stay in `/opt/ztachip`. [Generate the models](../../Documentation/GettingStarted.md#model-tab) in the new checkout.
 
 ## Clean reinstallation
 

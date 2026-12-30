@@ -1,15 +1,10 @@
 # ztachip PC Simulator
 
-Open `SW/sim_pc` in VS Code to build and run the simulator on Windows or
-Linux. It provides a simulated camera, display and UART, and runs the
-reference kernels on the host CPU.
+PC Sim runs the reference kernels on your computer and provides a simulated camera, display and UART.
 
-The included [board application](../src/vision_ai.cpp) demonstrates object
-detection, edge detection, Harris corners, optical flow and a four-panel
-view. Both detection views use the supplied `SW/fs/Y10N.ZUF`. To test
-[another resolution](../apps/yolo/README.md), put `Y10N.ZUF` in the directory
-selected by `ZTA_MODELS`. Only the chatbot needs separate PC-layout ZUF files.
-Set `ZTA_YOLO_FIRST=1` to open the detector directly.
+In VS Code, open the repository root and choose **ZTA Control → Model → All models**. Leave **Copy to TFTP** unchecked and click **Generate**. For PC-only files, run `make -C SW/models all TARGET=pc-sim` from the repository root.
+
+The [camera demo](../src/vision_ai.cpp) reads the [local model files](../../Documentation/visionai_programmer_guide.md#41-choose-the-model-files). Set `ZTA_YOLO_FIRST=1` to open object detection directly.
 
 ## Choose an entry point
 
@@ -58,10 +53,10 @@ With no arguments, the simulator loads [camera.bmp](camera.bmp) and
 [camera2.bmp](camera2.bmp) at startup. It shows the first picture until
 you press **F2**. To try a different pair, replace the two BMPs and restart.
 
-For a fixed camera or another model directory, set `ZTA_CAMERA` and
+For a fixed camera or a directory containing the PC ZUF files directly, set `ZTA_CAMERA` and
 `ZTA_MODELS` to absolute paths. For example, from `SW/sim_pc` on Linux run
 
-    ZTA_CAMERA="$PWD/camera.bmp" ZTA_MODELS="$PWD/../apps/llm/models/generated_pc" ./build/linux/sim_pc
+    ZTA_CAMERA="$PWD/camera.bmp" ZTA_MODELS="$HOME/ztachip-models" ./build/linux/sim_pc
 
 The previous [desktop launcher](main.cpp) remains available with positional
 arguments. Select it explicitly using `make build TARGET=pc-sim MAIN=SW/sim_pc/main.cpp`
@@ -84,17 +79,15 @@ Click the display window to give it keyboard focus.
   The terminal echoes input and answers. Pressing a key during generation
   can cancel the current operation.
 
-If the VLM chatbot cannot load a model, the error screen identifies the PC file.
-Press **R** after correcting the file or **F1** to open the four camera views.
-YOLOv10n loads its weights only in detection views. Its title appears on the
-first frame and its elapsed time appears after the first pass.
+If a model is missing or incompatible, the terminal and display show how
+to regenerate it. The bare-metal demo moves on after eight seconds. Press
+**F1** to advance immediately or to cycle back after fixing the file.
+MicroPython returns to the prompt. PC Sim reads the regenerated files locally.
 
 In the motion view, press **F2** to see
 a brief change across the kitten on the left. It moves six pixels between
 the two images. The motion view returns to black while the picture is still.
 
-For the chatbot, follow [the PC ZUF instructions](../apps/llm/models/README.md#pc-simulation).
-Use named row-major VISION_SIM_PC.ZUF and TEXT_SIM_PC.ZUF files. [Upgrade older files](../../Documentation/visionai_programmer_guide.md#44-upgrade-existing-models) before opening the chatbot.
 At the chatbot prompt, type **$IMAGE**, wait for the prompt, then ask **What do you see?**
 After switching pictures with **F2**, enter **$IMAGE** again to analyze the new picture.
 Switch away and back to start a new session. The old console-only commands
@@ -108,9 +101,9 @@ The [HAL guide](../hal/README.md) describes the shared interface and device capa
 - [The shared entry point](../src/main.cpp) initializes the runtime and
   starts the vision demo. The PC HAL resolves device paths.
 - [sim_pc.c](base/sim_pc.c) implements the host devices and job, timing and
-  memory services. The simulated TFTP service translates the board's ZUF
-  filenames to the two PC filenames. The detector opens the same Y10N.ZUF
-  on PC and FPGA. The font still uses standard file I/O.
+  memory services. [PC model lookup](base/models.cpp) tries `ID_PC.ZUF` first,
+  then `ID.ZUF` if the PC version is absent. The detector shares `YOLOV10.ZUF`
+  with the FPGA. The font still uses standard file I/O.
 - The camera stores each BMP as 640 × 480 interleaved RGB. It keeps
   delivering the selected picture at about 30 Hz. After **F2**, the next
   `CameraCaptureReady()` publishes the new picture for `CameraGetCapture()`.

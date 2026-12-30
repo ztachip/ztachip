@@ -39,8 +39,8 @@
 #include "../apps/resize/kernels/resize.h"
 #include "../apps/gaussian/gaussian.h"
 #include "../apps/equalize/equalize.h"
-#include "../apps/yolo/yolo.h"
-#include "../apps/gdi/gdi.h"
+#include "../apps/cnn/yolo.h"
+#include "model_error.h"
 #include "../apps/llm/llm.h"
 #include "../apps/llm/vision_encoder.h"
 
@@ -68,9 +68,7 @@
 
 #define VLM_IMAGE_SIZE 512
 
-static const char *visionModel="VISION_ZTA_Z.ZUF";
-
-static const char *textModel="TEXT_ZTA.ZUF";
+static const char *vlmModel="SMOLVLM2";
 
 #define AI_OUTPUT_NUM_LINE 3 // Number of lines to show AI output
 
@@ -102,7 +100,7 @@ static const char *testcase_label[TestCaseMax]= {
    "PointOfInterest",
    "MotionDectect",
    "VLM Chatbot",
-   "YOLOv10n -- ms"
+   "Multitask"
 };
 
 #define NUM_PROGRESS  8
@@ -317,7 +315,7 @@ void Chatbot_UI::SwitchToUser() {
 }
 
 // Return the failed model name, or nullptr when the user leaves the demo.
-// Unwind both model objects before waiting for a retry. A text load failure
+// Release both models before switching demos. A text load failure
 // can otherwise leave the entire vision checkpoint resident.
 static const char *chatbot() {
    ZtaStatus rc;
@@ -359,20 +357,20 @@ static const char *chatbot() {
                               64,-16,512,512,0,0,512,512);
    assert(rc==ZtaStatusOk);
    if(nodeVisionEncoder.Create(&tensorLLM[0],&tensorLLM[1])!=ZtaStatusOk ||
-      nodeVisionEncoder.Open(visionModel)!=ZtaStatusOk)
-      return visionModel;
+      nodeVisionEncoder.Open(vlmModel)!=ZtaStatusOk)
+      return vlmModel;
    graphVLM.Add(&nodeConvert2Int8);
    graphVLM.Add(&nodeVisionEncoder);
    if(graphVLM.Verify()!=ZtaStatusOk)
-      return visionModel;
-   if(nodeLLM.Create()!=ZtaStatusOk || nodeLLM.Open(textModel)!=ZtaStatusOk)
-      return textModel;
+      return vlmModel;
+   if(nodeLLM.Create()!=ZtaStatusOk || nodeLLM.Open(vlmModel)!=ZtaStatusOk)
+      return vlmModel;
    nodeLLM.SystemPrompt(SYSTEM_PROMPT);
    nodeLLM.SetSamplingPolicyGreedy(40);
    nodeLLM.SetConsoleOutput(true);
    graphLLM.Add(&nodeLLM);
    if(graphLLM.Verify()!=ZtaStatusOk)
-      return textModel;
+      return vlmModel;
    chatbotUI.Create(true);
    
    displayBuffer=DisplayGetBuffer();
@@ -464,38 +462,6 @@ static const char *chatbot() {
       if(!llmBusy && !vlmBusy)
          chatbotUI.SwitchToUser();
    }
-}
-
-// YOLO is embedded. SmolVLM2 still needs two external, named ZUFs.
-// Keep the failure visible until the user chooses to retry or move on.
-static bool retryVlm(const char *model) {
-#ifdef ZTA_SIM
-   // Match the filenames selected by the simulator's NetTftpDownload.
-   const char *file=model==visionModel ? "VISION_SIM_PC.ZUF" : "TEXT_SIM_PC.ZUF";
-   const char *source="Check the ZTA_MODELS directory.";
-   const char *controls="R to retry    F1 for next demo";
-#else
-   const char *file=model;
-   const char *source="Check TFTP at 10.10.10.10.";
-   const char *controls="UART R to retry    Button for next demo";
-#endif
-   printf("VLM Chatbot failed to load %s. %s\r\n%s\r\n",file,source,controls);
-   fflush(stdout);
-   memset(DisplayGetBuffer(),0,3*WEBCAM_WIDTH*WEBCAM_HEIGHT);
-   GdiDrawText("VLM Chatbot - cannot load model",0,0);
-   GdiDrawText(file,2*ALPHABET_DIM,0);
-   GdiDrawText(source,4*ALPHABET_DIM,0);
-   GdiDrawText("Use named SmolVLM2 ZUF files.",5*ALPHABET_DIM,0);
-   GdiDrawText(controls,7*ALPHABET_DIM,0);
-   FLUSH_DATA_CACHE();
-   DisplayUpdateBuffer();
-   while(!PushButtonGetState()) {
-      if(UartReadAvailable()) {
-         int key=UartRead();
-         if(key=='r' || key=='R') return true;
-      }
-   }
-   return false;
 }
 
 #ifdef ZTA_YOLO_PROFILE
@@ -726,9 +692,9 @@ static int vision(TestCase testcase) {
    if(testcase==TestCaseObjectDetection || testcase==TestCaseAll) {
       // In the tiled view graph already produces tensor[1]. The detector
       // takes its own resized copy for the duration of the inference.
-      if(detector.Create(&detectionInput)!=ZtaStatusOk) {
-         GdiDrawText("Cannot load Y10N.ZUF",0,0);
-         DisplayUpdateBuffer();
+      const char *model="YOLOV10";
+      if(detector.Create(&detectionInput,model)!=ZtaStatusOk) {
+         reportModelError(model,true);
          return 1;
       }
       const int side=detector.Size();
@@ -828,8 +794,10 @@ static int vision(TestCase testcase) {
                GdiDrawText(buf,y,x);
             }
          }
-         // Keep the last completed measurement visible during the next pass.
-         if(haveTiming)
+         // Only full-screen detection shows the last completed measurement.
+         if(testcase==TestCaseAll)
+            snprintf(buf,sizeof(buf),"%s",testcase_label[testcase]);
+         else if(haveTiming)
             snprintf(buf,sizeof(buf),"YOLOv10n %lu ms %s",(unsigned long)lastDetectionMs,progress_str[progress_cnt]);
          else
             snprintf(buf,sizeof(buf),"%s %s",testcase_label[testcase],progress_str[progress_cnt]);
@@ -859,21 +827,14 @@ static int vision(TestCase testcase) {
             if(graphNN.Prepare()!=ZtaStatusOk) return 1;
          }
          if(graphNN.IsRunning()) {
-            // Graph::Run with a nonnegative argument advances at most one
-            // node or YOLO slice. With all four tiles busy, a new frame may
-            // already be waiting after every display pass. One step per
-            // refresh then stretches one detection over hundreds of frames.
-            // Give the detector a wall-clock window, including queue waits.
-            // The full-screen camera is cheap and still polls every step.
-            const uint32_t start=testcase==TestCaseAll ? TimeGet() : 0;
-            do {
-               rc=graphNN.Run(1);
-               if(rc!=ZtaStatusOk && rc!=ZtaStatusPending) {
-                  graphNN.Abort();
-                  return 1;
-               }
-            } while(testcase==TestCaseAll && graphNN.IsRunning() &&
-                    uint32_t(TimeGet()-start)<TILED_YOLO_BUDGET_MS);
+            // The four display tiles can take a whole camera period. Spending
+            // a window on YOLO avoids paying for a refresh per CNN slice.
+            // The cheap full-screen view can poll the camera after each step.
+            rc=testcase==TestCaseAll ? graphNN.RunFor(TILED_YOLO_BUDGET_MS) : graphNN.Run(1);
+            if(rc!=ZtaStatusOk && rc!=ZtaStatusPending) {
+               graphNN.Abort();
+               return 1;
+            }
             if(!graphNN.IsRunning()) {
 #ifdef ZTA_YOLO_PROFILE
                const uint32_t previousMs=lastDetectionMs;
@@ -918,8 +879,8 @@ void ztachip_demo() {
    for(;;) {
       if(testcase == TestCaseChatbot) {
          const char *failedModel=chatbot();
-         if(failedModel && retryVlm(failedModel))
-            continue;
+         if(failedModel)
+            reportModelError(failedModel,true);
       } else
          vision((TestCase)testcase);
       count=0;

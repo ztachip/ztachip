@@ -24,28 +24,35 @@
 #include <string.h>
 #include "util.h"
 #include "net.h"
-#ifdef ZTA_YOLO_DEMO
+#ifdef ZTA_EMBEDDED_MODELS
 #include "builtin_files.h"
 #endif
 
 #define BYTE_ALIGNMENT 16 // Tensor begins at byte alignment address
  
-// Constructor
+// The graph creates and closes its nodes on the application thread. Multiple
+// nodes can use the same immutable model (e.g. SmolVLM2 vision and text).
+// Retain a single aligned transfer only while at least one node has it open.
+struct ZUF::Download {
+    Download *next;
+    uint8_t *data;
+    uint32_t length, users;
+    char id[64];
+};
+ZUF::Download *ZUF::downloads = nullptr;
+
 
 ZUF::ZUF() {
     m_fp = 0;
     m_top = 0;
-    m_buf = 0;
+    m_download = nullptr;
     m_length = 0;
 }
 
 // Destructor
 
 ZUF::~ZUF() {
-    if(m_fp)
-        fclose(m_fp);
-    if (m_buf)
-        free(m_buf);
+    Close();
 }
 
 // Open and create a ZUF file
@@ -136,30 +143,48 @@ static const char *identity(uint8_t *base,uint32_t limit,uint32_t &pos,const cha
 }
 #endif
 
-ZtaStatus ZUF::Open(const char *fname,const char *model,const char *component,uint32_t maxBytes) {
+ZtaStatus ZUF::Open(const char *id,const char *model,const char *component,uint32_t maxBytes) {
     Close();
 #ifndef QUANTIZER
-    if(!fname || !validIdentity(model) || !validIdentity(component)) return ZtaStatusFail;
+    if(!validIdentity(id) || !validIdentity(model) || !validIdentity(component))
+        return ZtaStatusFail;
+    const size_t len=strlen(id);
+    if(strspn(id,"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=len ||
+       (len>=3 && !strcmp(id+len-3,"_PC"))) {
+        printf("Expected an uppercase model ID without a filename extension. Got %s\r\n",id);
+        return ZtaStatusFail;
+    }
+    char file[68]; // 63 characters, .ZUF and the terminator
+    memcpy(file,id,len);
+    memcpy(file+len,".ZUF",5);
     uint8_t prefix[256];
-    char *file=const_cast<char *>(fname);
     const uint8_t *image=nullptr;
     size_t imageBytes=0;
-#ifdef ZTA_YOLO_DEMO
-    image=ztaBuiltinFile(fname,&imageBytes);
+#ifdef ZTA_EMBEDDED_MODELS
+    image=ztaBuiltinFile(file,&imageBytes);
 #endif
+    Download *shared=nullptr;
+    if(!image) {
+        for(shared=downloads;shared;shared=shared->next)
+            if(!strcmp(shared->id,id)) break;
+        if(shared) {
+            image=shared->data;
+            imageBytes=shared->length;
+        }
+    }
     size_t n;
     if(image) {
         // A bad embedded model must fail locally. Never retry it over TFTP.
-        printf("Loading embedded model file %s\r\n",fname);
+        printf("Loading %s model file %s\r\n",shared ? "shared" : "embedded",file);
         n=imageBytes<sizeof(prefix) ? imageBytes : sizeof(prefix);
         memcpy(prefix,image,n);
     } else {
-        printf("Loading model file %s\r\n",fname);
+        printf("Loading model file %s\r\n",file);
         n=NetTftpDownload(0x0a0a0a0a,file,prefix,sizeof(prefix),false);
     }
     ZUF_HEADER h;
     if(n<sizeof(h)) {
-        printf("Cannot read ZUF header from %s\r\n",fname);
+        printf("Cannot read ZUF header from %s\r\n",file);
         return ZtaStatusFail;
     }
     memcpy(&h,prefix,sizeof(h));
@@ -170,7 +195,7 @@ ZtaStatus ZUF::Open(const char *fname,const char *model,const char *component,ui
     if(memcmp(h.magicNumber,ZUF_MAGIC_NUMBER,8) || memcmp(h.ver,version,sizeof(version)) ||
        memcmp(h.reserved,reserved,sizeof(reserved)) || length<n || length<=sizeof(h) ||
        (image && (length!=imageBytes || ((uintptr_t)image & 4095)))) {
-        printf("Invalid ZUF header in %s\r\n",fname);
+        printf("Invalid ZUF header in %s\r\n",file);
         return ZtaStatusFail;
     }
     uint32_t pos=sizeof(h);
@@ -178,36 +203,47 @@ ZtaStatus ZUF::Open(const char *fname,const char *model,const char *component,ui
     const char *part=identity(prefix,n,pos,"model.component");
     if(!name || !part) {
         printf("Missing or invalid ZUF identity in %s. Expected %s/%s. Upgrade or regenerate.\r\n",
-               fname,model,component);
+               file,model,component);
         return ZtaStatusFail;
     }
     if(strcmp(name,model) || strcmp(part,component)) {
         printf("Wrong ZUF model in %s. Expected %s/%s, got %s/%s.\r\n",
-               fname,model,component,name,part);
+               file,model,component,name,part);
         return ZtaStatusFail;
     }
-    if(length>maxBytes || length>UINT32_MAX-4095) {
+    if(length>maxBytes || length>UINT32_MAX-4095-sizeof(Download)) {
         printf("ZUF too large for %s/%s\r\n",model,component);
         return ZtaStatusFail;
     }
     if(image) {
-        // The legacy record API returns mutable pointers. Embedded views
-        // are read-only. Leave m_buf null so Close() never frees ELF data.
+        // Even a shared view must pass the caller's identity and size checks.
         m_top=const_cast<uint8_t *>(image);
+        if(shared) {
+            m_download=shared;
+            ++shared->users;
+            m_length=length; // Its record stream was verified on first open.
+            return ZtaStatusOk;
+        }
     } else {
-        // SmolVLM2 and external models still use one page-aligned download.
-        m_buf=(uint8_t *)malloc(length+4095);
-        if(!m_buf) return ZtaStatusFail;
-        m_top=(uint8_t *)(((uintptr_t)m_buf+4095)&~(uintptr_t)4095);
+        // Store the small owner record before the aligned weight data.
+        m_download=(Download *)malloc(sizeof(Download)+length+4095);
+        if(!m_download) return ZtaStatusFail;
+        m_top=(uint8_t *)(((uintptr_t)(m_download+1)+4095)&~(uintptr_t)4095);
+        m_download->data=m_top;
+        m_download->length=length;
+        m_download->users=1;
+        memcpy(m_download->id,id,len+1);
+        m_download->next=downloads;
+        downloads=m_download;
         if(NetTftpDownload(0x0a0a0a0a,file,m_top,length,true)!=length ||
            memcmp(prefix,m_top,n)) {
-            printf("Incomplete or changed ZUF file %s\r\n",fname);
+            printf("Incomplete or changed ZUF file %s\r\n",file);
             Close();
             return ZtaStatusFail;
         }
     }
     if(m_top[length-1]!=ZUF_TYPE_EOF) {
-        printf("Incomplete or changed ZUF file %s\r\n",fname);
+        printf("Incomplete or changed ZUF file %s\r\n",file);
         Close();
         return ZtaStatusFail;
     }
@@ -215,7 +251,7 @@ ZtaStatus ZUF::Open(const char *fname,const char *model,const char *component,ui
         ZUF_CONFIG_ELE e;
         if(!record(m_top,length-1,pos,e) || !strcmp(e.key,"model.name") ||
            !strcmp(e.key,"model.component")) {
-            printf("Invalid ZUF record in %s\r\n",fname);
+            printf("Invalid ZUF record in %s\r\n",file);
             Close();
             return ZtaStatusFail;
         }
@@ -241,8 +277,14 @@ ZtaStatus ZUF::Open(const char *fname,const char *model,const char *component,ui
 void ZUF::Close() {
     if(m_fp) fclose(m_fp);
     m_fp=nullptr;
-    free(m_buf);
-    m_buf=m_top=nullptr;
+    if(m_download && --m_download->users==0) {
+        Download **link=&downloads;
+        while(*link!=m_download) link=&(*link)->next;
+        *link=m_download->next;
+        free(m_download);
+    }
+    m_download=nullptr;
+    m_top=nullptr;
     m_length=0;
 }
 

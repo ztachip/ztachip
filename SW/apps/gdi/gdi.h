@@ -11,10 +11,11 @@
 
 extern bool GdiInit(); 
 
+extern uint8_t *GdiFont;
+
 // Draw text
 
 inline void GdiDrawText(const char *str,int r,int c) {
-    extern uint8_t *GdiFont;
     uint8_t *screen=DisplayGetBuffer();
     int i,j,idx;
     uint8_t *s,*d;

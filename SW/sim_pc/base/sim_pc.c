@@ -39,7 +39,6 @@ static struct {
     uint32_t deadline;
 } camera;
 static SDL_Surface *canvas;
-static char *modelDirectory;
 static uint32_t jobs[MAX_JOB_QUEUE];
 
 // Linux MicroPython can block indefinitely in input, native code, or GDB.
@@ -95,10 +94,8 @@ static void shutdownPc(void) {
     for (unsigned i = 0; i < camera.count; ++i)
         SDL_FreeSurface(camera.frames[i]);
     if (window) SDL_DestroyWindow(window);
-    SDL_free(modelDirectory);
     canvas = NULL;
     window = NULL;
-    modelDirectory = NULL;
     memset(&camera, 0, sizeof(camera));
     SDL_Quit();
 }
@@ -221,8 +218,8 @@ ZtaStatus SimPcInit(const char *bitmap, const char *bitmap2, const char *modelDi
         shutdownPc();
         return ZtaStatusFail;
     }
-    modelDirectory = SDL_strdup(modelDir);
-    if (!modelDirectory || DisplayInit(DISPLAY_WIDTH, DISPLAY_HEIGHT) != ZtaStatusOk ||
+    SimPcSetModelDirectory(modelDir);
+    if (DisplayInit(DISPLAY_WIDTH, DISPLAY_HEIGHT) != ZtaStatusOk ||
         CameraInit(WEBCAM_WIDTH, WEBCAM_HEIGHT) != ZtaStatusOk) {
         fprintf(stderr, "Cannot initialize PC devices: %s\n", SDL_GetError());
         shutdownPc();
@@ -513,45 +510,3 @@ uint32_t ztaGetNextJobId(int queue) {
     assert(queue >= 0 && queue < MAX_JOB_QUEUE);
     return ((uint32_t)queue << 24) | (++jobs[queue] & 0xffffffu);
 }
-
-// NetTftpDownload replaces the Ethernet TFTP client in base/net.cpp.
-// ZUF::Open calls it twice, first for the header and then for the entire
-// file. Open from byte zero each time and return the actual byte count.
-// These are local SDL reads. Keep explicit paths and the model directory
-// override for testing alternate resolutions. The stock detector can also
-// read the same SW/fs asset that newlib embeds in the FPGA program.
-size_t NetTftpDownload(uint32_t server, char *name, uint8_t *buf, size_t size, bool progress) {
-    (void)server;
-    const char *local = name;
-    if (strcmp(name, "VISION_ZTA_Z.ZUF") == 0)
-        local = "VISION_SIM_PC.ZUF";
-    else if (strcmp(name, "TEXT_ZTA.ZUF") == 0)
-        local = "TEXT_SIM_PC.ZUF";
-
-    char *path = NULL;
-    if (local != name || strcmp(name, "Y10N.ZUF") == 0) {
-        if (!modelDirectory) return 0;
-        if (SDL_asprintf(&path, "%s/%s", modelDirectory, local) < 0)
-            return 0;
-        local = path;
-    }
-    SDL_RWops *file = SDL_RWFromFile(local, "rb");
-#ifdef ZTA_DEMO_FS
-    if (!file && strcmp(name, "Y10N.ZUF") == 0) {
-        local = ZTA_DEMO_FS "/Y10N.ZUF";
-        file = SDL_RWFromFile(local, "rb");
-    }
-#endif
-    size_t count = 0;
-    if (!file) {
-        fprintf(stderr, "Cannot open %s.\n", local);
-    } else {
-        if (progress)
-            printf("Reading %s\n", local);
-        count = SDL_RWread(file, buf, 1, size);
-        SDL_RWclose(file);
-    }
-    SDL_free(path);
-    return count;
-}
-

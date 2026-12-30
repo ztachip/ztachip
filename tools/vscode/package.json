@@ -3,7 +3,7 @@
   "displayName": "ZTACHIP",
   "publisher": "ztachip",
   "description": "Configure ZTACHIP projects and inspect accelerator registers, memory and activity using VS Code build and debug commands.",
-  "version": "0.9.3",
+  "version": "0.10.2",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -65,7 +65,7 @@
         {
           "type": "webview",
           "id": "ztachip.project",
-          "name": "ZTACHIP"
+          "name": "ZTA Control"
         }
       ],
       "debug": [
@@ -369,6 +369,7 @@
   "files": [
     "*.js",
     "build.sh",
+    "model.sh",
     "*.py",
     "media/**",
     "README.md",

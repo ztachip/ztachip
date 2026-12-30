@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "soc.h"
+#include "model_error.h"
 #include "../base/zta.h"
 #include "../base/util.h"
 #include "../apps/color/color.h"
@@ -148,21 +149,7 @@ private:
 } // namespace
 
 namespace {
-#ifdef __WIN32__
-const char* const visionModel = "SMOLVLM2_VISION_PC_FTZ_APPEND.ZUF";
-#if LLM_TOKEN_EMBEDDING_INT8
-const char* const textModel = "SMOLVLM2_TEXT.ZUF";
-#else
-const char* const textModel = "SMOLVLM2_TEXT_FP16.ZUF";
-#endif
-#else
-const char* const visionModel = "VISION_ZTA_Z.ZUF";
-#if LLM_TOKEN_EMBEDDING_INT8
-const char* const textModel = "TEXT_ZTA.ZUF";
-#else
-const char* const textModel = "SMOLVLM2_TEXT_FP16.ZUF";
-#endif
-#endif
+const char* const vlmModel = "SMOLVLM2";
 
 unsigned le16(const uint8_t* p) { return unsigned(p[0]) | unsigned(p[1]) << 8; }
 uint32_t le32(const uint8_t* p) { return le16(p) | uint32_t(le16(p+2)) << 16; }
@@ -238,7 +225,7 @@ int chatImage(const char* filename, std::string& answer, bool interactive) {
 
     // Construct and verify both graphs once. Both models remain resident; no
     // graph execution or image embedding takes place during initialization.
-    printf("VLM graph: vision=%s, text=%s.\r\n",visionModel,textModel);
+    printf("VLM graph: model=%s.\r\n",vlmModel);
     printf("Reading source image %s...\r\n",filename);
     fflush(stdout);
     if (!readBitmap(filename,source)) {
@@ -256,14 +243,20 @@ int chatImage(const char* filename, std::string& answer, bool interactive) {
     FLUSH_DATA_CACHE();
     printf("Initializing vision encoder model...\r\n");
     fflush(stdout);
-    if (vision.Open(visionModel) != ZtaStatusOk ||
-        visionGraph.Verify() != ZtaStatusOk) {
-        printf("Cannot initialize vision encoder image/model (%s).\r\n",visionModel);
+    if (vision.Open(vlmModel) != ZtaStatusOk) {
+        reportModelError(vlmModel,interactive);
         return -1;
     }
-    if (llm.Open(textModel) != ZtaStatusOk ||
-        llmGraph.Verify() != ZtaStatusOk) {
-        printf("Cannot initialize text model %s.\r\n",textModel);
+    if (visionGraph.Verify() != ZtaStatusOk) {
+        printf("Cannot initialize vision encoder image/model (%s).\r\n",vlmModel);
+        return -1;
+    }
+    if (llm.Open(vlmModel) != ZtaStatusOk) {
+        reportModelError(vlmModel,interactive);
+        return -1;
+    }
+    if (llmGraph.Verify() != ZtaStatusOk) {
+        printf("Cannot initialize text model %s.\r\n",vlmModel);
         return -1;
     }
 
@@ -317,7 +310,7 @@ int chatImage(const char* filename, std::string& answer, bool interactive) {
         if (status == ZtaStatusBusy) { clearConversation(); return true; }
         if (status != ZtaStatusOk) {
             llm.Reset();
-            printf("\r\nLLM graph failed (text model %s).\r\n",textModel);
+            printf("\r\nLLM graph failed (text model %s).\r\n",vlmModel);
             fflush(stdout);
             return false;
         }

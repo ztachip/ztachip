@@ -88,7 +88,7 @@ class ContainerTest(unittest.TestCase):
         corrupt = bytearray(self.data)
         corrupt[-1] = 1
         bad.write_bytes(corrupt)
-        subprocess.run(['c++', '-std=c++17', '-DZTA_SIM=1', '-DZTA_YOLO_DEMO', '-ISW', 'tools/zuf/roundtrip.cpp',
+        subprocess.run(['c++', '-std=c++17', '-DZTA_SIM=1', '-DZTA_EMBEDDED_MODELS', '-ISW', 'tools/zuf/roundtrip.cpp',
                         'SW/base/zuf.cpp', '-o', exe], cwd=root, check=True)
         subprocess.run([exe, self.path, old, bad, output], check=True, stdout=subprocess.PIPE)
         other = self.folder / 'python.ZUF'

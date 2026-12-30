@@ -1,28 +1,48 @@
-# YOLOv10n camera demo. The FPGA firmware embeds SW/fs/Y10N.ZUF.
-# Read the exported resolution once. Verification follows graph order, so
-# create the detector first and put the resize before it in the graph.
-# GetObjects returns (left, top, right, bottom, percent, label).
-# Canvas calls use (row, column). Draw only after the graph has completed.
-
+# YOLOv10n camera demo. Prepare YOLOV10.ZUF before running on the FPGA.
+# The camera keeps refreshing while YOLO works on a private copy of a frame.
 import zta
 
-tensorInput = zta.TensorCamera()
-tensorOutput = zta.TensorDisplay()
-t1 = zta.Tensor()
-t2 = zta.Tensor()
-n1=zta.GraphNodeCopyAndTransform(tensorInput,t1,zta.COLOR,zta.PLANAR,zta.UINT8)
-n3=zta.GraphNodeObjectDetection(t2)
-side=n3.GetInputSize()
-n2=zta.GraphNodeResize(t1,t2,side,side)
-n4=zta.GraphNodeCopyAndTransform(tensorInput,tensorOutput,zta.COLOR,zta.INTERLEAVED,zta.UINT8)
-graph=zta.Graph(n1,n2,n3,n4)
-while (zta.ButtonState()==0):
-   if(zta.CameraCapture()) :
-       graph.Run()
-       objects=n3.GetObjects()
-       zta.CanvasDrawText('YOLOv10n {} msec'.format(zta.GetElapsedTimeMsec()),0,0)
-       for object in objects:
-          zta.CanvasDrawText(object[5],object[1],object[0])
-          zta.CanvasDrawRectangle((object[1],object[0]),(object[3],object[2]))
-       zta.DisplayFlushCanvas()
-zta.DeleteAll()
+camera = zta.TensorCamera()
+screen = zta.TensorDisplay()
+planar = zta.Tensor()
+modelInput = zta.Tensor()
+
+# Only the fast camera copy writes the display. Keep it out of the YOLO graph.
+preview = zta.GraphNodeCopyAndTransform(camera, screen, zta.COLOR, zta.INTERLEAVED, zta.UINT8)
+display = zta.Graph(preview)
+
+# Read the model size once. The resize must precede detection in graph order.
+detector = zta.GraphNodeObjectDetection(modelInput, "YOLOV10")
+side = detector.GetInputSize()
+color = zta.GraphNodeCopyAndTransform(camera, planar, zta.COLOR, zta.PLANAR, zta.UINT8)
+resize = zta.GraphNodeResize(planar, modelInput, side, side)
+inference = zta.Graph(color, resize, detector)
+
+haveFrame = False
+objects = []
+title = 'YOLOv10n'
+try:
+    while zta.ButtonState() == 0:
+        if zta.CameraCapture():
+            display.Run()
+            haveFrame = True
+            # Redraw the last complete result on every new camera buffer.
+            zta.CanvasDrawText(title, 0, 0)
+            for left, top, right, bottom, percent, label in objects:
+                zta.CanvasDrawText(label, top, left)
+                zta.CanvasDrawRectangle((top, left), (bottom, right))
+            zta.DisplayFlushCanvas()
+
+        # Continue between captures too. A short native slice keeps the
+        # camera responsive without polling every accelerator job in Python.
+        if haveFrame:
+            if not inference.IsBusy():
+                _ = zta.GetElapsedTimeMsec()  # Start timing this detection.
+            inference.RunWithTimeout(1)
+            if not inference.IsBusy():
+                elapsed = zta.GetElapsedTimeMsec()
+                objects = detector.GetObjects()
+                title = 'YOLOv10n {} ms'.format(elapsed)
+finally:
+    inference.Abort()
+    zta.DeleteAll()

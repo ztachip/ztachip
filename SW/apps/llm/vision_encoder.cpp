@@ -196,10 +196,10 @@ static void stridedLinear(int count, int n, int d, int16_t* x, float16_t* xs, in
 
 // Persistent checkpoint owner. All weight pointers borrow storage from file;
 // Run owns only temporary activations. Reset preserves this model; Close frees it.
-// Position storage is writable and is compacted/bias-adjusted once during load.
+// All model views are read-only, including across multiple Open/Close cycles.
 struct GraphNodeVisionEncoder::Model {
     ZUF file;
-    float *patchScales, *position, *postNorm, *postBias;
+    float *patchScales, *position, *patchBias, *postNorm, *postBias;
     int16_t* patch;
     float epsilon;
     Layer weights[layers];
@@ -214,16 +214,9 @@ struct GraphNodeVisionEncoder::Model {
     // Require positive finite LayerNorm epsilon and exact sizes of all weight arrays.
     // No runtime weight quantization is done. Return false on the first mismatch;
     // the temporary Model created by Open owns cleanup when loading fails.
-    //
-    // For patch grid (Gw,Gh), select learned position index
-    //   src(y,x)=floor(32*y/Gh)*32 + floor(32*x/Gw).
-    // Store position[y*Gw+x,c]=learned[src(y,x),c]+patch_bias[c].
-    // Forward compaction is safe because src >= destination for supported sizes.
-    // This changes the backing position array; load is intended for a fresh file.
-    bool load(const char* path, int imageWidth, int imageHeight) {
-        const int gridWidth = imageWidth / patchSize, gridHeight = imageHeight / patchSize;
+    bool load(const char* id) {
         uint32_t count, *cfg;
-        if (file.Open(path,"SmolVLM2","vision") != ZtaStatusOk ||
+        if (file.Open(id,"SmolVLM2","vlm") != ZtaStatusOk ||
             !smolWeightLayout(file,LLM_WEIGHT_LAYOUT) || !matches(file,"vision.schema",2) ||
             !matches(file,"vision.linear.block",block) || !matches(file,"vision.linear.layout",LLM_WEIGHT_LAYOUT) ||
             !matches(file,"vision.linear.scale_format",16) ||
@@ -234,13 +227,13 @@ struct GraphNodeVisionEncoder::Model {
         const uint32_t dims[] = {modelImageSize, patchSize, width, ff, heads, layers, shuffle, textWidth};
         if (!std::equal(dims, dims + 8, cfg)) return false;
         const float* eps = floats(file,"vision.norm_eps",1);
-        float* bias = floats(file,"embeddings.patch_embedding.bias",width);
+        patchBias = floats(file,"embeddings.patch_embedding.bias",width);
         uint8_t* bytes;
         patchScales = floats(file,"embeddings.patch_embedding.weight.s",width);
         position = floats(file,"embeddings.position_embedding.weight",modelTokens * width);
         postNorm = floats(file,"post_layernorm.weight",width);
         postBias = floats(file,"post_layernorm.bias",width);
-        if (!eps || !std::isfinite(*eps) || !(*eps > 0) || !bias || !patchScales || !position || !postNorm || !postBias ||
+        if (!eps || !std::isfinite(*eps) || !(*eps > 0) || !patchBias || !patchScales || !position || !postNorm || !postBias ||
             !file.ReadArrayU8("embeddings.patch_embedding.weight.q",count,&bytes) || count != width * width * sizeof(int16_t))
             return false;
         epsilon = *eps;
@@ -261,17 +254,6 @@ struct GraphNodeVisionEncoder::Model {
         }
         if (!linearWeights(file,"connector",connectorWidth,textWidth,false,connector)) return false;
 
-        // SmolVLM buckets normalized patch coordinates into its learned 32x32
-        // position grid. 256 pixels selects rows/columns 0,2,...,30; 512 keeps all.
-        // Compact forward in writable ZUF storage (source >= destination), then
-        // fold bias once. No extra persistent allocation or per-run conversion.
-        for (int y = 0; y < gridHeight; ++y)
-            for (int x = 0; x < gridWidth; ++x) {
-                const int source = (y * modelGrid / gridHeight) * modelGrid + x * modelGrid / gridWidth;
-                const int target = y * gridWidth + x;
-                for (int c = 0; c < width; ++c)
-                    position[target * width + c] = position[source * width + c] + bias[c];
-            }
         return true;
     }
 };
@@ -370,13 +352,23 @@ struct GraphNodeVisionEncoder::Run {
         //   hidden[t,o]=position[t,o]+patchScales[o]*
         //     SUM(c=0..2,r=0..15,u=0..15)
         //       image[c,16*py+r,16*px+u]*patch[o,c,r,u].
-        // Position already includes bias. Cache flush exposes producer input writes.
-        case Patch:
+        // Reuse the idle normalization buffer until projection finishes.
+        // Sample the learned 32x32 grid and fold the bias without modifying
+        // the shared ZUF. A second run or a different grid sees original data.
+        case Patch: {
+            const int rows=imageHeight/patchSize;
+            for(int y=0;y<rows;++y)
+                for(int x=0;x<grid;++x) {
+                    const int source=(y*modelGrid/rows)*modelGrid + x*modelGrid/grid;
+                    for(int c=0;c<width;++c)
+                        a.get()[(y*grid+x)*width+c]=model.position[source*width+c]+model.patchBias[c];
+                }
             FLUSH_DATA_CACHE();
-            kernel_llm_projection_exe(-1, static_cast<int8_t*>(image.GetBuf()), hidden.get(), model.patch, model.patchScales, model.position,
+            kernel_llm_projection_exe(-1, static_cast<int8_t*>(image.GetBuf()), hidden.get(), model.patch, model.patchScales, a.get(),
                                           imageWidth, imageHeight);
             stage = Norm1;
             break;
+        }
         // LayerNorm over each token's 768 channels (layer_norm_exe, llm.m):
         //   mu[t]=SUM(c=0..767) hidden[t,c]/768;
         //   var[t]=SUM(c=0..767) (hidden[t,c]-mu[t])^2/768;
@@ -566,13 +558,13 @@ ZtaStatus GraphNodeVisionEncoder::Create(TENSOR* image, TENSOR* visionTokens, in
 // Return Busy during an active run; null/empty checkpoint fails. Otherwise
 // Close the old model/workspace before loading the replacement. A load failure
 // leaves the node unloaded. Success needs Verify before Execute. Dimensions
-// must already be selected: position compaction depends on them.
+// must already be selected before graph verification.
 ZtaStatus GraphNodeVisionEncoder::Open(const char* checkpoint) {
     if (m_queue >= 0) return ZtaStatusBusy;
     if (!checkpoint || !*checkpoint) return ZtaStatusFail;
     Close();
     std::unique_ptr<Model> model(new Model);
-    if (!model->load(checkpoint,m_imageWidth,m_imageHeight)) return ZtaStatusFail;
+    if (!model->load(checkpoint)) return ZtaStatusFail;
     m_model = std::move(model);
     return ZtaStatusOk;
 }

@@ -2,35 +2,9 @@
 
 ## Install or update
 
-The [toolchain installer](https://github.com/ztachip/ztachip/blob/master/tools/toolchain/README.md)
-is needed only for first-time setup on an Ubuntu x86-64 machine. It leaves VS Code
-and extensions untouched. You can add the IDE later without reinstalling the toolchain.
+Install [VS Code](https://code.visualstudio.com/download) first. In [Getting Started](https://ztachip.github.io/GettingStarted.html#1-install-or-update-ztachip), choose **First install** for a new machine or **Update** to keep the existing toolchain. Both procedures replace `~/ztachip` with a fresh clone. Push your work and save local files elsewhere first.
 
-If needed, download the Linux x64 `.deb` from [Microsoft](https://code.visualstudio.com/download)
-and open it in Ubuntu’s software center to install VS Code. Choose either method below
-to install Microsoft C/C++ for debugging and the bundled ZTACHIP extension.
-
-### From VS Code
-
-1. Open **Extensions** with **Ctrl+Shift+X**. Search for `ms-vscode.cpptools`
-   and install **C/C++** published by Microsoft.
-2. In the Extensions view, choose **… → Install from VSIX…** and select
-   `tools/vscode/ztachip.vsix` in your checkout.
-3. Choose **File → Open Folder…** and open the repository root. If it was already
-   open, run **Developer: Reload Window** from the Command Palette.
-
-### From a terminal
-
-Run these commands in the repository root as your regular user without sudo.
-
-```sh
-code --install-extension ms-vscode.cpptools
-code --install-extension ./tools/vscode/ztachip.vsix --force
-code .
-```
-
-After a Git pull that changes the VSIX, repeat the VSIX installation step and
-reload the window. No toolchain reinstall is needed.
+The installer sets up ZTACHIP, Microsoft C/C++ and the model converters. Open the new checkout and [generate the models](#model) before running the camera or chatbot demo.
 
 If Ubuntu asks to unlock **Login** each time you start VS Code, check **Settings → Users → Automatic Login**. With automatic login off, signing in with your password can unlock the keyring for the desktop session. If the passwords differ, use **Passwords and Keys → Login → Change Password** to match your Ubuntu password. The extension does not request or store your system password.
 
@@ -44,7 +18,7 @@ Below **Build** and **Rebuild**, choose **Start Debugging** to stop at the entry
 
 **ZTA Watch**, **ZTA RISC-V** and **ZTA Activity** appear in the bottom panel during FPGA and HW simulator debug sessions (F5). They stay available through breaks and resumes, and disappear when the session ends. Run Without Debugging (Ctrl+F5) leaves them hidden. PC Sim hides these three views. Use the native Variables and Watch panes there. **ZTA Serial** appears when a run or debug session connects to a serial port. It disappears when the session ends.
 
-The extension uses the [SDK toolchain](https://github.com/ztachip/ztachip/blob/master/SW/hal/README.md) in your workspace. Install Microsoft C/C++ for debugging. Trusted ZTACHIP workspaces get missing launch.json and tasks.json files in .vscode automatically. The unmodified Build-only task template from older releases gains Rebuild. Customized files are preserved. If you already have your own configurations, choose **ZTACHIP** in Run and Debug and **ZTACHIP: Build** in the build task picker.
+The extension uses the [SDK toolchain](https://github.com/ztachip/ztachip/blob/master/SW/hal/README.md) in your workspace. Trusted ZTACHIP workspaces get missing launch.json and tasks.json files in .vscode automatically. The unmodified Build-only task template from older releases gains Rebuild. Customized files are preserved. If you already have your own configurations, choose **ZTACHIP** in Run and Debug and **ZTACHIP: Build** in the build task picker.
 
 | VS Code command | Linux shortcut or menu |
 | --- | --- |
@@ -65,6 +39,16 @@ The **Build** and **Rebuild** buttons are below Target in Project properties. In
 The Start Debugging icon in the editor toolbar runs the same command as F5. Select ZTACHIP as the launch configuration. Use the native debug toolbar for pause, continue, step and stop. Both launch commands save project edits and run an incremental Make build first. Watch the status bar for progress and completion. Use Terminal and Problems for diagnostics. When a breakpoint is hit, the standard debugger shows the stopped source line. To keep the ZTA sidebar in place at a breakpoint, a ZTACHIP debug launch sets `debug.openDebug` to `neverOpen` for this workspace. This affects every debug configuration in the workspace. You can still open Run and Debug manually. F5 starts the standard C++ debugger and stops in `main`. On FPGA and HW simulator targets, a temporary `main` function breakpoint may appear under **Run and Debug → Breakpoints** during startup. ZTACHIP removes its own breakpoint when it reaches `main` or the session ends. Existing user breakpoints and exception settings remain in place. MicroPython debugging steps through the interpreter's C code. On FPGA, both launch modes use optimized RV32 code with GDB symbols (`-O3 -ggdb`). GDB may skip source lines or report some CPU locals as optimized out. PC Sim keeps its normal C++ debug settings.
 
 For FPGA launches, **Loading (54%)** shows how much of the program GDB has transferred. The count excludes the reserved heap, uninitialized data and debugging symbols. **Loading…** without a number means GDB hasn't reported a transfer yet. If the count stops, choose **JTAG → Open last OpenOCD log**. With F5 and **Kernel test**, the first stop is in `SW/tests/runner.cpp` at `main`. Press F5 again to run the tests.
+
+## Model
+
+Open **ZTA Control → Model** to generate and copy models without leaving the IDE.
+
+1. Keep **All models** selected or choose one model in the list box.
+2. For FPGA, check **Copy to TFTP** and enter or browse to the folder served at `10.10.10.10`. VS Code remembers the folder. Leave the box unchecked to build locally.
+3. Click **Generate**. **Terminal** shows the build, any requested copy and the final result. Only FPGA files are copied after a successful build. PC Sim reads files directly from each model’s `generated/` directory.
+
+The list updates when you add a model folder with a Makefile to `SW/models`. To copy previously generated models without rebuilding them, run `make -C SW/models tftp MODEL=all TFTP_DIR="/path/to/tftp"` from the repository root.
 
 ## Try a kernel
 

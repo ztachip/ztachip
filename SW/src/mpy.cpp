@@ -37,9 +37,9 @@
 #include "../apps/resize/kernels/resize.h"
 #include "../apps/gaussian/gaussian.h"
 #include "../apps/equalize/equalize.h"
-#include "../apps/gdi/gdi.h"
+#include "model_error.h"
 #include "../apps/nn/tf.h"
-#include "../apps/yolo/yolo.h"
+#include "../apps/cnn/yolo.h"
 #include "../apps/llm/llm.h"
 #include "../apps/llm/vision_encoder.h"
 #include "../../micropython/ztachip_port/mpy.h"
@@ -510,10 +510,11 @@ MPY_HANDLE MPY_GraphNodeResize_Create(MPY_HANDLE _inputTensor,MPY_HANDLE _output
 // Create loads the model before graph verification so Python can ask for
 // its input size before constructing the resize node. DeleteAll owns it
 // only after a successful load. No SSD output tensors are allocated.
-MPY_HANDLE MPY_GraphNodeYolo_Create(MPY_HANDLE input) {
+MPY_HANDLE MPY_GraphNodeYolo_Create(MPY_HANDLE input,const char *id) {
    GraphNodeYolo *node=new GraphNodeYolo();
-   if(node->Create((TENSOR *)input)!=ZtaStatusOk) {
+   if(node->Create((TENSOR *)input,id)!=ZtaStatusOk) {
       delete node;
+      reportModelError(id);
       return 0;
    }
    graphNodeLst.push_back((MPY_HANDLE)node);
@@ -594,6 +595,7 @@ MPY_HANDLE MPY_GraphNodeLLM_Create(const char *modelFile,
       node->SystemPrompt((char*)systemPrompt);
    } else {
       delete node;
+      reportModelError(modelFile);
       return 0;
    }
    graphNodeLst.push_back((MPY_HANDLE)node);
@@ -644,6 +646,7 @@ MPY_HANDLE MPY_GraphNodeVisionEncoder_Create(const char *modelFile,
    node->Create((TENSOR *)_inputTensor,(TENSOR *)_outputTensor);
    if(node->Open(modelFile)!=ZtaStatusOk) {
       delete node;
+      reportModelError(modelFile);
       return 0;
    }
    graphNodeLst.push_back((MPY_HANDLE)node);
@@ -692,6 +695,9 @@ MPY_HANDLE MPY_Graph_Create(int numNodes,MPY_HANDLE *nodeLst) {
       delete graph;
       return 0;
    }
+   // Verify can allocate temporary outputs for color/reshape nodes. Bind
+   // the real canvas before the first frame, as well as after each flip.
+   MPY_TENSOR_GetScreenCanvas(0);
    graphLst.push_back((MPY_HANDLE)graph);
    return (MPY_HANDLE)graph;
 }
@@ -722,10 +728,15 @@ bool MPY_Graph_RunWithTimeout(MPY_HANDLE _graph,uint32_t _timeout) {
    Graph *graph=(Graph *)_graph;
    if(!graph)
       return false;
-   if(!graph->IsRunning())
-      graph->Prepare();
-   graph->Run(_timeout);
-   return true;
+   if(!graph->IsRunning() && graph->Prepare()!=ZtaStatusOk)
+      return false;
+   // Spend the window in native code. Returning to Python after every
+   // CNN slice can cost a complete four-tile display pass per slice.
+   ZtaStatus rc=graph->RunFor(_timeout);
+   if(rc==ZtaStatusOk || rc==ZtaStatusPending)
+      return true;
+   graph->Abort();
+   return false;
 }
 
 // Run the graph until completion

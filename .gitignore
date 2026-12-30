@@ -38,7 +38,7 @@ Documentation/html
 __pycache__/
 *.pyc
 
-# Local SmolVLM2 environment and generated FPGA and PC model files
+# Keep older local model directories ignored after moving the host utilities.
 /SW/apps/llm/models/.venv/
 /SW/apps/llm/models/generated/
 /SW/apps/llm/models/generated_pc/
@@ -47,3 +47,19 @@ __pycache__/
 
 # Shared application builds
 /build/
+
+# Keep previous offline builds ignored after moving the converters.
+/models/llm/.venv/
+/models/llm/generated*/
+/models/llm/zuf_output/
+/models/**/*.ZUF
+/models/generated/
+
+# Per-model output, conversion environments and manual exports.
+/SW/models/*/generated/
+/SW/models/**/.venv/
+/SW/models/**/*.ZUF
+
+# Keep locally generated weights out of the project assets.
+/SW/fs/*.ZUF
+/SW/fs/models/

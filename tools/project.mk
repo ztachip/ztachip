@@ -34,6 +34,9 @@ help:
 	@echo "make run TARGET=verilator MODE=standalone-kernel TEST_KERNEL=simple"
 	@echo "make debug TARGET=fpga MODE=standalone-kernel TEST_KERNEL=resize"
 	@echo "make list-kernels | make verify TEST_KERNEL=<name> | make sim TEST_KERNEL=<name>"
+ifeq ($(CURDIR),$(ZTA_SDK))
+	@echo "make MODEL=<folder>|all [TARGET=fpga|pc-sim|both] | make model-help"
+endif
 	@echo "See SW/hal/README.md for setup and device controls."
 
 # Keep this dispatcher above MAKEOVERRIDES filtering so recursive Make

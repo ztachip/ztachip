@@ -3,20 +3,20 @@
 A ZUF is a typed, sequential container for a prepared ztachip model.
 [zuf.py](zuf.py) uses only the Python standard library. [SW/base/zuf.cpp](../../SW/base/zuf.cpp)
 reads the same records for C++ and MicroPython. Model-specific code belongs
-to the [YOLOv10n](../../SW/apps/yolo/models/README.md) and
-[SmolVLM2](../../SW/apps/llm/models/README.md) converters.
+to the [YOLOv10n](../../SW/models/tools/cnn/README.md) and
+[SmolVLM2](../../SW/models/tools/vlm/README.md) converters.
 
 ## Inspect a model
 
-Run from the repository root with Python 3.11 or newer.
+Run from the repository root with Python 3.10 or newer.
 
 ```sh
-python3 tools/zuf/zuf.py SW/fs/Y10N.ZUF --expect YOLOv10 detection --list
-python3 tools/zuf/zuf.py TEXT_ZTA.ZUF --expect SmolVLM2 text
-python3 tools/zuf/zuf.py VISION_ZTA_Z.ZUF --expect SmolVLM2 vision
+python3 tools/zuf/zuf.py SW/models/yolov10/generated/YOLOV10.ZUF --expect YOLOv10 detection --list
+python3 tools/zuf/zuf.py SW/models/smolVLM2/generated/SMOLVLM2.ZUF --expect SmolVLM2 vlm
+python3 tools/zuf/zuf.py SW/models/smolVLM2/generated/SMOLVLM2_PC.ZUF --expect SmolVLM2 vlm
 ```
 
-Without flags the command prints the embedded name, component, container
+Without flags the command prints the model name, component, container
 version, byte length and number of records. `--list` adds offsets, byte
 lengths, element counts, types and keys. `--expect` checks two case-sensitive
 strings and returns a nonzero status on mismatch. An invalid length, duplicate
@@ -26,13 +26,11 @@ own variant, schema, tensor shapes and matrix layout.
 
 | File | `model.name` | `model.component` | Consumer |
 | --- | --- | --- | --- |
-| `Y10N.ZUF` | `YOLOv10` | `detection` | `GraphNodeYolo` also requires variant `n` and graph schema 3 |
-| `TEXT_ZTA.ZUF` or `TEXT_SIM_PC.ZUF` | `SmolVLM2` | `text` | `GraphNodeLLM` |
-| `VISION_ZTA_Z.ZUF` or `VISION_SIM_PC.ZUF` | `SmolVLM2` | `vision` | `GraphNodeVisionEncoder` |
+| `YOLOV10.ZUF` | `YOLOv10` | `detection` | `GraphNodeYolo` also requires variant `n` and CNN schema 1 or the original YOLO schema 3 |
+| `SMOLVLM2.ZUF` or `SMOLVLM2_PC.ZUF` | `SmolVLM2` | `vlm` | `GraphNodeLLM` and `GraphNodeVisionEncoder` |
 
-The filename selects the file to open. The first two records identify
-what it contains. A matching family alone cannot distinguish the text and
-vision graphs. Neither field authenticates the source or measures accuracy.
+The application uses the uppercase folder name. The first two records identify
+the file contents. Each node checks its own keys and layout. Neither field authenticates the source or measures accuracy.
 Use a trusted export and check its distribution checksum.
 
 ## Write and read records in Python
@@ -44,7 +42,7 @@ Run `python3` from the repository root.
 from pathlib import Path
 from tools.zuf import zuf
 
-path = Path("fixture.ZUF")
+path = Path("FIXTURE.ZUF")
 with zuf.ZUF(path, "Fixture", "test") as out:
     out.u32("schema", 1)
     out.ints("shape", [2, 2])
@@ -78,7 +76,7 @@ record differs from an offset into the whole file.
 
 ```cpp
 ZUF file;
-if (file.Open("fixture.ZUF", "Fixture", "test", 8192) != ZtaStatusOk)
+if (file.Open("FIXTURE", "Fixture", "test", 8192) != ZtaStatusOk)
     return ZtaStatusFail;
 uint32_t count;
 uint8_t *values;
@@ -89,18 +87,17 @@ file.Close();
 ```
 
 The optional fourth argument bounds the model size in bytes. The reader
-checks the header and both identifiers in the first 256 bytes. On FPGA,
-the stock demos map `Y10N.ZUF` from newlib at a 4 KiB boundary. A corrupt
-embedded file fails locally. The reader never frees or overwrites its bytes.
-SmolVLM2 still uses a short TFTP probe and one page-aligned download. The
-PC HAL reads local files. All sources share the same record validation.
+checks the header and both identifiers in the first 256 bytes. On FPGA, the reader
+checks the model header and downloads the file to one page-aligned buffer.
+The PC HAL tries `ID_PC.ZUF` before `ID.ZUF`. Live graph nodes using the
+same ID share one buffer until the last view closes. All sources share the same record validation.
 Keep the `ZUF` alive until the final user of its views has completed.
 An attempted reopen invalidates previous views, even when the new open fails.
 
 The optional C++ writer uses `Create(filename, model, component)`,
 `WriteItem*` or `WriteItemArray*`, then `CreateComplete()`. The standalone
 GGUF quantizer uses the input’s `general.name` for the text family. For
-the supported SmolVLM2 pair use its pinned Python generator.
+the supported SmolVLM2 model use its pinned Python generator.
 
 ## Binary contract
 
@@ -145,7 +142,7 @@ container version.
 
 ```sh
 python3 -m unittest discover -s tools/zuf -v
-python3 -m unittest discover -s SW/apps/llm/models -v
+python3 -m unittest discover -s SW/models/tools/vlm -v
 ```
 
 With `c++` available, the first suite compiles [roundtrip.cpp](roundtrip.cpp)

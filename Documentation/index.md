@@ -3,9 +3,9 @@
 A multicore, data-aware, embedded RISC-V accelerator for edge vision and AI inference.
 Fully open source — hardware and software — under the Apache 2.0 license.
 
-### [Getting Started with ztachip on an FPGA](GettingStarted.md)
+### [Getting Started with ZTACHIP](GettingStarted.md)
 
-Run the four-view camera demo on the Arty A7-100T with VS Code. Try Bare metal and MicroPython, then add a visual chatbot.
+Install or update ZTACHIP, then run the camera and chatbot tutorials in VS Code on an FPGA or in PC Sim.
 
 ### [Technical Overview](Overview.md)
 
@@ -29,17 +29,11 @@ examples.
 
 ### [VisionAI Stack Programmer's Guide](visionai_programmer_guide.md)
 
-How to build vision and AI applications by connecting ready-made processing
-nodes into a graph. The nodes cover edge detection, colour conversion, resizing,
-optical flow, TensorFlow models and transformer models for LLM and VLM
-inference, and custom nodes can be added alongside them.
+Prepare YOLOv10n and SmolVLM2 model files. Connect image processing, detection, vision encoder and language model nodes in a C++ graph.
 
 ### [MicroPython Programmer's Guide](../micropython/MicropythonUserGuide.md)
 
-How to build those same applications from Python, using the same graph of nodes
-and tensors. The simplest way to use ztachip: a few lines of Python drive the
-accelerator at full speed, with no hardware knowledge required, just Python
-skills.
+Build the same graphs in MicroPython. Capture a frame, draw detections and ask the chatbot about the image.
 
 ### [Command-line guide for AI agents](AI-Agents.md)
 

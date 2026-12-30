@@ -34,18 +34,8 @@
 #define ZTA_BUILTIN_FILES
 #include "builtin_files.h"
 #include "../fs/gen/alphabet2.c"
-#ifdef ZTA_YOLO_DEMO
-// Link the original packed ZUF once, like the standalone test fixtures.
-// Its graph.parameters offset is page aligned relative to the start of
-// the file. Align the file too so PCORE DMA can use those weights in place.
-extern const uint8_t y10n[], y10n_end[];
-__asm__(".pushsection .rodata.y10n, \"a\"\n"
-        ".balign 4096\n"
-        "y10n:\n"
-        ".incbin \"fs/Y10N.ZUF\"\n"
-        "y10n_end:\n"
-        ".size y10n, y10n_end-y10n\n"
-        ".popsection\n");
+#ifdef ZTA_EMBEDDED_MODELS
+#include "model_files.h"
 #endif
 #include "../fs/gen/photo.c"
 #if !defined(SIMULATION) && !defined(TEST_KERNEL)
@@ -144,10 +134,12 @@ const uint8_t *ztaBuiltinFile(const char *name, size_t *bytes) {
       *bytes=sizeof(alphabet2);
       return alphabet2;
    }
-#ifdef ZTA_YOLO_DEMO
-   if(strcmp(name,"Y10N.ZUF")==0) {
-      *bytes=(uintptr_t)y10n_end-(uintptr_t)y10n;
-      return y10n;
+#ifdef ZTA_EMBEDDED_MODELS
+   for(int i=0;model_files[i].name;i++) {
+      if(strcmp(name,model_files[i].name)==0) {
+         *bytes=model_files[i].len;
+         return model_files[i].data;
+      }
    }
 #endif
    if(strcmp(name,"photo.bmp")==0) {

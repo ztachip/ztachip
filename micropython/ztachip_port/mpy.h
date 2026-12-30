@@ -106,7 +106,7 @@ char *MPY_GraphNodeLLM_GetResponse(MPY_HANDLE hwd);
 MPY_HANDLE MPY_GraphNodeVisionEncoder_Create(const char *path,MPY_HANDLE input,MPY_HANDLE output);
 void MPY_GraphNodeVisionEncoder_Reset(MPY_HANDLE node);
 void MPY_GraphNodeVisionEncoder_Clear(MPY_HANDLE node);
-extern MPY_HANDLE MPY_GraphNodeYolo_Create(MPY_HANDLE input);
+extern MPY_HANDLE MPY_GraphNodeYolo_Create(MPY_HANDLE input,const char *id);
 extern int MPY_GraphNodeYolo_Size(MPY_HANDLE hwd);
 extern const char *MPY_GraphNodeYolo_Result(MPY_HANDLE hwd,int index,int *values);
 extern MPY_HANDLE MPY_GraphNodeNeuralNet_Create(const char *modelFile,

@@ -10,9 +10,10 @@
 </head>
 <body>
 <section id="settings" aria-label="Project properties">
- <nav id="boardTabs" role="tablist" aria-label="FPGA settings" hidden>
+ <nav id="boardTabs" role="tablist" aria-label="ZTA Control" hidden>
   <button id="projectTab" role="tab" aria-controls="properties" aria-selected="true">Project</button>
   <button id="jtagTab" role="tab" aria-controls="jtagPane" aria-selected="false">JTAG</button>
+  <button id="modelTab" role="tab" aria-controls="modelPane" aria-selected="false">Model</button>
  </nav>
  <div id="properties" role="tabpanel" aria-labelledby="projectTab">
  <header id="propertiesTitle"><h2>Project properties</h2></header>
@@ -111,6 +112,22 @@
   <p id="testReport" class="hint" role="status"></p>
   <button class="link" id="log">Open last OpenOCD log</button>
   <button id="defaults" class="link">Restore defaults</button>
+ </div>
+ <div id="modelPane" role="tabpanel" aria-labelledby="modelTab" hidden>
+  <label for="modelList">Choose a model</label>
+  <select id="modelList" size="3" disabled></select>
+  <p class="hint" id="modelStatus" role="status"></p>
+  <label class="option" id="tftpOption"><input id="tftp" type="checkbox">Copy to TFTP</label>
+  <div id="tftpFields" hidden>
+   <label for="tftpDir">TFTP folder</label>
+   <div class="row">
+    <input id="tftpDir" type="text" placeholder="/path/to/tftp" spellcheck="false">
+    <button id="browseTftp" title="Choose TFTP folder" aria-label="Choose TFTP folder">…</button>
+   </div>
+   <p class="hint">Use the folder served by TFTP at 10.10.10.10.</p>
+  </div>
+  <button id="generate" disabled>Generate</button>
+  <p class="hint">Follow progress in Terminal. Only FPGA files are copied to TFTP.</p>
  </div>
  <div id="problem" role="alert" hidden></div>
  <button id="folder" hidden>Open project folder…</button>
