@@ -249,9 +249,17 @@ TFTP (Trivial File Transfer Protocol) lets the board download model files from y
 <img src="images/arty/model.png" width="320" data-focus="45 80" alt="ZTA Control on the Model tab with All models selected, Copy to TFTP checked, a server folder and the Generate button.">
 </div>
 
+<a id="port-a-model-with-ai"></a>
+
 <div class="check">
 
-**Model not listed?** [Ask an AI agent to port it](#port-a-model-with-ai) or explore the [human–AI workflow in Section 6](GettingStarted.md#6-from-idea-to-product).
+**Don’t see your model in ZTA Control → Model?**
+
+An AI coding agent can port your model to ZTACHIP and write efficient, hardware-accelerated kernels. Give it your model, a few sample inputs and the expected outputs. Try this prompt.
+
+*“Review all available ZTACHIP documentation and the full codebase. Port my model to ZTACHIP. In PC Sim, check the predictions against the expected outputs. Use Verilator to identify and optimize the slowest kernels. Show me how each change affects accuracy and latency.”*
+
+[Section 6 — From idea to product](GettingStarted.md#6-from-idea-to-product) shows how you and an AI agent can work together, from defining your goals to testing on the FPGA.
 
 </div>
 
@@ -402,20 +410,6 @@ Start MicroPython on the Arty, then send [advanced_example.py](../micropython/ex
 <div class="action">
 <div><strong>7. End the session</strong> Click <strong>Stop Running</strong> before switching back to Bare metal.</div>
 <img src="images/arty/stop.png" width="320" data-focus="33 77" alt="While the status is Running, Stop Running is the red square button directly above Restart Program.">
-</div>
-
-<a id="port-a-model-with-ai"></a>
-
-<div class="check">
-
-**Don’t see your model in ZTA Control → Model?**
-
-An AI coding agent can port your model to ZTACHIP and write efficient, hardware-accelerated kernels. Give it your model, a few sample inputs and the expected outputs. Try this prompt.
-
-*“Review all available ZTACHIP documentation and the full codebase. Port my model to ZTACHIP. In PC Sim, check the predictions against the expected outputs. Use Verilator to identify and optimize the slowest kernels. Show me how each change affects accuracy and latency.”*
-
-[Section 6 — From idea to product](GettingStarted.md#6-from-idea-to-product) shows how you and an AI agent can work together, from defining your goals to testing on the FPGA.
-
 </div>
 
 ### 5.3 Bare metal visual chatbot
