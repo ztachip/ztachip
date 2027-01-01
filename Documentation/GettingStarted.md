@@ -245,13 +245,18 @@ code ~/ztachip
 TFTP (Trivial File Transfer Protocol) lets the board download model files from your computer. Install [tftpd-hpa on Linux (Ubuntu)](https://developer.toradex.com/software/development-resources/how-to-setup-networking-for-embedded-linux-application-development/#tftp-server) or [Tftpd64 on Windows](https://pjo2.github.io/tftpd64/). PC Sim reads model files locally, so it doesn’t need a server.
 
 <div class="action">
-<div><strong>2. Generate all models.</strong> Open <strong>ZTA Control → Model</strong> and select <strong>All models</strong>. For FPGA, check <strong>Copy to TFTP</strong> and choose the folder your TFTP server shares. Click <strong>Generate</strong> and wait for the success message in <strong>Terminal</strong>.</div>
+<div><strong>2. Generate all models.</strong> In VS Code, open <strong>ZTA Control → Model</strong> and select <strong>All models</strong>. For FPGA, check <strong>Copy to TFTP</strong> and choose the folder your TFTP server shares. Click <strong>Generate</strong> and wait for the success message in <strong>Terminal</strong>.</div>
 <img src="images/arty/model.png" width="320" data-focus="45 80" alt="ZTA Control on the Model tab with All models selected, Copy to TFTP checked, a server folder and the Generate button.">
 </div>
 
-For the classifier alone, select **mobilenetv3**. The board reads
-`MOBILENETV3.ZUF` over TFTP on entering the MobileNetV3 view after YOLO.
-See the [VisionAI classifier example](visionai_programmer_guide.md#3142-build-the-camera-graph) and the [camera and model walkthrough](../SW/models/mobilenetv3/README.md).
+To run just one camera model in C++ or MicroPython, choose its entry in **ZTA Control → Model**.
+
+| Camera task | Select in VS Code | Generated file |
+| --- | --- | --- |
+| [Image classification](visionai_programmer_guide.md#3102-build-the-camera-graph) with MobileNetV3-Small | **mobilenetv3** | `MOBILENETV3.ZUF` |
+| [Object detection](visionai_programmer_guide.md#3112-run-the-detector) with YOLOv10n | **yolov10** | `YOLOV10.ZUF` |
+
+PC Sim reads the local files. The FPGA requests each file over TFTP when the application opens the model. See the [camera and model walkthrough](../SW/models/mobilenetv3/README.md).
 
 <a id="port-a-model-with-ai"></a>
 
@@ -360,7 +365,9 @@ The application starts in [SW/src/main.cpp](../SW/src/main.cpp). See [SW/src/vis
 <a id="15-micropython-integration-recommended"></a>
 <a id="362-micropython-mode-recommended"></a>
 
-Start MicroPython on the Arty, then send [advanced_example.py](../micropython/examples/advanced_example.py) to run the same camera demo.
+Start MicroPython on the Arty, then send [advanced_example.py](../micropython/examples/advanced_example.py) to run the four-view camera demo.
+
+For a single task, use [image_classification.py](../micropython/examples/image_classification.py) for MobileNetV3-Small or [object_detect.py](../micropython/examples/object_detect.py) for YOLOv10n in step 4. Both scripts use the same [VS Code model settings](#model-tab) as the C++ demos.
 
 <div class="action">
 <div><strong>1. Choose MicroPython</strong> Set <strong>Program</strong> to <strong>MicroPython</strong>, then select <strong>FPGA</strong> again. VS Code remembers the target separately for each program.</div>
@@ -529,7 +536,7 @@ The [hardware abstraction layer (HAL)](../SW/hal/hal.h#L56-L69) lets the demo us
 
 <div class="note">
 
-**Open the camera demo.** Click inside the simulator and press `F1` at the chatbot prompt to switch to **Multitask**. PC Sim uses the [local model files](visionai_programmer_guide.md#41-choose-the-model-files).
+**Open the camera demo.** Click inside the simulator and press `F1` at the chatbot prompt to switch to **Multitask**. PC Sim uses the [local model files](#model-tab).
 
 </div>
 

@@ -232,6 +232,8 @@ SIDE = """
 body:not(.nav-hidden) .navtoggle { background:#0c131b; border-color:#26313f;
         box-shadow:inset 0 2px 5px rgba(0,0,0,.7); transform:translateY(2px); }
 body.nav-hidden .side { display:none; }
+/* Keep fragment targets below the fixed controls when the menu is closed. */
+body.nav-hidden .main [id] { scroll-margin-top:54px; }
 /* step to the previous or next section; dimmed at the ends of the document */
 .navbar .gap { width:10px; }
 .navbtn.off { opacity:.38; cursor:default; box-shadow:none; }
@@ -601,7 +603,6 @@ GUIDE_CSS = """
 body.nav-hidden .navbar { inset:0 0 auto; padding:10px; background:#fff;
     border-bottom:1px solid #d8dce0; }
 body.nav-hidden .main { padding-top:52px; margin:0 auto; }
-body.nav-hidden .main [id] { scroll-margin-top:54px; }
 @media(max-width:640px) {
     .main { font-size:16px; padding-inline:14px; }
     .main h1 { font-size:clamp(23px,7.3vw,31px); }
@@ -656,6 +657,10 @@ def build_landing(body):
     out = [f'<div class="hero">{HERO_LOGO}{hero.group(1)}{hero.group(2)}</div>',
            '<div class="cards">']
     for href, title, desc in cards:
+        # The entire card is one link. A nested link closes it early in
+        # browsers, leaving the label and punctuation as extra grid items.
+        # Keep the label and inline formatting from the Markdown summary.
+        desc = re.sub(r'</?a\b[^>]*>', '', desc, flags=re.I)
         # the guide that gets a reader running is highlighted
         cls = 'card start' if 'GettingStarted' in href else 'card'
         out.append(f'<a class="{cls}" href="{href}">'

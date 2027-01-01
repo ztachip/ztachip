@@ -646,108 +646,59 @@ MP_DEFINE_CONST_OBJ_TYPE(
     );
 
 //----------------------------------------------------------
-// GraphNodeImageClassifier
-// This graph node performs image classification using TensorFlowLite
-// Mobinet. It uses the Google model as is without any retrainig
-// or modifications required
+// Both camera models take a planar RGB tensor produced by the graph.
+// Its dimensions are checked later, after the resize node is connected.
+// Loading by ID here lets the script query the required size first.
 //----------------------------------------------------------
 
+static mp_obj_t make_cnn_node(const mp_obj_type_t *type, size_t n_args, size_t n_kw,
+        const mp_obj_t *args, const char *default_id,
+        MPY_HANDLE (*create)(MPY_HANDLE, const char *)) {
+    mp_arg_check_num(n_args,n_kw,1,2,false);
+    if(!mp_obj_is_type(args[0],&zta_type_Tensor))
+        mp_raise_TypeError(MP_ERROR_TEXT("Expected a planar RGB input tensor"));
+    zta_Tensor_obj_t *input=MP_OBJ_TO_PTR(args[0]);
+    if(!input->hwd) mp_raise_ValueError(MP_ERROR_TEXT("Input tensor deleted"));
+    const char *id=n_args==2 ? mp_obj_str_get_str(args[1]) : default_id;
+    zta_GraphNode_obj_t *self=mp_obj_malloc(zta_GraphNode_obj_t,type);
+    self->numTensor=0;
+    self->hwd=create(input->hwd,id);
+    if(!self->hwd)
+        mp_raise_ValueError(MP_ERROR_TEXT("Model missing or incompatible. Regenerate in ZTA Control > Model."));
+    return MP_OBJ_FROM_PTR(self);
+}
+
+// GraphNodeImageClassifier uses the same MobileNetV3-Small ZUF as C++.
 static mp_obj_t zta_GraphNodeImageClassifier_Print(mp_obj_t self_in) {
-    zta_GraphNode_obj_t *self = MP_OBJ_TO_PTR(self_in);
     return mp_obj_new_bool(true);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeImageClassifier_Print_obj, zta_GraphNodeImageClassifier_Print);
 
 static mp_obj_t zta_GraphNodeImageClassifier_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *args) {
-    zta_GraphNode_obj_t *self = mp_obj_malloc(zta_GraphNode_obj_t, type);
-    zta_Tensor_obj_t *tensorInput = MP_OBJ_TO_PTR(args[0]);
-    MPY_HANDLE tensorOutput = MPY_TENSOR_Create(eMPY_TensorTypeData);
-    self->hwd=MPY_GraphNodeNeuralNet_Create(
-                                        "mobilenet_v2_1_0_224_quant.tflite",
-                                        "labels_mobilenet_quant_v1_224.txt",
-                                        tensorInput->hwd,
-                                        1,tensorOutput,0,0,0);
-    self->numTensor=1;
-    self->tensor[0]=tensorOutput;
-    return MP_OBJ_FROM_PTR(self);
+    return make_cnn_node(type,n_args,n_kw,args,"MOBILENETV3",MPY_GraphNodeClassification_Create);
 }
 
-// Getting the top5 results from the image classification
+static mp_obj_t zta_GraphNodeImageClassifier_GetInputSize(mp_obj_t self_in) {
+    zta_GraphNode_obj_t *self=MP_OBJ_TO_PTR(self_in);
+    if(!self->hwd) mp_raise_ValueError(MP_ERROR_TEXT("Classifier deleted"));
+    return mp_obj_new_int(MPY_GraphNodeClassification_Size(self->hwd));
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeImageClassifier_GetInputSize_obj, zta_GraphNodeImageClassifier_GetInputSize);
 
-static mp_obj_t zta_GraphNodeImageClassifier_GetTop5(mp_obj_t self_in)
-{
-    zta_GraphNode_obj_t *self = MP_OBJ_TO_PTR(self_in);
-    unsigned int v;
-    unsigned int t;
-    unsigned int i0;
-    unsigned int i1;
-    unsigned int i2;
-    unsigned int i3;
-    unsigned int i4;
-    uint8_t *prediction;
-    int predictionSize;
-    mp_obj_tuple_t *tuple[5];
-    int index;
-    const char *label;
-
-    prediction=MPY_TENSOR_GetBuf(self->tensor[0]);
-    predictionSize=MPY_TENSOR_GetBufLen(self->tensor[0]);
-    i0=0x00000000;
-    i1=0x00000000;
-    i2=0x00000000;
-    i3=0x00000000;
-    i4=0x00000000;
-
-    for(int i=0;i < predictionSize;i++) {
-        v=(prediction[i] << 16)+i;
-        if(v > i4) {
-            i4=v; 
-            if(i4 > i3) {
-                t=i3;i3=i4;i4=t;
-                if(i3 > i2) { 
-                    t=i2;i2=i3;i3=t;
-                    if(i2 > i1) {
-                        t=i1;i1=i2;i2=t;
-                        if(i1 > i0) {
-                            t=i0;i0=i1;i1=t;
-                        }
-                    }
-                }
-            }
-        }
+// Copy the five (score, label) pairs in native rank order. Do not rank
+// again after rounding to bytes, since different scores may round alike.
+static mp_obj_t zta_GraphNodeImageClassifier_GetTop5(mp_obj_t self_in) {
+    zta_GraphNode_obj_t *self=MP_OBJ_TO_PTR(self_in);
+    if(!self->hwd) mp_raise_ValueError(MP_ERROR_TEXT("Classifier deleted"));
+    mp_obj_t results=mp_obj_new_list(0,NULL);
+    for(int rank=0;;rank++) {
+        int score;
+        const char *label=MPY_GraphNodeClassification_Result(self->hwd,rank,&score);
+        if(!label) break;
+        mp_obj_t fields[2]={MP_OBJ_NEW_SMALL_INT(score),mp_obj_new_str(label,strlen(label))};
+        mp_obj_list_append(results,mp_obj_new_tuple(2,fields));
     }
-
-    index = (int)(i0&0xFFFF);
-    label = MPY_GraphNodeNeuralNet_GetLabel(self->hwd,index);
-    tuple[0] = MP_OBJ_TO_PTR(mp_obj_new_tuple(2, NULL));
-    tuple[0]->items[0] = MP_OBJ_NEW_SMALL_INT(prediction[index]);
-    tuple[0]->items[1] = mp_obj_new_str(label,strlen(label));
-
-    index = (int)(i1&0xFFFF);
-    label = MPY_GraphNodeNeuralNet_GetLabel(self->hwd,index);
-    tuple[1] = MP_OBJ_TO_PTR(mp_obj_new_tuple(2, NULL));
-    tuple[1]->items[0] = MP_OBJ_NEW_SMALL_INT(prediction[index]);
-    tuple[1]->items[1] = mp_obj_new_str(label,strlen(label));
-
-    index = (int)(i2&0xFFFF);
-    label = MPY_GraphNodeNeuralNet_GetLabel(self->hwd,index);
-    tuple[2] = MP_OBJ_TO_PTR(mp_obj_new_tuple(2, NULL));
-    tuple[2]->items[0] = MP_OBJ_NEW_SMALL_INT(prediction[index]);
-    tuple[2]->items[1] = mp_obj_new_str(label,strlen(label));
-
-    index = (int)(i3&0xFFFF);
-    label = MPY_GraphNodeNeuralNet_GetLabel(self->hwd,index);
-    tuple[3] = MP_OBJ_TO_PTR(mp_obj_new_tuple(2, NULL));
-    tuple[3]->items[0] = MP_OBJ_NEW_SMALL_INT(prediction[index]);
-    tuple[3]->items[1] = mp_obj_new_str(label,strlen(label));
-
-    index = (int)(i4&0xFFFF);
-    label = MPY_GraphNodeNeuralNet_GetLabel(self->hwd,index);
-    tuple[4] = MP_OBJ_TO_PTR(mp_obj_new_tuple(2, NULL));
-    tuple[4]->items[0] = MP_OBJ_NEW_SMALL_INT(prediction[index]);
-    tuple[4]->items[1] = mp_obj_new_str(label,strlen(label));
-
-    return mp_obj_new_list(5, (mp_obj_t *)tuple);
+    return results;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeImageClassifier_GetTop5_obj, zta_GraphNodeImageClassifier_GetTop5);
 
@@ -760,6 +711,7 @@ static mp_obj_t zta_GraphNodeImageClassifier_Delete(mp_obj_t self_in) {
 static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeImageClassifier_Delete_obj, zta_GraphNodeImageClassifier_Delete);
 
 static const mp_rom_map_elem_t zta_GraphNodeImageClassifier_locals_dict_table[] = {
+    { MP_ROM_QSTR(MP_QSTR_GetInputSize), MP_ROM_PTR(&zta_GraphNodeImageClassifier_GetInputSize_obj) },
     { MP_ROM_QSTR(MP_QSTR_GetTop5), MP_ROM_PTR(&zta_GraphNodeImageClassifier_GetTop5_obj) },
     { MP_ROM_QSTR(MP_QSTR_Delete), MP_ROM_PTR(&zta_GraphNodeImageClassifier_Delete_obj) },
     { MP_ROM_QSTR(MP_QSTR_Print), MP_ROM_PTR(&zta_GraphNodeImageClassifier_Print_obj) },
@@ -784,17 +736,7 @@ static mp_obj_t zta_GraphNodeObjectDetection_Print(mp_obj_t self_in) {
 static MP_DEFINE_CONST_FUN_OBJ_1(zta_GraphNodeObjectDetection_Print_obj, zta_GraphNodeObjectDetection_Print);
 
 static mp_obj_t zta_GraphNodeObjectDetection_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *args) {
-    mp_arg_check_num(n_args,n_kw,1,2,false);
-    if(!mp_obj_is_type(args[0],&zta_type_Tensor))
-        mp_raise_TypeError(MP_ERROR_TEXT("Expected a planar RGB input tensor"));
-    zta_GraphNode_obj_t *self = mp_obj_malloc(zta_GraphNode_obj_t,type);
-    zta_Tensor_obj_t *input = MP_OBJ_TO_PTR(args[0]);
-    self->numTensor=0;
-    const char *id=n_args==2 ? mp_obj_str_get_str(args[1]) : "YOLOV10";
-    self->hwd=MPY_GraphNodeYolo_Create(input->hwd,id);
-    if(!self->hwd)
-        mp_raise_ValueError(MP_ERROR_TEXT("Model missing or incompatible. Regenerate in ZTA Control > Model."));
-    return MP_OBJ_FROM_PTR(self);
+    return make_cnn_node(type,n_args,n_kw,args,"YOLOV10",MPY_GraphNodeYolo_Create);
 }
 
 // Query the model once at setup. This keeps the script independent of
@@ -1038,7 +980,8 @@ static MP_DEFINE_CONST_FUN_OBJ_1(zta_Graph_Abort_obj, zta_Graph_Abort);
 
 static mp_obj_t zta_Graph_Run(mp_obj_t self_in) {
     zta_Graph_obj_t *self = MP_OBJ_TO_PTR(self_in);
-    MPY_Graph_Run(self->hwd);
+    if(!MPY_Graph_Run(self->hwd))
+        mp_raise_msg(&mp_type_RuntimeError,MP_ERROR_TEXT("Graph execution failed"));
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(zta_Graph_Run_obj, zta_Graph_Run);

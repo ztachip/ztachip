@@ -2,26 +2,27 @@
 # The camera keeps refreshing while YOLO works on a private copy of a frame.
 import zta
 
-camera = zta.TensorCamera()
-screen = zta.TensorDisplay()
-planar = zta.Tensor()
-modelInput = zta.Tensor()
-
-# Only the fast camera copy writes the display. Keep it out of the YOLO graph.
-preview = zta.GraphNodeCopyAndTransform(camera, screen, zta.COLOR, zta.INTERLEAVED, zta.UINT8)
-display = zta.Graph(preview)
-
-# Read the model size once. The resize must precede detection in graph order.
-detector = zta.GraphNodeObjectDetection(modelInput, "YOLOV10")
-side = detector.GetInputSize()
-color = zta.GraphNodeCopyAndTransform(camera, planar, zta.COLOR, zta.PLANAR, zta.UINT8)
-resize = zta.GraphNodeResize(planar, modelInput, side, side)
-inference = zta.Graph(color, resize, detector)
-
-haveFrame = False
-objects = []
-title = 'YOLOv10n'
+inference = None
 try:
+    camera = zta.TensorCamera()
+    screen = zta.TensorDisplay()
+    planar = zta.Tensor()
+    modelInput = zta.Tensor()
+
+    # Only the fast camera copy writes the display. Keep it out of the YOLO graph.
+    preview = zta.GraphNodeCopyAndTransform(camera, screen, zta.COLOR, zta.INTERLEAVED, zta.UINT8)
+    display = zta.Graph(preview)
+
+    # Read the model size once. The resize must precede detection in graph order.
+    detector = zta.GraphNodeObjectDetection(modelInput, "YOLOV10")
+    side = detector.GetInputSize()
+    color = zta.GraphNodeCopyAndTransform(camera, planar, zta.COLOR, zta.PLANAR, zta.UINT8)
+    resize = zta.GraphNodeResize(planar, modelInput, side, side)
+    inference = zta.Graph(color, resize, detector)
+
+    haveFrame = False
+    objects = []
+    title = 'YOLOv10n'
     while zta.ButtonState() == 0:
         if zta.CameraCapture():
             display.Run()
@@ -44,5 +45,6 @@ try:
                 objects = detector.GetObjects()
                 title = 'YOLOv10n {} ms'.format(elapsed)
 finally:
-    inference.Abort()
+    if inference is not None:
+        inference.Abort()
     zta.DeleteAll()

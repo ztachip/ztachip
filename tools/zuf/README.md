@@ -136,8 +136,8 @@ boundary. Consumers look up actual keys and ignore padding records. Keep
 the `zta.pad.` prefix free when defining application keys.
 
 The container version remains 1. Mandatory identity records are an application
-compatibility change. [Upgrade older exports](../../Documentation/visionai_programmer_guide.md#44-upgrade-existing-models)
-before loading them. The YOLO graph schema version is independent of the
+compatibility change. Upgrade older [CNN](../../SW/models/tools/cnn/README.md#older-images) or
+[SmolVLM2](../../SW/models/tools/vlm/README.md#upgrade-earlier-files) exports before loading them. The YOLO graph schema version is independent of the
 container version.
 
 ## Regression checks

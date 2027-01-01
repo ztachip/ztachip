@@ -301,4 +301,4 @@ matrices, and component checking. The shared tests also compare the C++
 and Python writers when a host C++ compiler is available.
 
 See [the C++ reader](../../../base/zuf.cpp), [the common file contract](../../../../tools/zuf/README.md)
-and [the deployment guide](../../../../Documentation/visionai_programmer_guide.md#45-install-and-verify-models).
+and [the Quick Start guide](../../../../Documentation/GettingStarted.md#model-tab).

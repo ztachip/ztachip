@@ -4,7 +4,7 @@ PC Sim runs the reference kernels on your computer and provides a simulated came
 
 In VS Code, open the repository root and choose **ZTA Control → Model → All models**. Leave **Copy to TFTP** unchecked and click **Generate**. For PC-only files, run `make -C SW/models all TARGET=pc-sim` from the repository root.
 
-The [camera demo](../src/vision_ai.cpp) reads the [local model files](../../Documentation/visionai_programmer_guide.md#41-choose-the-model-files). Set `ZTA_YOLO_FIRST=1` for detection or `ZTA_MOBILENET_FIRST=1` for [classification](../models/mobilenetv3/README.md).
+The [camera demo](../src/vision_ai.cpp) reads the [local model files](../../Documentation/GettingStarted.md#model-tab). Set `ZTA_YOLO_FIRST=1` for detection or `ZTA_MOBILENET_FIRST=1` for [classification](../models/mobilenetv3/README.md).
 The classifier displays the five highest scoring labels and the last inference time.
 Use `make -C SW/models/mobilenetv3 check` for a finite FP32 ONNX comparison without the display loop.
 

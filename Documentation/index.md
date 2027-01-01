@@ -22,14 +22,13 @@ arithmetic. Each component links to its RTL source.
 
 ### [Programmer's Guide](ztachip_programmer_guide.md)
 
-How to program ztachip directly, in its own tensor language. Covers describing
-data as tensors, moving them between memories, and running operators on them,
-plus the PCORE programs that define those operators. See the worked example of
-[four FPU activation maps in one batch](ztachip_programmer_guide.md#2541-four-maps-in-one-batch).
+Write tensor and PCORE programs. Move data between memories, schedule
+operators and apply activation maps to FPU results with REMAP.
 
 ### [VisionAI Stack Programmer's Guide](visionai_programmer_guide.md)
 
-Prepare MobileNetV3-Small, YOLOv10n and SmolVLM2 model files. Connect image processing, classification, detection, vision encoder and language model nodes in a C++ graph. Start with the [classifier camera demo](visionai_programmer_guide.md#47-create-and-run-mobilenetv3).
+Build C++ graphs for image processing, classification with MobileNetV3-Small,
+object detection with YOLOv10n and visual chat with SmolVLM2.
 
 ### [MicroPython Programmer's Guide](../micropython/MicropythonUserGuide.md)
 

@@ -69,7 +69,7 @@ tools/ghdl/ghdl/bin/ghdl --version
 
 The tool check links RV32 C and C++, runs the Python-enabled GDB with the project commands, and checks OpenOCD driver support without connecting to a device. Look for `OpenOCD with VexRiscv and FTDI OK` and the active toolchain path. `make -s zta-gdb TARGET=fpga` prints the validated debugger path. Its target selection does not touch hardware.
 
-Use the [update procedure](GettingStarted.md#upgrade-only) for a developer installation. In CI, record the revision selected by the job and keep the job checkout intact. Before an inference test, [generate the required models](visionai_programmer_guide.md#41-choose-the-model-files). Check for stale `RISCV_PATH`, `RISCV_NAME`, `CROSS` or `GDB` overrides before replacing an installation. See [toolchain setup](../tools/toolchain/README.md) for other layouts.
+Use the [update procedure](GettingStarted.md#upgrade-only) for a developer installation. In CI, record the revision selected by the job and keep the job checkout intact. For the camera tests, run `make -C SW/models build MODEL=mobilenetv3` and `make -C SW/models build MODEL=yolov10` first. Check for stale `RISCV_PATH`, `RISCV_NAME`, `CROSS` or `GDB` overrides before replacing an installation. See [toolchain setup](../tools/toolchain/README.md) for other layouts.
 
 ## 2. Build, run and debug
 
@@ -129,7 +129,7 @@ Expect both `hal_headless` and `hal_pc_video` to pass. For an application sessio
 | `make debug TARGET=pc-sim MODE=bare-metal DEBUG=yes` | Start native GDB at `main`. Use `break Graph::Verify`, `continue`, `bt` and `info locals`. |
 | `make build TARGET=pc-sim MODE=bare-metal DEBUG=yes` | Compile without launching the demo. Useful before a custom native GDB script. |
 
-The [PC HAL](../SW/hal/pc/hal.c) and [device implementation](../SW/sim_pc/base/sim_pc.c) use BMP frames, an SDL display and synchronous CPU reference kernels. The simulator looks in the `generated/` directories of `SW/models/mobilenetv3`, `SW/models/yolov10` and `SW/models/smolVLM2`. Set `ZTA_CAMERA` to an absolute BMP path to use a single input, or `ZTA_MODELS` to the directory of PC model files in the stock demo. See the [model file table](visionai_programmer_guide.md#41-choose-the-model-files). Host timings do not predict FPGA throughput. For headless CI, check outputs directly in a [finite program](#31-change-the-application).
+The [PC HAL](../SW/hal/pc/hal.c) and [device implementation](../SW/sim_pc/base/sim_pc.c) use BMP frames, an SDL display and synchronous CPU reference kernels. The simulator looks in the `generated/` directories of `SW/models/mobilenetv3`, `SW/models/yolov10` and `SW/models/smolVLM2`. Set `ZTA_CAMERA` to an absolute BMP path to use a single input, or `ZTA_MODELS` to the directory of PC model files in the stock demo. See [model generation in VS Code](GettingStarted.md#model-tab). Host timings do not predict FPGA throughput. For headless CI, check outputs directly in a [finite program](#31-change-the-application).
 
 For a finite classifier test use `make -C SW/models/mobilenetv3 check`.
 It compares the original ONNX, the rewritten FP32 graph and the C++ INT8
@@ -170,6 +170,18 @@ For an unattended PC check, use the dummy video driver and send carriage returns
     SDL_VIDEODRIVER=dummy timeout -k 5s 60s make run TARGET=pc-sim MODE=micro-python \
       >build/agent/repl.log 2>&1
   tr -d '\r' <build/agent/repl.log | grep -Fx 'ZTA_READY 0'
+)
+```
+
+Run the [two-model regression](../micropython/tests/cnn.py) after generating both default camera models. It compares all five classifier results and the detector box for one known frame, then repeats the graphs in reverse order with timed calls. From the repository root, use the PC interpreter built above.
+
+```bash
+(
+  set -euo pipefail
+  { printf '\005'; cat micropython/tests/cnn.py; printf '\004\004'; } |
+    ZTA_CAMERA="$PWD/SW/sim_pc/camera.bmp" SDL_VIDEODRIVER=dummy \
+    timeout -k 5s 60s build/pc-sim/micro-python-release/sim_pc |
+    tr -d '\r' | grep -Fx 'CNN PASS'
 )
 ```
 

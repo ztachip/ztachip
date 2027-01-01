@@ -106,18 +106,12 @@ char *MPY_GraphNodeLLM_GetResponse(MPY_HANDLE hwd);
 MPY_HANDLE MPY_GraphNodeVisionEncoder_Create(const char *path,MPY_HANDLE input,MPY_HANDLE output);
 void MPY_GraphNodeVisionEncoder_Reset(MPY_HANDLE node);
 void MPY_GraphNodeVisionEncoder_Clear(MPY_HANDLE node);
+extern MPY_HANDLE MPY_GraphNodeClassification_Create(MPY_HANDLE input,const char *id);
+extern int MPY_GraphNodeClassification_Size(MPY_HANDLE hwd);
+extern const char *MPY_GraphNodeClassification_Result(MPY_HANDLE hwd,int rank,int *score);
 extern MPY_HANDLE MPY_GraphNodeYolo_Create(MPY_HANDLE input,const char *id);
 extern int MPY_GraphNodeYolo_Size(MPY_HANDLE hwd);
 extern const char *MPY_GraphNodeYolo_Result(MPY_HANDLE hwd,int index,int *values);
-extern MPY_HANDLE MPY_GraphNodeNeuralNet_Create(const char *modelFile,
-                                                const char *labelFile,
-                                                MPY_HANDLE _inputTensor,
-                                                int numOutputTensor,
-                                                MPY_HANDLE _outputTensor1,
-                                                MPY_HANDLE _outputTensor2,
-                                                MPY_HANDLE _outputTensor3,
-                                                MPY_HANDLE _outputTensor4);
-extern const char *MPY_GraphNodeNeuralNet_GetLabel(MPY_HANDLE hwd,int idx);
 extern void MPY_GraphNode_Delete(MPY_HANDLE hwd);
 extern void MPY_Graph_Delete(MPY_HANDLE hwd);
 extern MPY_HANDLE MPY_Graph_Create(int numNodes,MPY_HANDLE *nodeLst);

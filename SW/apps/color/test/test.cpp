@@ -481,8 +481,35 @@ static void testStrip() {
    }
 }
 
+// Exercise the full-frame camera conversion used before object detection.
+// The second HART reads across a page. Red and blue straddle a boundary
+// at the same tile, while green starts half a page further along.
+// Strict AXI checking catches a bad burst even if DDR returns the right data.
+static void testCameraPlanes() {
+   constexpr int w=128, h=16, bytes=3*w*h;
+   alignas(4096) static uint8_t src[bytes+16], dst[4096+bytes];
+   static uint8_t reference[bytes];
+   uint8_t *input=src+8, *output=dst+4096-8;
+   for(int i=0;i<bytes;i++) input[i]=(uint8_t)(i*13+i/17);
+   memset(output-8,0xa5,bytes+16);
+   kernel_ref_copy_exe(0,(uintptr_t)input,(uintptr_t)reference,w,h,
+                       kChannelFmtInterleave,kChannelColorRGB,kChannelFmtSplit,kChannelColorRGB,
+                       w,h,0,0,0,0,w,h,0);
+   FLUSH_DATA_CACHE();
+   kernel_copy_exe(ztaGetNextJobId(0),(uintptr_t)input,(uintptr_t)output,w,h,
+                   kChannelFmtInterleave,kChannelColorRGB,kChannelFmtSplit,kChannelColorRGB,
+                   w,h,0,0,0,0,w,h,0);
+   while(!ztaIsJobQueueDone(0)) {}
+   FLUSH_DATA_CACHE();
+   for(int i=-8;i<bytes+8;i++) {
+      int expected=i<0 || i>=bytes ? 0xa5 : reference[i];
+      if(output[i]!=expected) test_fail(47000000+i,expected,output[i]);
+   }
+}
+
 void run_color() {
    testStrip();
    test_yuyv_to_bgr();
    test_color();
+   testCameraPlanes();
 }

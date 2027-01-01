@@ -37,8 +37,9 @@
 #include "../apps/resize/kernels/resize.h"
 #include "../apps/gaussian/gaussian.h"
 #include "../apps/equalize/equalize.h"
+#include <cassert>
 #include "model_error.h"
-#include "../apps/nn/tf.h"
+#include "../apps/cnn/classification.h"
 #include "../apps/cnn/yolo.h"
 #include "../apps/llm/llm.h"
 #include "../apps/llm/vision_encoder.h"
@@ -506,12 +507,12 @@ MPY_HANDLE MPY_GraphNodeResize_Create(MPY_HANDLE _inputTensor,MPY_HANDLE _output
    return (MPY_HANDLE)node;
 }
 
-// Share the same detector, model checks and packed kernels as vision_ai.cpp.
-// Create loads the model before graph verification so Python can ask for
-// its input size before constructing the resize node. DeleteAll owns it
-// only after a successful load. No SSD output tensors are allocated.
-MPY_HANDLE MPY_GraphNodeYolo_Create(MPY_HANDLE input,const char *id) {
-   GraphNodeYolo *node=new GraphNodeYolo();
+// Load once, before graph verification, so Python can size the upstream
+// resize from the actual model. Only successfully loaded nodes belong to
+// DeleteAll. The C++ nodes own the weights, workspace and decoded results.
+template<class Node>
+static MPY_HANDLE createCnnNode(MPY_HANDLE input,const char *id) {
+   Node *node=new Node();
    if(node->Create((TENSOR *)input,id)!=ZtaStatusOk) {
       delete node;
       reportModelError(id);
@@ -519,6 +520,30 @@ MPY_HANDLE MPY_GraphNodeYolo_Create(MPY_HANDLE input,const char *id) {
    }
    graphNodeLst.push_back((MPY_HANDLE)node);
    return (MPY_HANDLE)node;
+}
+
+MPY_HANDLE MPY_GraphNodeClassification_Create(MPY_HANDLE input,const char *id) {
+   return createCnnNode<GraphNodeClassification>(input,id);
+}
+
+int MPY_GraphNodeClassification_Size(MPY_HANDLE hwd) {
+   return ((GraphNodeClassification *)hwd)->Size();
+}
+
+// Ranking and softmax over all 1,000 classes are already done by the
+// classifier. Preserve GetTop5's unsigned 8-bit score (score / 256).
+// The label pointer is borrowed until the Python string is copied.
+const char *MPY_GraphNodeClassification_Result(MPY_HANDLE hwd,int rank,int *score) {
+   if(rank<0 || rank>=GraphNodeClassification::TopK) return nullptr;
+   const auto &p=((GraphNodeClassification *)hwd)->Result(rank);
+   if(!p.label) return nullptr; // No complete prediction yet.
+   int value=(int)(p.score*256.0f+0.5f);
+   *score=value>255 ? 255 : value;
+   return p.label;
+}
+
+MPY_HANDLE MPY_GraphNodeYolo_Create(MPY_HANDLE input,const char *id) {
+   return createCnnNode<GraphNodeYolo>(input,id);
 }
 
 int MPY_GraphNodeYolo_Size(MPY_HANDLE hwd) {
@@ -541,38 +566,6 @@ const char *MPY_GraphNodeYolo_Result(MPY_HANDLE hwd,int i,int *values) {
    values[3]=pixel(box.y2,MPY_DisplayHeight());
    values[4]=(int)(box.score*100+0.5f);
    return GraphNodeYolo::Label(box.id);
-}
-
-// Create graph node for TensorFlowLite 
-
-MPY_HANDLE MPY_GraphNodeNeuralNet_Create(const char *modelFile,
-                                       const char *labelFile,
-                                       MPY_HANDLE _inputTensor,
-                                       int numOutputTensor,
-                                       MPY_HANDLE _outputTensor1,
-                                       MPY_HANDLE _outputTensor2,
-                                       MPY_HANDLE _outputTensor3,
-                                       MPY_HANDLE _outputTensor4) {
-   TfliteNn *node;
-
-   node = new TfliteNn();
-   node->Create(modelFile,
-               (TENSOR *)_inputTensor,
-               numOutputTensor,
-               (TENSOR *)_outputTensor1,
-               (TENSOR *)_outputTensor2,
-               (TENSOR *)_outputTensor3,
-               (TENSOR *)_outputTensor4);
-   node->LabelLoad(labelFile);
-   graphNodeLst.push_back((MPY_HANDLE)node);
-   return (MPY_HANDLE)node;
-}
-
-// Get Label string associated with TensorFlowLite model
-
-const char *MPY_GraphNodeNeuralNet_GetLabel(MPY_HANDLE hwd,int idx) {
-   TfliteNn *node=(TfliteNn *)hwd;
-   return node->LabelGet(idx);
 }
 
 // Create LLM graph node
@@ -745,8 +738,12 @@ bool MPY_Graph_Run(MPY_HANDLE _graph) {
    Graph *graph=(Graph *)_graph;
    if(!graph)
       return false;
-   graph->Prepare();
-   graph->RunUntilCompletion();
-   return true;
+   // A blocking call can also finish work started by RunWithTimeout.
+   if(!graph->IsRunning() && graph->Prepare()!=ZtaStatusOk)
+      return false;
+   if(graph->RunUntilCompletion()==ZtaStatusOk)
+      return true;
+   graph->Abort();
+   return false;
 }
 

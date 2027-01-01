@@ -22,6 +22,13 @@
 // pitch even when only the middle square is selected. Plane offsets in
 // the destination depend on the output canvas, not the cropped width.
 //
+// When converting an entire RGB camera frame to planar RGB, the
+// source and the three output planes can have different page offsets.
+// A camera allocation may be eight bytes past an AXI beat. Even a
+// 640 x 480 frame with page-sized planes can then straddle a 4 KiB
+// boundary inside a tile. Split only a crossing tile into contiguous
+// power-of-two spans. This changes the DMA shape, not the lane order.
+//
 // The optimized classifier usually splits RGB in resize.m. The separate
 // color path remains the reference for unsupported crop geometry. A
 // preview label uses kernel_rgb16_strip to gather glyphs through SCRATCH
@@ -419,6 +426,8 @@ static void copy(void *_p,int pid) {
          if(src_channel_fmt==kChannelFmtInterleave) {
             if(clip) {
                > DTYPE(UINT8) CONCURRENT FOR(X=0:PCORE_DY-1) FOR(K=0:VECTOR_WIDTH-1) FOR(JJ=0:PCORE_DX-1) PCORE(PCORE_DY,PCORE_DX)[X][JJ].copy::in(RGB2RGB_BUF_SIZE/ZZZ,ZZZ,8)[:][:][K] <= DTYPE(UINT8)MEM(input,src_h,src_w/inSpan,inSpan)[y+y_off:y+y_off+step_y-1][(x+x_off)/inSpan:(x+x_off+step_x)/inSpan-1][:];
+            } else if(((input+x)&4095)+step_x>4096) {
+               > DTYPE(UINT8) CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(JJ=0:NUM_PCORE-1) PCORE(NUM_PCORE)[JJ].copy::in(RGB2RGB_BUF_SIZE/ZZZ,ZZZ,8)[:][:][K] <= DTYPE(UINT8)MEM(input,src_w/inSpan,inSpan)[x/inSpan:(x+step_x)/inSpan-1][:];
             } else {
                > DTYPE(UINT8) CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(JJ=0:NUM_PCORE-1) PCORE(NUM_PCORE)[JJ].copy::in(RGB2RGB_BUF_SIZE/ZZZ,ZZZ,8)[:][:][K] <= DTYPE(UINT8)MEM(input,src_h,src_w)[y+y_off][x+x_off:x+x_off+step_x-1];
             }
@@ -459,6 +468,8 @@ static void copy(void *_p,int pid) {
          } else {
             if(clip) {
                > DTYPE(UINT8)MEM(output,dy2,dx2/outSpan,outSpan)[y2:y2+step2_y-1][x2/outSpan:(x2+step2_x)/outSpan-1][:] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(X=0:PCORE_DY-1) FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:PCORE_DX-1) PCORE(PCORE_DY,PCORE_DX)[X][JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[0][:][:][L];
+            } else if(((output+x2)&4095)+step2_x>4096) {
+               > DTYPE(UINT8)MEM(output,dx2/outSpan,outSpan)[x2/outSpan:(x2+step2_x)/outSpan-1][:] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:NUM_PCORE-1) PCORE(NUM_PCORE)[JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[0][:][:][L];
             } else {
                > DTYPE(UINT8)MEM(output,dy2,dx2)[y2][x2:x2+step2_x-1] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:NUM_PCORE-1) PCORE(NUM_PCORE)[JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[0][:][:][L];
             }
@@ -466,6 +477,10 @@ static void copy(void *_p,int pid) {
                if(clip) {
                   > DTYPE(UINT8)MEM(output2,dy2,dx2/outSpan,outSpan)[y2:y2+step2_y-1][x2/outSpan:(x2+step2_x)/outSpan-1][:] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(X=0:PCORE_DY-1) FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:PCORE_DX-1) PCORE(PCORE_DY,PCORE_DX)[X][JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[1][:][:][L];
                   > DTYPE(UINT8)MEM(output3,dy2,dx2/outSpan,outSpan)[y2:y2+step2_y-1][x2/outSpan:(x2+step2_x)/outSpan-1][:] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(X=0:PCORE_DY-1) FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:PCORE_DX-1) PCORE(PCORE_DY,PCORE_DX)[X][JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[2][:][:][L];
+               } else if(((output2+x2)&4095)+step2_x>4096 ||
+                         ((output3+x2)&4095)+step2_x>4096) {
+                  > DTYPE(UINT8)MEM(output2,dx2/outSpan,outSpan)[x2/outSpan:(x2+step2_x)/outSpan-1][:] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:NUM_PCORE-1) PCORE(NUM_PCORE)[JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[1][:][:][L];
+                  > DTYPE(UINT8)MEM(output3,dx2/outSpan,outSpan)[x2/outSpan:(x2+step2_x)/outSpan-1][:] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:NUM_PCORE-1) PCORE(NUM_PCORE)[JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[2][:][:][L];
                } else {
                   > DTYPE(UINT8)MEM(output2,dy2,dx2)[y2][x2:x2+step2_x-1] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:NUM_PCORE-1) PCORE(NUM_PCORE)[JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[1][:][:][L];
                   > DTYPE(UINT8)MEM(output3,dy2,dx2)[y2][x2:x2+step2_x-1] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:NUM_PCORE-1) PCORE(NUM_PCORE)[JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[2][:][:][L];

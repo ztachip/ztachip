@@ -13,7 +13,7 @@ Both procedures replace `~/ztachip` with a fresh clone. Push your commits and sa
 
 Open the project in VS Code and click the **Z** chip. Follow the [tutorials](Documentation/GettingStarted.md#5-tutorials) to generate the models and run the camera or chatbot demo. For PC Sim, leave **Copy to TFTP** unchecked.
 
-For a first test without hardware or models, choose **Kernel test → simple → HW simulator**. See [board setup](tools/toolchain/README.md#connect-the-default-board), [VS Code controls](tools/vscode/README.md), [model commands](Documentation/visionai_programmer_guide.md#41-choose-the-model-files) or [Make targets](SW/hal/README.md).
+For a first test without hardware or models, choose **Kernel test → simple → HW simulator**. See [board setup](tools/toolchain/README.md#connect-the-default-board), [VS Code controls](tools/vscode/README.md), [model generation](Documentation/GettingStarted.md#model-tab) or [Make targets](SW/hal/README.md).
 
 ---
 

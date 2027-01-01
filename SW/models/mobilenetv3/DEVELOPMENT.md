@@ -211,7 +211,7 @@ For the default 100 MHz configuration, see the
 [Gen1 replay results](../../apps/cnn/OPTIMIZATION.md#four-core-replay-at-100-mhz).
 The [Programmer’s Guide](../../../Documentation/ztachip_programmer_guide.md#254-fpu-result-remapping)
 shows the four commands in the RGB batch. The
-[VisionAI example](../../../Documentation/visionai_programmer_guide.md#3142-build-the-camera-graph)
+[VisionAI example](../../../Documentation/visionai_programmer_guide.md#3102-build-the-camera-graph)
 uses the same 420×420 crop as the camera test.
 
 ### Earlier 125 MHz run

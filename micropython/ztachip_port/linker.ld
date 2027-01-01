@@ -56,6 +56,38 @@ SECTIONS {
     _bss_end = .;
   } > RAM 
 
+  /* Match SW/linker.ld. The SDK compiles .m files with -fdata-sections
+     even when it is linked as libzta.a. Collect their program images
+     before the general .data wildcard. Otherwise the order of archive
+     members determines whether an instruction fetch crosses an AXI page. */
+  /* The two-byte length at offset 14 puts the first instruction on a
+     16-byte beat. Multi-page CNN programs then split at page boundaries. */
+  .cnn_code (ALIGN(4096) + 14) : SUBALIGN(2) {
+    *cnn.m.o(.data.zta_pcore_img)
+  } > RAM
+
+  /* Align the pointwise payload after its two-byte length header as well. */
+  .point_code (ALIGN(4096) + 14) : SUBALIGN(2) {
+    *point.m.o(.data.zta_pcore_img)
+  } > RAM
+
+  .channel_code (ALIGN(4096) + 14) : SUBALIGN(2) {
+    *channel.m.o(.data.zta_pcore_img)
+  } > RAM
+
+  .depth_pair_code (ALIGN(4096) + 14) : SUBALIGN(2) {
+    *cnn_dwp.m.o(.data.zta_pcore_img)
+  } > RAM
+
+  .depth_code (ALIGN(4096) + 14) : SUBALIGN(2) {
+    *cnn_dw.m.o(.data.zta_pcore_img)
+  } > RAM
+
+  /* Give each remaining program a separate 4 KiB-aligned start. */
+  .pcore_images : ALIGN(4096) SUBALIGN(4096) {
+    *(.data.zta_pcore_img)
+  } > RAM
+
   .data :
   {
     *(.rdata)

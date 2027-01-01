@@ -4,7 +4,7 @@
 
 Follow [First install](../../Documentation/GettingStarted.md#first-install) on a new computer or [Update](#update-the-checkout-or-extension) if you have the toolchain. Both start with a fresh clone. Save your work outside `~/ztachip` first.
 
-Allow at least 6 GB for the toolchain, plus space for packages, builds and models. The installer sets up the model converters and, when VS Code is available, the extensions. Generate models separately using the [tutorials](../../Documentation/GettingStarted.md#5-tutorials) or [model commands](../../Documentation/visionai_programmer_guide.md#41-choose-the-model-files).
+Allow at least 6 GB for the toolchain, plus space for packages, builds and models. The installer sets up the model converters and, when VS Code is available, the extensions. Generate models separately using the [tutorials](../../Documentation/GettingStarted.md#5-tutorials) or [Model tab](../vscode/README.md#model).
 
 ## Check the installation without USB
 

@@ -46,7 +46,7 @@ Import `zta`, connect processing nodes with tensors and pass the nodes to `zta.G
 import zta
 ```
 
-For a working example, try [object detection](examples/object_detect.py), [Multitask](examples/advanced_example.py) or the [visual chatbot](examples/chatbot.py). Follow the [VisionAI model instructions](../Documentation/visionai_programmer_guide.md#41-choose-the-model-files) before running them. Missing or incompatible models raise `ValueError` and show recovery steps on the console and display.
+Follow the [Quick Start camera tutorial](../Documentation/GettingStarted.md#tutorial-2-micropython-camera-demo) to run a script from VS Code. Try [image classification](#127-graphnodeimageclassifierinput) with MobileNetV3-Small or [object detection](#128-graphnodeobjectdetectioninput) with YOLOv10n. The [Multitask](examples/advanced_example.py) and [visual chatbot](examples/chatbot.py) examples combine several nodes.
 
 ### 1.1 Tensor objects
 
@@ -94,38 +94,73 @@ For a working example, try [object detection](examples/object_detect.py), [Multi
 
 #### 1.2.6 GraphNodeResize(input, output, width, height)
 
-Resize a planar `zta.UINT8` image. Pass the destination width and height in pixels. For YOLOv10n, use `detector.GetInputSize()` for both.
+Resize a planar `zta.UINT8` image. Pass the destination width and height in pixels. Both camera models take square inputs. Call `GetInputSize()` on the classifier or detector to get the side length.
 
 #### 1.2.7 GraphNodeImageClassifier(input)
 
-[Classify a 224 × 224 planar RGB image](examples/image_classification.py) with MobileNetV2. After the graph finishes, `node.GetTop5()` returns five `(score, label)` pairs.
+`zta.GraphNodeImageClassifier(image)` uses **MobileNetV3-Small** to classify an image. The optional second argument defaults to `"MOBILENETV3"`. The node takes a 224 × 224 planar RGB `zta.UINT8` tensor. The [camera demo](examples/image_classification.py) displays the five most likely ImageNet classes.
 
-#### 1.2.8 GraphNodeObjectDetection(input)
+[Quick Start · Generate the model in VS Code](../Documentation/GettingStarted.md#model-tab)
 
-[YOLOv10n](../Documentation/visionai_programmer_guide.md#311-graphnodeyolo) accepts planar RGB input. The optional second argument defaults to `"YOLOV10"`. Read the model size before creating the resize node.
+This example takes a square crop from the center of a 640 × 480 frame, preserving the subject’s proportions. Create the classifier before the resize to read the model size. Add the resize before the classifier in the graph.
 
 ```python
 import zta
 
-camera = zta.TensorCamera()
-rgb = zta.Tensor()
-image = zta.Tensor()
-copy = zta.GraphNodeCopyAndTransform(camera, rgb, zta.COLOR, zta.PLANAR, zta.UINT8)
-detector = zta.GraphNodeObjectDetection(image, "YOLOV10")
-side = detector.GetInputSize()
-resize = zta.GraphNodeResize(rgb, image, side, side)
-graph = zta.Graph(copy, resize, detector)
-while not zta.CameraCapture():
-    pass
-graph.Run()
-for left, top, right, bottom, percent, label in detector.GetObjects():
-    print(label, percent, left, top, right, bottom)
-zta.DeleteAll()
+try:
+    camera = zta.TensorCamera()
+    square = zta.Tensor()
+    image = zta.Tensor()
+    classifier = zta.GraphNodeImageClassifier(image, "MOBILENETV3")
+    side = classifier.GetInputSize()
+    crop = zta.GraphNodeCopyAndTransform(
+        camera, square, zta.COLOR, zta.PLANAR, zta.UINT8,
+        110, 30, 420, 420, 0, 0, 420, 420)
+    resize = zta.GraphNodeResize(square, image, side, side)
+    graph = zta.Graph(crop, resize, classifier)
+    while not zta.CameraCapture():
+        pass
+    graph.Run()
+    for score, label in classifier.GetTop5():
+        percent = (score * 100 + 128) >> 8
+        print(label, percent)
+finally:
+    zta.DeleteAll()
 ```
 
-`GetObjects()` returns up to four detections. The coordinates use full-display pixels. Confidence is an integer percentage. To draw a box, call `zta.CanvasDrawRectangle((top, left), (bottom, right))`. Halve both coordinates for a half-size tile.
+`GetTop5()` returns five `(score, label)` pairs in descending probability order. Each score is an integer from 0 to 255. Divide by 256 for the approximate probability, or use the expression above for a rounded percentage. On the bundled `camera.bmp` frame, the first label is `tiger cat` at about 57%.
 
-For live video, run a separate display graph while inference works on the previous frame. [object_detect.py](examples/object_detect.py) uses `RunWithTimeout(1)` between captures. [Multitask](examples/advanced_example.py) gives inference 15 ms at a time.
+#### 1.2.8 GraphNodeObjectDetection(input)
+
+`zta.GraphNodeObjectDetection(image)` uses **YOLOv10n** to find and label objects. The optional second argument defaults to `"YOLOV10"`. The default model takes a 320 × 320 planar RGB `zta.UINT8` tensor. Resize the entire frame so each box maps back to the full preview.
+
+[Quick Start · Generate the model in VS Code](../Documentation/GettingStarted.md#model-tab)
+
+```python
+import zta
+
+try:
+    camera = zta.TensorCamera()
+    rgb = zta.Tensor()
+    image = zta.Tensor()
+    detector = zta.GraphNodeObjectDetection(image, "YOLOV10")
+    side = detector.GetInputSize()
+    copy = zta.GraphNodeCopyAndTransform(
+        camera, rgb, zta.COLOR, zta.PLANAR, zta.UINT8)
+    resize = zta.GraphNodeResize(rgb, image, side, side)
+    graph = zta.Graph(copy, resize, detector)
+    while not zta.CameraCapture():
+        pass
+    graph.Run()
+    for left, top, right, bottom, percent, label in detector.GetObjects():
+        print(label, percent, left, top, right, bottom)
+finally:
+    zta.DeleteAll()
+```
+
+`GetObjects()` returns zero to four detections. Each tuple contains full-display pixel coordinates, an integer confidence percentage and a COCO label. Draw a box with `zta.CanvasDrawRectangle((top, left), (bottom, right))`. Halve the coordinates for a half-size preview.
+
+For live video, [object_detect.py](examples/object_detect.py) refreshes the display while `RunWithTimeout(1)` advances detection. [Multitask](examples/advanced_example.py) gives inference 15 ms at a time.
 
 #### 1.2.9 GraphNodeLLM
 
@@ -184,11 +219,13 @@ The two graphs take turns using working memory. `encoder.Reset()` releases the e
 
 ## 2. Graph object
 
-Pass nodes to `zta.Graph(...)` in execution order.
+Pass nodes to `zta.Graph(...)` in execution order. The constructor verifies the connections. A missing or incompatible model raises `ValueError` when creating the node. An incorrect input size or format raises `ValueError` when creating the graph.
+
+To use both camera models in one session, give each its own input tensor and resize node. Create both graphs once, then run them on the same captured frame. Read results after each graph finishes. The [two-model PC Sim test](tests/cnn.py) shows both execution modes.
 
 ### 2.1 Graph.Run()
 
-Run the graph to completion before returning.
+Start the graph or finish a run started with `RunWithTimeout()`. Both methods raise `RuntimeError` if execution fails.
 
 ### 2.2 Graph.RunWithTimeout(timeout_in_ms)
 
@@ -251,4 +288,4 @@ Call `zta.GetElapsedTimeMsec()` once before the operation and again after it. Th
 
 ### 5.4 DeleteAll()
 
-Call `zta.DeleteAll()` when the script finishes to release its graphs, nodes and tensors.
+Call `zta.DeleteAll()` when the script finishes to release its graphs, nodes and tensors. Create new ones before starting another session. Python strings and tuples returned by `GetTop5()` and `GetObjects()` remain usable.

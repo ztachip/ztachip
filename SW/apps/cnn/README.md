@@ -42,7 +42,7 @@ planes with separate SPU normalization maps. Its single live output is a
 `MOBILENETV3.ZUF` and shows five scores. To run directly on Gen1, use
 `-DZTA_MOBILENET_FIRST` and optionally `-DZTA_CNN_PROFILE`. Both models
 share [profile.cpp](profile.cpp). The old `-DZTA_YOLO_PROFILE` switch
-also enables the shared profiler. The [VisionAI guide](../../../Documentation/visionai_programmer_guide.md#3142-build-the-camera-graph)
+also enables the shared profiler. The [VisionAI guide](../../../Documentation/visionai_programmer_guide.md#3102-build-the-camera-graph)
 shows the fused and portable input paths. See the [Programmer's Guide](../../../Documentation/ztachip_programmer_guide.md#254-fpu-result-remapping)
 for the difference between the three PCORE input maps and four FPU output maps.
 
