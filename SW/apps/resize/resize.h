@@ -30,6 +30,10 @@ public:
    GraphNodeResize();
    GraphNodeResize(TENSOR *input,TENSOR *output,int w,int h);
    ZtaStatus Create(TENSOR *input,TENSOR *output,int w,int h);
+   // Optional accelerator path for a cropped, interleaved RGB input.
+   // Returns false for unsupported layouts. The caller can still use
+   // ColorAndReshape followed by ordinary planar Create().
+   bool CreateCropRGB(TENSOR *input,TENSOR *output,int x,int y,int w,int h,int dw,int dh);
    virtual ~GraphNodeResize();
    virtual ZtaStatus Verify();
    virtual ZtaStatus Execute(int queue,int stepMode);
@@ -38,6 +42,7 @@ private:
    static int16_t spuCallback(int16_t input,void *pparm,uint32_t parm,uint32_t parm2);
 private:
    uint32_t m_func;
+   int m_rgbPitch=0, m_cropOffset=0;
    int m_src_w;
    int m_src_h;
    int m_dst_w;
@@ -45,12 +50,9 @@ private:
    int m_nChannel;
    TENSOR *m_input;
    TENSOR *m_output;
-   ZTA_SHARED_MEM m_temp;
-   ZTA_SHARED_MEM m_filter[2];
-   ZTA_SHARED_MEM m_filteri[2];
+   ZTA_SHARED_MEM m_workspace=nullptr;
    int m_filterLen[2];
    int m_scale_denomitor[2];
-   ZTA_SHARED_MEM m_spu;
 };
 
 #endif

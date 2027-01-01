@@ -16,6 +16,18 @@
 // limitations under the License.
 //------------------------------------------------------------------------------
 
+// Pixel workers for color.m. The copy kernels address shared input
+// and output independently. A thread starts at 3*tid for interleaved
+// RGB and at tid for the first split plane. The plane spacing in these
+// local vectors is the thread count. The MCORE descriptors determine
+// the full image pitch and clip the final tile.
+//
+// Keep the color order explicit. A pure interleave-to-split operation
+// must preserve all three bytes. BGR reversal, luminance conversion
+// and YUYV arithmetic use separate entries. The CNN normalization maps
+// belong to the subsequent pack, so the resize filter still sees RGB
+// samples in the original unsigned range.
+
 #include "../../../base/zta.h"
 #include "color.h"
 

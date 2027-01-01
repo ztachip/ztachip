@@ -2,7 +2,7 @@
 
 ## ztachip and ZTA-Q
 
-This implementation targets [ztachip](https://github.com/ztachip/ztachip/tree/ccdb4e974af4b099fe4083d4f1a692e7ce472714).
+This implementation targets [ztachip](https://github.com/ztachip/ztachip/tree/fdeb80971f1cb24971703de72b63d8de93a4ae92).
 The files in this directory marked Apache-2.0 use the license in the repository root.
 
 The offline affine filter metadata handling and per-output-channel scaling in
@@ -17,7 +17,24 @@ also includes an MIT notice, reproduced in the distribution. Changes on
 scales, folded activation zero-point correction into bias, and generated
 floating-point coefficients and Gen1 stream tables. No ZTA-Q RTL is used.
 
-## Model and test data
+## MobileNetV3-Small
+
+`MOBILENETV3.ZUF` derives from the [ONNX Model Zoo MobileNetV3-Small
+opset 17 export](https://huggingface.co/onnxmodelzoo/mobilenet_v3_small_Opset17/tree/9bf58cd4e8303aaf25c5e90e882d752d1cb83293).
+The model card identifies Apache-2.0. See the repository license and
+[conversion instructions](../../models/mobilenetv3/README.md).
+The converter changes the layout of the two Gemm layers, permutes the
+first block's channels, fuses activations, quantizes and packs weights,
+and adds SPU tables and class names. The input file SHA-256 is
+`9152343d120cf7b03b6b775a5fccd53813cc21891e376060a8edd2dfc0c35193`.
+
+Names come from [the bundled label list](../../fs/labels_mobilenet_quant_v1_224.txt)
+with the background entry removed and duplicate names disambiguated.
+The calibration split uses the first 64 sorted images in
+[COCO128](https://github.com/ultralytics/assets/releases/download/v0.0.0/coco128.zip).
+No calibration or camera images are in the ZUF.
+
+## YOLOv10n model and test data
 
 The generated `YOLOV10.ZUF` and filter-derived arrays in `test/fixtures.h`
 derive from [YOLOv10](https://github.com/THU-MIG/yolov10) and the

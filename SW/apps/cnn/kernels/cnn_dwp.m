@@ -1,4 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
+// Packed depthwise schedule. The dispatcher in cnn.m selects this path
+// for complete 64-channel groups at selected 3x3 geometries. See cnn_dw.m
+// for the single-channel-per-lane path. Here one core processes sixteen
+// channels and one thread processes a pixel. Adjacent bytes represent
+// independent filters, so use a separate accumulator and scale for each.
+//
+// This path needs the INT16 FPU results back on PCORE. Remap each value
+// before joining the two bytes in dw::pack. Preserve the barrier before
+// pack and the last store after the tile loop runs out of input. Loading
+// a new halo is safe while a and b hold the next sums. Do not overwrite
+// the x registers with those sums until the prior pair has been stored.
+
 #include "../../../base/ztalib.h"
 #include "cnn.h"
 #include "cnn_dwp.p.img"
@@ -12,7 +24,11 @@ typedef struct {
     int16_t scaled[2*NUM_PCORE*16*8];
 } DepthScratch;
 
-_Static_assert(sizeof(DepthScratch)<=SRAM_SIZE/2,"depthwise scratch exceeds one hart");
+// This kernel has one issuer and one scratch base at address zero.
+// Eight cores x 16 threads x 2 results x 8 lanes x 14 bytes = 28672.
+// Both halves belong to this job until its final barrier. Introducing a
+// second HART here requires smaller tiles or a different scratch layout.
+_Static_assert(sizeof(DepthScratch)<=SRAM_SIZE,"depthwise scratch overflow");
 _Static_assert(sizeof(zta_pcore_img)<=16384,"depthwise program exceeds PCORE RAM");
 
 // Gen1 320, layers 023/036/094/118 took 2523 us together. Across all

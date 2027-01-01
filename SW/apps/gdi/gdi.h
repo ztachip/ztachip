@@ -13,16 +13,28 @@ extern bool GdiInit();
 
 extern uint8_t *GdiFont;
 
-// Draw text
-
-inline void GdiDrawText(const char *str,int r,int c) {
-    uint8_t *screen=DisplayGetBuffer();
-    int i,j,idx;
-    uint8_t *s,*d;
-    int ch;
-    int len,len2;
-
 #define ALPHABET_DIM 16
+
+// Keep alphabet2.bmp indexing identical for the CPU and DMA paths.
+// The atlas skips one entry in the seventh row and has eight rows.
+inline uint8_t *GdiGlyph(unsigned char ch) {
+    int idx=ch?ch-1:0;
+    if(idx>=6*16) idx++;
+    if(idx>=8*16) idx=0;
+    return GdiFont+3*((idx/16)*16*256+(idx%16)*16);
+}
+
+#ifdef ZTA_FPGA
+void GdiTextStrip(const char *str,int len,uint8_t *dst,int queue);
+#endif
+
+// Omit the queue for the portable CPU path. Only use DMA on a raw
+// back canvas once all accelerator readers of the image have drained.
+inline void GdiDrawText(const char *str,int r,int c,int queue=-1) {
+    uint8_t *screen=DisplayGetBuffer();
+    int i,j;
+    uint8_t *s,*d;
+    int len,len2;
 
     if(r<0) r=0;
     if((r+ALPHABET_DIM) >= WEBCAM_HEIGHT)
@@ -31,18 +43,14 @@ inline void GdiDrawText(const char *str,int r,int c) {
     len=strlen(str);
     len2=((WEBCAM_WIDTH-c) >> 4);
     len=(len<len2)?len:len2;
+#ifdef ZTA_FPGA
+    if(queue>=0 && len>0) {
+        GdiTextStrip(str,len,screen+3*(r*WEBCAM_WIDTH+c),queue);
+        return;
+    }
+#endif
     for(j=0;j < len;j++) {
-        ch=(unsigned char)(*str++);
-        // Locate bitmap for the letter in alphabet2.bmp image 
-        if(ch==0)
-            idx=0;
-        else
-            idx=ch-1;
-        if(idx >= (6*16))
-            idx++;
-        if(idx >= (8*16))
-            idx=0;
-        s=GdiFont+3*((((idx>>4)<<4)<<8)+((idx&0xF)<<4));
+        s=GdiGlyph((unsigned char)*str++);
         d=&screen[3*(r*WEBCAM_WIDTH+c)];
         for(i=0;i < ALPHABET_DIM;i++) {
             memcpy(d,s,ALPHABET_DIM*3);

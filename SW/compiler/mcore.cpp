@@ -3278,7 +3278,7 @@ char *cMcore::decode(char *line, FILE *out, int *cmd)
       *cmd = CMD_TRANSFER;
       return scan_transfer(out, line);
    }
-   if(strcasestr(token, TOKEN_FPU))
+   if(strcasestr(token, TOKEN_FPU) || !strcasecmp(token, TOKEN_REMAP))
    {
       *cmd = CMD_FPU;
       return scan_fpu(out, line);
@@ -3455,6 +3455,8 @@ bool cMcore::processLine(char *line, FILE *out, FILE *header, FILE *listing,
                p = decode(p, listing, &cmd);
                if (!count)
                   firstCmd = cmd;
+               else if ((firstCmd == CMD_FPU) != (cmd == CMD_FPU))
+                  error(M_currLine, "An FPU batch can contain only FPU commands");
                p = skipWS(p);
                if (*p == ',')
                {

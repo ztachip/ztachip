@@ -23,7 +23,9 @@ public:
     static const char *Label(int id);
 #ifdef ZTA_YOLO_PROFILE
     void PrintProfile(unsigned frame,unsigned width,unsigned height,
-                      uint32_t screenMs,uint32_t previousMs) const;
+                      uint32_t screenMs,uint32_t previousMs) const {
+        GraphNodeCNN::PrintProfile(frame,width,height,screenMs,previousMs,0,Count());
+    }
 #endif
 
     // The standalone kernel test drives the same partial self-attention
@@ -57,11 +59,12 @@ public:
         int steps() const { return grid==10 ? 10 : 2*grid; }
         void run(int step) const;
     };
+protected:
+    ZtaStatus RunCustom(int queue, unsigned layer, unsigned step) override;
 private:
     int count = 0;
     Detection results[MaxResults] = {};
     bool ReadMetadata(cnn::Model &m) override;
     bool Configure(cnn::Model &m) override;
-    ZtaStatus RunCustom(int queue, unsigned layer, unsigned step) override;
     void Decode(int queue) override;
 };

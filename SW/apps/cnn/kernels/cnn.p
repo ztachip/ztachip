@@ -1,7 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
-// Read this with spatialLoop in cnn.m. Shared weights feed 16 threads.
-// Each lane owns a distinct output channel. sum and next keep two pixels
-// independent through every tap. Timings below include the enclosing layer.
+// Spatial convolution workers. In cnn.m the transfer order determines
+// which pixel reaches a thread. Within that thread each of the eight
+// lanes owns one output channel. All threads on a core share w. B0 and
+// B1 extract signed bytes from packed words. Both contribute to the same
+// channel reduction, unlike the even and odd outputs in cnn_dwp.p.
+//
+// The RGB worker sees all five input rows for a pair of stride-two
+// windows. It can clear, accumulate and export in one launch. Streamed
+// filters keep the INT32 accumulators live until the last tap. Write low
+// then high halves for each pixel only after its last input read. PACK32
+// reconstructs the signed bits. The schedule in cnn.m owns scaling, map
+// choice and the transpose back to NHWC. Both one-map and four-map
+// packed 3x3 paths now store signed bytes from SCRATCH. Keep the
+// previous tile there while x holds the next inputs and sum halves.
+// Never clamp partial sums or apply a second map on the PCORE port.
+//
+// The move, residual, pooling and detector helpers below share this image.
+// Timing notes that mention 320 refer to complete detector layers.
+
 _share vint16 yconv::w[72];
 int yconv::tap;  // First weight vector of the current resident 3x3x16 tap.
 vint16 yconv::x[9];
@@ -129,11 +145,19 @@ _kernel_ void yconv::stream16() {
 }
 
 // The two vertically adjacent outputs read rows 0..2 and 2..4.
-// Words 0..2 carry the preceding pair and 4..6 the center/right pair.
+// Words 1..2 carry the left pixel and 4..6 the center/right pair.
 // Gen1 320 board total for RGB layer 000, 4 calls, 7676 us.
-// Exploit the overlapping input row and omit the padded channel product.
+// All 27 input bytes per output are already here. Reset and export
+// within this one launch. The streamed kernels need their accumulators
+// between taps, so they still call clearSpatial and finishSpatial.
+// Read every input in x[0..4] before overwriting x[0..3]. The pair is
+// vertical. Keep low then high halves for row 0, then the same for row 1.
+// The one-curve and four-curve stems use this same accumulator order.
 _kernel_ void yconv::rgb() {
     int i;
+    _VMASK = -1;
+    sum = 0;
+    next = 0;
 #pragma unroll
     for(i=0;i<3;i++) {
         sum+=B0(w[6*i+0])*B1(x[i][1]);
@@ -155,6 +179,10 @@ _kernel_ void yconv::rgb() {
         next+=B1(w[6*i+4])*B0(x[i+2][6]);
         next+=B0(w[6*i+5])*B1(x[i+2][6]);
     }
+    x[0] = ACC_LO(sum);
+    x[1] = ACC_HI(sum);
+    x[2] = ACC_LO(next);
+    x[3] = ACC_HI(next);
 }
 
 // Generic unpacked filters outside the packed and pointwise paths.
@@ -175,7 +203,7 @@ _kernel_ void yconv::depth() {
 // selects either two or four vectors from each plane.
 // Gen1 320, 28 dense 3x3 layers took 154854 us in total.
 // Expand each FP32 scale and bias in the order used by PACK32. A single
-// FPU command then applies the correct coefficients to both spatial sums.
+// mapped vector MAC can then handle both spatial sums with one curve.
 _kernel_ void yconv::expand() {
     _VMASK = -1;
     x[0]=w[0];
@@ -188,8 +216,8 @@ _kernel_ void yconv::expand() {
     x[7]=w[3];
 }
 
-// x is dead after the final tap. Reuse it for the two halves of the sum,
-// then for the signed word that will go through the SPU.
+// x is dead after the final tap. Reuse its first four vectors for the
+// two halves of each sum. RGB does this inline.
 // Gen1 320, all dense 3x3 layers took 154854 us. Export both halves.
 // PACK32 rebuilds the signed INT32 sum in SCRATCH. The converter folded
 // the input zero point into bias, so accumulate raw signed bytes here.

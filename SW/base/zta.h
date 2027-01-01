@@ -526,6 +526,12 @@
 
 #define FPU_EXE_INVSQRT 8 // A = 1/SQRT(B); --Approximate
 
+// EXE data is local to each command, including commands in one DP batch.
+// Bit 0 ends the batch, bits 16:1 count extra rows. The next three bits
+// are independent of the ordinary output format selected by SET_P_A.
+#define FPU_EXE_PROGRAM_SPU 9
+#define FPU_EXE_REMAP(id) ((4u | (uint32_t)(id)) << 17)
+
 #define FPU_EXE_FLOOR  16 // A=FLOOR
 
 #define FPU_EXE_ABS 32 // A=ABS

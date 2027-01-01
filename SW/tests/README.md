@@ -13,11 +13,14 @@ The last command repeats until Ctrl+C or an error. On FPGA, open the board
 UART at 115200 baud, 8N1. In Verilator, use the terminal that started the run.
 
 The runner prints the module name before calling it, followed by one
-`PASS` or `FAIL` when it finishes. Only the runner writes to the test UART. Every line ends in CRLF.
-For example, the start of a run with `TEST_KERNEL=all` looks like this.
+`PASS` or `FAIL` when it finishes. Some modules print additional
+timing data, such as the CNN attention measurement. With timing lines
+omitted, a `TEST_KERNEL=all` run starts as follows.
 
 ```text
 RUN canny
+PASS
+RUN cnn
 PASS
 RUN color
 PASS
@@ -26,7 +29,7 @@ RUN dma
 
 The LEDs start off. They hold the previous pattern throughout a module,
 including its subtests. A pass advances one LED through masks 1, 2, 4, 8
-and back to 1. In the example, LED 2 stays on throughout DMA. There is no
+and back to 1. In this sequence DMA starts with mask 4. There is no
 timer or delay, so short tests can advance too fast to see. A failure
 prints `FAIL`, lights all four LEDs and stops at `kernel_failed`. The
 console simulator finishes sending the UART message and exits with a
@@ -68,8 +71,27 @@ outputs. Equalization keeps `histogram_out.bin` for the second pass. Its
 reference kernel takes a lookup table supplied by the caller, so it cannot
 independently check how the graph builds that table.
 
-The standalone suite excludes the MobileNet classifier and MobileNet-SSD
-models. The object detection kernel still runs with generated inputs.
+The standard suite runs the CNN kernels without network access. It leaves
+the full MobileNetV3 camera classifier in the [bare-metal demo](../models/mobilenetv3/README.md).
+The [CNN suite](../apps/cnn/test/test.cpp) exercises all 36 ordered FPU
+mode transitions and the depthwise shapes before the color test in
+`TEST_KERNEL=all`. Keep this order to catch state that survives a kernel
+switch. The [dimension table](../apps/cnn/test/shapes.inc) groups 131
+YOLOv10n operations into 78 cases and 79 MobileNetV3-Small operations
+into 61 cases. The existing full attention check covers the 10×10 grid.
+The other cases use unit data, a closed-form reference and a 64-byte guard.
+The smaller signed tests check permutations, clipping, tails, row
+continuation and a four-map to one-map to four-map change at the same
+address against the scalar convolution.
+
+For a shape failure, divide `kernel_error_index` by 1,000,000. Subtract
+60 from the quotient for the detector or 160 for the classifier to
+obtain the zero-based table index. The remainder is the byte offset.
+Quotients 50 and 51 identify the two full RGB packs, and 52 to 54 the
+40, 20 and 10-wide class scans. The [model replays](../apps/cnn/OPTIMIZATION.md#reproduce-the-tensor-checks)
+test each operation with real input and weights, including repeated
+shapes, both classifier inputs and all six detector heads. The legacy MobileNet and MobileNet-SSD
+models stay outside the standalone suite.
 The simple module adds vector addition. Resize also runs a compact fixture.
 Use the FPGA for the full suite. Large tests can take a long time in RTL
 simulation.

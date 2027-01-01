@@ -44,7 +44,13 @@ extern void kernel_resize_exe(
    int _dst_w,
    int _dst_h,
    int _scale_x,
-   int _scale_y
+   int _scale_y,
+   // Zero selects a planar source. For a crop, _input is the first
+   // RGB pixel and the positive pitch counts bytes in a full row.
+   int _rgb_pitch
+#ifdef __cplusplus
+      =0
+#endif
 );
 #endif
 
@@ -68,6 +74,9 @@ extern void kernel_resize_exe(
 #define BOX_RESIZE_MAX_FILTER    8
 
 #define BOX_RESIZE_SCALE 8
+
+// One 3-tap horizontal RGB tile, including up to 15 prefix bytes.
+#define BOX_RGB_BYTES 112
 
 #ifdef __cplusplus
 }

@@ -17,6 +17,8 @@
 //------------------------------------------------------------------------------
 
 #include <math.h>
+#include <stddef.h>
+#include <new>
 #include <string.h>
 #include <assert.h>
 #include "../../base/types.h"
@@ -25,16 +27,29 @@
 #include "kernels/resize.h"
 #include "resize.h"
 
-// Graph node to do image resize
-// Resize using boxing method
+namespace {
+// The resize coefficients used to be five independent heap buffers.
+// That makes a small input DMA depend on the rest of the application's
+// heap layout. A replay with an eight-beat burst starting at 0x410fd0
+// crossed a page although the entire RGB frame was aligned. Keep both
+// 256-byte filters, both index arrays and the SPU bundle in one page.
+// The two-byte count precedes the aligned data read by ztaInitStream.
+// One owner also avoids freeing an interior address in Cleanup().
+struct alignas(32) ResizeTables {
+   int16_t weights[2][NUM_THREAD_PER_CORE*BOX_RESIZE_MAX_FILTER];
+   uint8_t first[2][NUM_THREAD_PER_CORE];
+   int16_t pad[7];
+   int16_t spu[1+2*SPU_LOOKUP_SIZE];
+};
+static_assert(sizeof(ResizeTables)<=4096, "resize tables exceed a DMA page");
+static_assert((offsetof(ResizeTables,spu)+2)%16==0, "SPU payload alignment");
+ResizeTables *tablesOf(ZTA_SHARED_MEM owner) {
+   uintptr_t p=(uintptr_t)ZTA_SHARED_MEM_VIRTUAL(owner);
+   return reinterpret_cast<ResizeTables *>((p+4095)&~uintptr_t(4095));
+}
+} // namespace
 
 GraphNodeResize::GraphNodeResize() : GraphNode() {
-   m_temp=0;
-   m_filter[0]=0;
-   m_filter[1]=0;
-   m_filteri[0]=0;
-   m_filteri[1]=0;
-   m_spu=0;
    m_input=0;
    m_output=0;
    m_dst_w=m_dst_h=0;
@@ -45,12 +60,6 @@ GraphNodeResize::GraphNodeResize() : GraphNode() {
 GraphNodeResize::GraphNodeResize(TENSOR *input,TENSOR *output,
                                  int dst_w,int dst_h) :
                                  GraphNode() {
-   m_temp=0;
-   m_filter[0]=0;
-   m_filter[1]=0;
-   m_filteri[0]=0;
-   m_filteri[1]=0;
-   m_spu=0;
    m_input=0;
    m_output=0;
    m_dst_w=m_dst_h=0;
@@ -62,11 +71,44 @@ GraphNodeResize::GraphNodeResize(TENSOR *input,TENSOR *output,
 ZtaStatus GraphNodeResize::Create(TENSOR *input,TENSOR *output,
                                  int dst_w,int dst_h) {
    Cleanup();
+   m_rgbPitch=m_cropOffset=0;
    m_dst_w=dst_w;
    m_dst_h=dst_h;
    m_input=input;
    m_output=output;
    return ZtaStatusOk;
+}
+
+bool GraphNodeResize::CreateCropRGB(TENSOR *input,TENSOR *output,int x,int y,
+                                    int w,int h,int dw,int dh) {
+#ifdef ZTA_SIM
+   // Retain the independent two-node PC implementation as the oracle.
+   return false;
+#else
+   if(!input || !output) return false;
+   const auto &shape=*input->GetDimension();
+   if(shape.size()!=3 || shape[0]!=3 || input->GetFormat()!=TensorFormatInterleaved ||
+      input->GetObjType()!=TensorObjTypeRGB || input->GetDataType()!=TensorDataTypeUint8)
+      return false;
+   // These predicates are the register and memory contract of resize_rgb.
+   // Require exact tiles, 17..31 source samples per 16 outputs (3 taps)
+   // on x. For scale 32 the last thread would still issue the zero-
+   // weight third tap. At skip=15 that could address byte 113 of 112.
+   // The vertical pass can use its original planar range. Also check
+   // for enough real row bytes before and after the last aligned load.
+   // Test both margins for any alias alignment, including malloc+8.
+   if(dw<=0 || dh<=0 || dw%16 || dh%16 || w<=dw || w>=2*dw ||
+      h<=dh || h>2*dh || (w*16)%dw || (h*16)%dh ||
+      shape[2]%16 || x<5 || x>shape[2]-w || y<0 || y>shape[1]-h ||
+      3*(shape[2]-x-w+w*16/dw)<BOX_RGB_BYTES)
+      return false;
+   Create(input,output,dw,dh);
+   m_src_w=w;
+   m_src_h=h;
+   m_rgbPitch=3*shape[2];
+   m_cropOffset=y*m_rgbPitch+3*x;
+   return true;
+#endif
 }
 
 GraphNodeResize::~GraphNodeResize() {
@@ -91,24 +133,35 @@ ZtaStatus GraphNodeResize::Verify() {
    if((*(m_input->GetDimension())).size()!=3) {
       return ZtaStatusFail;   
    }
-   if(m_input->GetFormat() != TensorFormatSplit) {
+   if(m_rgbPitch) {
+      // CameraGetCapture can supply a new base, never a new layout.
+      const auto &shape=*m_input->GetDimension();
+      if(m_input->GetFormat()!=TensorFormatInterleaved ||
+         m_input->GetObjType()!=TensorObjTypeRGB || shape[0]!=3 ||
+         shape[2]*3!=m_rgbPitch || shape[1]<m_cropOffset/m_rgbPitch+m_src_h)
+         return ZtaStatusFail;
+   } else if(m_input->GetFormat() != TensorFormatSplit) {
       return ZtaStatusFail;
    }
    if(m_input->GetDataType() != TensorDataTypeUint8) {
       return ZtaStatusFail;
    }
-   m_src_w=(*(m_input->GetDimension()))[2];
-   m_src_h=(*(m_input->GetDimension()))[1];
+   if(!m_rgbPitch) {
+      m_src_w=(*(m_input->GetDimension()))[2];
+      m_src_h=(*(m_input->GetDimension()))[1];
+   }
    m_nChannel=(*(m_input->GetDimension()))[0];
 
    std::vector<int> dim={m_nChannel,m_dst_h,m_dst_w};
    m_output->Create(TensorDataTypeUint8,TensorFormatSplit,m_input->GetObjType(),dim);
 
-   m_temp=ztaAllocSharedMem(2*(m_src_w*m_src_h*3+64));
-   for(int i=0;i < 2;i++) {
-      m_filter[i]=ztaAllocSharedMem(sizeof(int16_t)*BOX_RESIZE_MAX_FILTER*NUM_THREAD_PER_CORE);
-      m_filteri[i]=ztaAllocSharedMem(NUM_THREAD_PER_CORE);
-   }
+   // The horizontal pass writes exactly one byte per plane, source
+   // row and destination x. The vertical pass uses the same pitch.
+   // The scratch image starts immediately after the aligned tables.
+   const size_t bytes=size_t(m_src_h)*m_dst_w*m_nChannel;
+   m_workspace=ztaAllocSharedMem(4095+sizeof(ResizeTables)+bytes);
+   if(!m_workspace) return ZtaStatusFail;
+   auto *tables=new(tablesOf(m_workspace)) ResizeTables;
    m_scale_denomitor[0]=(BOX_RESIZE_MAX_OUTBUF*m_src_w)/m_dst_w;
    m_scale_denomitor[1]=(BOX_RESIZE_MAX_OUTBUF*m_src_h)/m_dst_h;
 
@@ -131,8 +184,8 @@ ZtaStatus GraphNodeResize::Verify() {
    // in order to create a new scaled down pixel
 
    for(int i=0;i < 2;i++) {
-      filter_p=(int16_t *)ZTA_SHARED_MEM_VIRTUAL(m_filter[i]);
-      filteri_p=(uint8_t *)ZTA_SHARED_MEM_VIRTUAL(m_filteri[i]);
+      filter_p=tables->weights[i];
+      filteri_p=tables->first[i];
       for(x=0;x < 16;x++,filter_p+=BOX_RESIZE_MAX_FILTER) {
          int j;
          memset(filter_p,0,BOX_RESIZE_MAX_FILTER*sizeof(int16_t));
@@ -163,9 +216,11 @@ ZtaStatus GraphNodeResize::Verify() {
    // Build SPU lookup table.
    // This is used for arithmetic scaling of output pixel.
 
-   m_spu=ztaBuildSpuBundle(2,
+   ZTA_SHARED_MEM bundle=ztaBuildSpuBundle(2,
                        spuCallback,(float *)&scale[0],0,0,
                        spuCallback,(float *)&scale[1],0,0);
+   memcpy(tables->spu,ZTA_SHARED_MEM_VIRTUAL(bundle),sizeof(tables->spu));
+   ztaFreeSharedMem(bundle);
    return ZtaStatusOk;
 }
 
@@ -173,18 +228,19 @@ ZtaStatus GraphNodeResize::Verify() {
 
 ZtaStatus GraphNodeResize::Execute(int queue,int stepMode) {
 
+   auto *tables=tablesOf(m_workspace);
    kernel_resize_exe(
       (unsigned int)GetJobId(queue),
-	  (uintptr_t)m_input->GetBuf(),
-	  (uintptr_t)m_output->GetBuf(),
-	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_temp),
-	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_filter[0]),
-	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_filter[1]),
-	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_filteri[0]),
-	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_filteri[1]),
+      (uintptr_t)m_input->GetBuf()+m_cropOffset,
+      (uintptr_t)m_output->GetBuf(),
+      (uintptr_t)(tables+1),
+      (uintptr_t)tables->weights[0],
+      (uintptr_t)tables->weights[1],
+      (uintptr_t)tables->first[0],
+      (uintptr_t)tables->first[1],
       m_filterLen[0],
       m_filterLen[1],
-	  (uintptr_t)ZTA_SHARED_MEM_VIRTUAL(m_spu),
+      (uintptr_t)tables->spu,
       m_nChannel,
       m_src_w,
       m_src_h,
@@ -192,31 +248,19 @@ ZtaStatus GraphNodeResize::Execute(int queue,int stepMode) {
       m_dst_h,
       m_scale_denomitor[0],
       m_scale_denomitor[1]
+#ifndef ZTA_SIM
+      ,m_rgbPitch
+#endif
 	);
 
    return ZtaStatusOk;
 }
 
 void GraphNodeResize::Cleanup() {
-   if(m_temp) {
-      ztaFreeSharedMem(m_temp);
-      m_temp=0;
+   if(m_workspace) {
+      ztaFreeSharedMem(m_workspace);
+      m_workspace=nullptr;
    }
-   for(int i=0;i < 2;i++) {
-      if(m_filter[i]) {
-         ztaFreeSharedMem(m_filter[i]);
-         m_filter[i]=0;
-      }
-      if(m_filteri[i]) {
-         ztaFreeSharedMem(m_filteri[i]);
-         m_filteri[i]=0;
-      }
-   }
-   if(m_spu) {
-      ztaFreeSharedMem(m_spu);
-      m_spu=0;
-   }
-
 }
 
 // Callback to build SPU lookup table

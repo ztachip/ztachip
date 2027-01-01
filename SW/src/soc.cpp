@@ -106,6 +106,23 @@ ZtaStatus CameraInit(int w,int h) {
    return ZtaStatusOk;
 }
 
+// No DMA address changes here. CameraCaptureReady already exchanged
+// the completed slot in the four-buffer input ring for a spare. The
+// back canvas is also detached from the currently presented buffer.
+// Both pools allocate RGB24 with the same two extra scan lines. The
+// old back canvas becomes the spare returned to the camera ring on
+// the NEXT ready event. Never put the active display address there.
+// As with DisplayUpdateBuffer, call this from the single video owner.
+uint8_t *DisplayTakeCapture() {
+   static_assert(DISPLAY_WIDTH==WEBCAM_WIDTH && DISPLAY_HEIGHT==WEBCAM_HEIGHT,
+                 "direct camera display requires matching geometry");
+   void *spare=buffer_vga[curr_video];
+   buffer_vga[curr_video]=curr_camera_capture;
+   curr_camera_capture=spare;
+   DisplayCanvas=(uint8_t *)buffer_vga[curr_video];
+   return DisplayCanvas;
+}
+
 // Check if capture from camera is ready
 
 bool CameraCaptureReady() {

@@ -106,3 +106,12 @@ add_executable(cnn_check EXCLUDE_FROM_ALL
     ../apps/cnn/reference/cnn_ref.cpp)
 target_include_directories(cnn_check PRIVATE "${SW}/src")
 target_link_libraries(cnn_check PRIVATE zta_sim_pc)
+
+# Exercise the classifier with no dependency on the YOLO or LLM adapter.
+add_executable(classification_check EXCLUDE_FROM_ALL
+    ../apps/cnn/test/pc/classification_check.cpp ../apps/cnn/classification.cpp
+    ../apps/cnn/cnn.cpp ../apps/cnn/reference/cnn_ref.cpp
+    ../apps/color/color.cpp ../apps/color/reference/color_ref.c
+    ../apps/resize/resize.cpp ../apps/resize/reference/resize_ref.c)
+target_include_directories(classification_check PRIVATE "${SW}/src")
+target_link_libraries(classification_check PRIVATE zta_sim_pc)

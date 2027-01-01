@@ -4,7 +4,9 @@ PC Sim runs the reference kernels on your computer and provides a simulated came
 
 In VS Code, open the repository root and choose **ZTA Control → Model → All models**. Leave **Copy to TFTP** unchecked and click **Generate**. For PC-only files, run `make -C SW/models all TARGET=pc-sim` from the repository root.
 
-The [camera demo](../src/vision_ai.cpp) reads the [local model files](../../Documentation/visionai_programmer_guide.md#41-choose-the-model-files). Set `ZTA_YOLO_FIRST=1` to open object detection directly.
+The [camera demo](../src/vision_ai.cpp) reads the [local model files](../../Documentation/visionai_programmer_guide.md#41-choose-the-model-files). Set `ZTA_YOLO_FIRST=1` for detection or `ZTA_MOBILENET_FIRST=1` for [classification](../models/mobilenetv3/README.md).
+The classifier displays the five highest scoring labels and the last inference time.
+Use `make -C SW/models/mobilenetv3 check` for a finite FP32 ONNX comparison without the display loop.
 
 ## Choose an entry point
 
@@ -102,8 +104,8 @@ The [HAL guide](../hal/README.md) describes the shared interface and device capa
   starts the vision demo. The PC HAL resolves device paths.
 - [sim_pc.c](base/sim_pc.c) implements the host devices and job, timing and
   memory services. [PC model lookup](base/models.cpp) tries `ID_PC.ZUF` first,
-  then `ID.ZUF` if the PC version is absent. The detector shares `YOLOV10.ZUF`
-  with the FPGA. The font still uses standard file I/O.
+  then `ID.ZUF` if the PC version is absent. Both `YOLOV10.ZUF` and
+  `MOBILENETV3.ZUF` use the same files on PC and FPGA. The font still uses standard file I/O.
 - The camera stores each BMP as 640 × 480 interleaved RGB. It keeps
   delivering the selected picture at about 30 Hz. After **F2**, the next
   `CameraCaptureReady()` publishes the new picture for `CameraGetCapture()`.

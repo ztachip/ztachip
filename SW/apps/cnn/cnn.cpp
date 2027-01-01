@@ -46,7 +46,7 @@ unsigned Model::routes(uint8_t *base) {
     }
     for(unsigned i=0;i<config.ops;i++) {
         const Op &o=ops[i];
-        if(o.kind==Conv) continue;
+        if(o.kind==Conv || channelOp(o.kind)) continue;
         const Tensor &out=t[o.out];
         if(o.kind==Add) {
             const Tensor &a=t[o.in[0]], &b=t[o.in[1]];
@@ -77,7 +77,10 @@ void Model::submit(uint32_t job,unsigned i) {
     const Tensor &a=t[o.in[0]], &b=t[o.out];
     const int8_t *x=ptr(o.in[0]);
     int8_t *y=ptr(o.out);
-    if(o.kind==Add) {
+    if(channelOp(o.kind)) {
+        kernel_cnn_channel(job,&channel[channelId[i]],x,
+                           o.kind==Gate?ptr(o.in[1]):nullptr,y,clamp);
+    } else if(o.kind==Add) {
         kernel_cnn_add(job,&coeff[i],clamp,b.bytes(),x,ptr(o.in[1]),y);
     } else if(o.kind==Pool) {
         kernel_cnn_pool(job,b.size,x,(int8_t *)scratch,y,stream[i][0]);
@@ -129,7 +132,10 @@ bool Model::bind() {
 bool Model::allocate() {
     const unsigned offset=(config.workspace+4095u)&~4095u;
     const unsigned persistent=offset+((scratchBytes+63u)&~63u);
-    unsigned bytes=persistent+stateBytes;
+    const unsigned channels=(persistent+stateBytes+3)&~3u;
+    unsigned count=0;
+    for(unsigned i=0;i<config.ops;i++) if(channelOp(ops[i].kind)) ++count;
+    unsigned bytes=channels+count*sizeof(CnnChannel);
 #ifndef ZTA_SIM
     const unsigned tables=(bytes+4095u)&~4095u;
     bytes=tables+routes(nullptr);
@@ -139,6 +145,18 @@ bool Model::allocate() {
     arena=(int8_t *)alignedPage(work);
     scratch=arena+offset;
     state=arena+persistent;
+    channel=(CnnChannel *)(arena+channels);
+    count=0;
+    for(unsigned i=0;i<config.ops;i++) {
+        const Op &o=ops[i];
+        if(!channelOp(o.kind)) continue;
+        const Tensor &a=t[o.in[0]], &b=t[o.out];
+        const Tensor *g=o.kind==Gate ? &t[o.in[1]] : nullptr;
+        int pixels=a.size*a.size;
+        channelId[i]=count;
+        channel[count++]={pixels,(int)a.channels,a.zero,g?g->zero:0,b.zero,
+                          (2.f*a.scale/b.scale)*(g?g->scale:1.f/pixels)};
+    }
 #ifndef ZTA_SIM
     routes((uint8_t *)arena+tables);
 #endif
@@ -150,7 +168,10 @@ bool Model::allocate() {
 // are immutable for the lifetime of this graph.
 bool Model::validate() {
     const Config &h=config;
-    if(t[0].size!=h.size || t[0].channels!=3 || t[0].zero!=-128)
+    // The reserved prefix of a schema 2 parameter record contains one
+    // count and three 256-word SPU tables. Schema 1 still packs RGB-128.
+    if(extended && (h.bytes<2048 || *(const int16_t *)data!=3)) return false;
+    if(t[0].size!=h.size || t[0].channels!=3 || (!extended && t[0].zero!=-128))
         return false;
     for(unsigned i=0;i<h.tensors;i++) {
         const Tensor &a=t[i];
@@ -168,6 +189,7 @@ bool Model::validate() {
     // readable. Output tensors stay live through the model's decoder.
     static_assert(MaxOps+1<=255,"last use index width");
     uint8_t last[MaxOps+1]={};
+    bool grouped=false;
     for(unsigned i=0;i<h.ops;i++) {
         const Op &o=ops[i];
         if(o.out!=i+1 || o.in[0]>i) return false;
@@ -177,14 +199,19 @@ bool Model::validate() {
         for(unsigned j=0;j<4;j++) {
             uint32_t id=o.in[j];
             if(id==UINT32_MAX) continue;
-            if(j!=nin || id>i || t[id].size!=a.size || t[id].scale/b.scale>100.f) return false;
+            if(j!=nin || id>i) return false;
+            if(t[id].size!=(o.kind==Gate && j==1 ? 1u : a.size)) return false;
+            // A ReLU can be zero on the entire calibration set. Its tiny
+            // range makes sx/sy huge. Conv uses precomputed FP32 factors,
+            // never the Q15 route coefficients that need this bound.
+            if(!(extended && o.kind==Conv) && t[id].scale/b.scale>100.f) return false;
             last[id]=i+1;
             ++nin;
             channels+=t[id].channels;
         }
-        if(!o.kind || (o.kind!=Add && o.kind!=Concat && nin!=1)) return false;
+        if(!o.kind || (o.kind!=Add && o.kind!=Concat && o.kind!=Gate && nin!=1)) return false;
         if(o.kind==Conv) {
-            if(o.depthwise>1 || o.arg>1 || (o.stride!=1 && o.stride!=2) ||
+            if(o.depthwise>1 || o.arg>(extended?4u:1u) || (o.stride!=1 && o.stride!=2) ||
                b.size*o.stride!=a.size || b.channels%8 ||
                (o.depthwise && (a.channels!=b.channels ||
                                 !cnnUseDepthwise(o.k,o.stride,true)))) return false;
@@ -194,13 +221,33 @@ bool Model::validate() {
                 if(o.k==3) {
                     if((b.channels!=16 && b.channels%32) ||
                        (a.channels%16 && !(a.channels==3 && o.stride==2))) return false;
-                } else if(o.k!=1 || o.stride!=1 || a.channels%16) return false;
+                } else if(o.k!=1 || o.stride!=1 || a.channels%(extended?8:16)) return false;
             }
             unsigned pitch=o.depthwise?1:((a.channels+15)&~15u);
             if(o.weight%512 || o.scale%128 || o.bias%128 || o.spu%1024 ||
                !region(o.weight,b.channels*o.k*o.k*pitch) ||
                !region(o.bias,b.channels*4) || !region(o.scale,b.channels*4) ||
-               !region(o.spu,514) || *(const int16_t *)(data+o.spu)!=1) return false;
+               !region(o.spu,514)) return false;
+            int maps=*(const int16_t *)(data+o.spu);
+            if(maps!=1) {
+                // Only the following depthwise coefficients know all four
+                // input scales. Reject any route or output that would use
+                // the largest group's scale for the entire activation.
+                if(!extended || i || maps!=4 || a.channels!=3 || b.channels!=16 ||
+                   o.k!=3 || o.stride!=2 || o.depthwise || o.spu%4096 || !region(o.spu,2050) ||
+                   h.ops<2 || ops[1].kind!=Conv || !ops[1].depthwise || ops[1].in[0]!=1)
+                    return false;
+                grouped=true;
+            }
+        } else if(channelOp(o.kind)) {
+            if(!extended || a.channels!=b.channels || b.channels%8 ||
+               a.scale/b.scale>32.f) return false;
+            if(o.kind==Average) {
+                if(b.size!=1) return false;
+            } else {
+                if(nin!=2 || a.size!=b.size || t[o.in[1]].channels!=a.channels ||
+                   t[o.in[1]].zero!=-128 || t[o.in[1]].scale!=1.f/255.f) return false;
+            }
         } else if(o.kind==Upsample) {
             if(b.size!=a.size*2 || b.channels!=a.channels || b.channels%8) return false;
         } else if(a.size!=b.size) return false;
@@ -210,7 +257,7 @@ bool Model::validate() {
             if(nin<2 || channels!=b.channels) return false;
             for(unsigned j=0;j<nin;j++) if(t[o.in[j]].channels%8) return false;
         } else if(o.kind==Add) {
-            if(nin!=2 || a.channels!=b.channels || channels!=2*b.channels || b.bytes()%128)
+            if(nin!=2 || a.channels!=b.channels || channels!=2*b.channels || b.bytes()%8)
                 return false;
             // The SPU clips after the combined Q15 result. Its input is signed 12-bit.
             if((a.scale+t[o.in[1]].scale)/b.scale>7.f) return false;
@@ -226,6 +273,7 @@ bool Model::validate() {
         if(!id || id>=h.tensors || last[id]==h.tensors) return false;
         last[id]=h.tensors;
     }
+    if(grouped && last[1]!=2) return false;
     // Earlier tensors can share memory only if their final read preceded
     // this write. This includes the current op's inputs, even for Add.
     for(unsigned i=1;i<h.tensors;i++) {
@@ -246,7 +294,19 @@ void Model::cpu(const Op &o,unsigned first,unsigned end) {
     int8_t *y=ptr(o.out);
     const int n=b.size, c=b.channels, begin=first*n, stop=end*n;
     int m=factor(a.scale/b.scale);
-    if(o.kind==Add) {
+    if(channelOp(o.kind)) {
+        const CnnChannel &p=channel[channelId[o.out-1]];
+        // Independent row-major scalar oracle. Center before summing, so
+        // border padding contributes zero and the gate can reach 255.
+        for(unsigned i=0;i<b.bytes();i++) {
+            int sum=0;
+            if(o.kind==Average) {
+                for(int j=0;j<p.pixels;j++) sum+=int(x[j*c+i])-p.zero;
+            } else sum=(x[i]-p.zero)*(ptr(o.in[1])[i%c]-p.otherZero);
+            int v=(int)(sum*p.twice);
+            y[i]=clip((v+(v<0?-1:1))/2+p.outZero);
+        }
+    } else if(o.kind==Add) {
         const Tensor &other=t[o.in[1]];
         const int8_t *z=ptr(o.in[1]);
         int k=factor(other.scale/b.scale);
@@ -297,8 +357,9 @@ int GraphNodeCNN::Size() const { return model ? model->config.size : 0; }
 // The identity strings are checked by ZUF before interpreting the graph.
 bool GraphNodeCNN::ReadMetadata(Model &m) {
     uint32_t version;
-    return m.file.ReadItemU32("cnn.schema",version) && version==1 &&
-           m.file.ReadItemU32("cnn.input_size",m.config.size) &&
+    if(!m.file.ReadItemU32("cnn.schema",version) || (version!=1 && version!=2)) return false;
+    m.extended=version==2;
+    return m.file.ReadItemU32("cnn.input_size",m.config.size) &&
            m.file.ReadArrayU32("cnn.outputs",m.config.outputs,&m.config.heads);
 }
 
@@ -306,7 +367,7 @@ bool GraphNodeCNN::ReadMetadata(Model &m) {
 // can opt into additional opcodes by validating them during setup.
 bool GraphNodeCNN::Configure(Model &m) {
     for(unsigned i=0;i<m.config.ops;++i)
-        if(m.ops[i].kind>Upsample) return false;
+        if(custom(m.ops[i].kind)) return false;
     return true;
 }
 ZtaStatus GraphNodeCNN::RunCustom(int,unsigned,unsigned) { return ZtaStatusFail; }
@@ -341,26 +402,54 @@ ZtaStatus GraphNodeCNN::Verify() {
 // Gen1 320 board total for full camera detection, 306947 us.
 // This is the frame total including camera and display. A single Execute call issues
 // bounded work. Returning Pending lets the camera graph run while hardware drains.
-// Never advance into a reused arena slot before completion.
+// A hardware fence protects reused arena slots even when RV32 starts
+// preparing the next layer before the previous store has completed.
 ZtaStatus GraphNodeCNN::Execute(int queue,int stepMode) {
     if(!model) return ZtaStatusFail;
     Model &m=*model;
-    if(!AllRequestAreCompleted(queue)) return ZtaStatusPending;
+    // The DP cannot bypass an indication. Every built-in submission ends
+    // in ztaJobDone(), whose CALLBACK uses DP_CONDITION_ALL_FLUSH. This
+    // orders both VMs, the FPU and all stores before another job issues.
+    // Let RV32 build the next descriptors while that fence is pending.
+    // Draining in software at every boundary left the entire accelerator
+    // idle for thousands of cycles before even submitting the next job.
+    //
+    // Keep the input handoff, CPU decode and custom-node handoffs strict.
+    // Schema 2 uses accelerator-only intermediate tensors. Never skip
+    // cache maintenance for a tensor crossing the CPU boundary. The outer
+    // Graph::run still polls the response queue at every bounded step.
+    const bool stream=m.extended && op<m.config.ops && !custom(m.ops[op].kind)
+                      && (!op || !custom(m.ops[op-1].kind));
+    const bool internal=stream && (op || row);
+    if(!internal && !AllRequestAreCompleted(queue)) return ZtaStatusPending;
 #ifdef ZTA_CNN_PROFILE
     auto &timing=m.profile;
     timing.mark(CnnProfile::Other);
 #endif
-    FLUSH_DATA_CACHE();
+    if(!internal) FLUSH_DATA_CACHE();
     if(!op && !row) {
         // Consume one complete resized frame before returning to the camera.
         const uint8_t *src=(const uint8_t *)image->GetBuf();
         const int area=Size()*Size();
         int8_t *input=m.ptr(0);
 #ifdef ZTA_SIM
-        for(int i=0;i<area;i++) for(int c=0;c<3;c++) input[3*i+c]=src[c*area+i]-128;
+        for(int c=0;c<3;c++) for(int i=0;i<area;i++) {
+            int u=src[c*area+i];
+            if(m.extended) {
+                // Input is unsigned. Use the positive 0..255 portion of
+                // the same three SPU maps as the planar hardware load.
+                const int16_t *s=(const int16_t *)m.data+1+256*c+2*(u>>5);
+                input[3*i+c]=s[1]+((s[0]*(u&31)+16)>>5);
+            } else input[3*i+c]=u-128;
+        }
 #else
-        kernel_cnn_pack(GetJobId(queue),src,input,area,m.pack);
-        while(!AllRequestAreCompleted(queue)) {}
+        if(m.extended) kernel_cnn_rgb(GetJobId(queue),src,input,area,(const int16_t *)m.data);
+        else kernel_cnn_pack(GetJobId(queue),src,input,area,m.pack);
+        bool drainPack=!stream;
+#ifdef ZTA_CNN_PROFILE
+        drainPack=drainPack || timing.active;
+#endif
+        if(drainPack) while(!AllRequestAreCompleted(queue)) {}
 #endif
 #ifdef ZTA_CNN_PROFILE
         timing.mark(CnnProfile::Pack);
@@ -376,7 +465,7 @@ ZtaStatus GraphNodeCNN::Execute(int queue,int stepMode) {
     }
     const Op &o=m.ops[op];
     const Tensor &a=m.t[o.in[0]], &b=m.t[o.out];
-    if(o.kind>Upsample) {
+    if(custom(o.kind)) {
         // An adapter owns its special operator's step granularity. Advance
         // only when the adapter has issued its final slice.
         ZtaStatus status=RunCustom(queue,op,row);
@@ -411,9 +500,10 @@ ZtaStatus GraphNodeCNN::Execute(int queue,int stepMode) {
         }
         // One pointwise submission per layer on the 320 detector. Keep
         // the work limit and tile-aligned bands for larger resolutions.
-        if(cnnUsePointwise(a.channels,o.k,o.stride,o.depthwise)) {
+        if((m.extended && !o.depthwise && o.k==1) ||
+           cnnUsePointwise(a.channels,o.k,o.stride,o.depthwise)) {
             rows=std::max(1u,6000000u/cost);
-            unsigned pixels=NUM_PCORE==4 && b.channels%32==16 ? 32u : 16u;
+            unsigned pixels=b.channels%(NUM_PCORE*8)==NUM_PCORE*4 ? 32u : 16u;
             unsigned band=1;
             while((band*b.size)%pixels) band*=2;
             rows=(m.config.size==320 || b.size<=10) ? b.size : ((rows+band-1)/band)*band;
@@ -428,11 +518,11 @@ ZtaStatus GraphNodeCNN::Execute(int queue,int stepMode) {
         CnnConv p={(int)a.size,(int)a.channels,(int)b.channels,(int)o.k,(int)o.stride,
                     (int)o.depthwise,a.zero,(const int8_t *)(m.data+o.weight),
                     (const float *)(m.data+o.scale),(const float *)(m.data+o.bias),
-                    (const int16_t *)(m.data+o.spu)};
+                    (const int16_t *)(m.data+o.spu),m.extended};
 #ifdef ZTA_SIM
         ref_cnn_conv(&p,m.ptr(o.in[0]),m.ptr(o.out),row,end);
 #else
-        FLUSH_DATA_CACHE();
+        if(!stream) FLUSH_DATA_CACHE();
         kernel_cnn_conv(GetJobId(queue),&p,m.ptr(o.in[0]),m.ptr(o.out),row,end);
 #endif
     } else {
@@ -453,12 +543,20 @@ ZtaStatus GraphNodeCNN::Execute(int queue,int stepMode) {
 #ifdef ZTA_CNN_PROFILE
 CnnProfile &GraphNodeCNN::Profile() { return model->profile; }
 
+static inline uint32_t profileTicks() {
+#ifdef ZTA_VERILATOR
+    return cnnRtlTicks();
+#else
+    return Time2Get();
+#endif
+}
+
 // Start a fresh sample so idle time between frames cannot leak into the first
 // slot.
 void CnnProfile::begin() {
     memset(samples,0,sizeof(samples));
     active=true;
-    last=Time2Get();
+    last=profileTicks();
 }
 
 // Use an unsigned delta between adjacent marks. A frame may exceed the
@@ -467,7 +565,7 @@ void CnnProfile::begin() {
 // timestamp.
 void CnnProfile::mark(unsigned slot) {
     if(!active) return;
-    uint32_t now=Time2Get();
+    uint32_t now=profileTicks();
     samples[slot].ticks+=uint32_t(now-last);
     ++samples[slot].calls;
     last=now;

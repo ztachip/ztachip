@@ -34,17 +34,17 @@ test('Model tab lists All first, makes TFTP optional and locks during generation
     assert(!controls.modelPane.hidden && controls.properties.hidden);
     assert.equal(sent.at(-1).type, 'listModels');
     assert(controls.generate.disabled);
-    const reply = { type: 'modelList', request: sent.at(-1).request, names: ['smolVLM2', 'yolov10'] };
+    const reply = { type: 'modelList', request: sent.at(-1).request, names: ['mobilenetv3', 'smolVLM2', 'yolov10'] };
     receive({ data: reply });
     const rows = controls.modelList.children;
-    assert.deepEqual(rows.map((row) => row.caption), ['All models', 'smolVLM2', 'yolov10']);
-    assert.equal(controls.modelList.size, 3);
+    assert.deepEqual(rows.map((row) => row.caption), ['All models', 'mobilenetv3', 'smolVLM2', 'yolov10']);
+    assert.equal(controls.modelList.size, 4);
     assert.equal(controls.modelList.value, 'all');
     assert(controls.tftpFields.hidden && !controls.generate.disabled);
     controls.generate.onclick();
     assert.equal(sent.at(-1).model, 'all');
     assert.equal(sent.at(-1).value, undefined);
-    controls.modelList.value = rows[2].value;
+    controls.modelList.value = rows[1].value;
     controls.tftp.checked = true;
     controls.tftp.onchange();
     assert(!controls.tftpFields.hidden && controls.generate.disabled);
@@ -56,7 +56,7 @@ test('Model tab lists All first, makes TFTP optional and locks during generation
     controls.generate.onclick();
     assert.equal(sent.at(-1).type, 'generate');
     assert.equal(sent.at(-1).value, '/shared path');
-    assert.equal(sent.at(-1).model, 'yolov10');
+    assert.equal(sent.at(-1).model, 'mobilenetv3');
     receive({ data: { ...data, panelAction: 'model', tftpDir: '/shared path' } });
     assert(controls.generate.disabled && controls.tftpDir.disabled);
     assert(controls.modelList.disabled && controls.tftp.disabled);
@@ -75,7 +75,7 @@ test('Model tab lists All first, makes TFTP optional and locks during generation
     receive({ data: reply }); // A late response to the previous request cannot unlock Generate.
     assert(controls.generate.disabled);
     receive({ data: { ...reply, request: sent.at(-1).request } });
-    assert.equal(controls.modelList.value, 'yolov10');
+    assert.equal(controls.modelList.value, 'mobilenetv3');
     controls.jtagTab.onclick();
     assert(!controls.jtagPane.hidden);
     receive({ data });
@@ -168,4 +168,47 @@ test('Generate uses current model folders, builds before copying and skips PC fi
 test('TFTP folder validation handles home paths and rejects ambiguous destinations', () => {
     assert.equal(tftpFolder('~/models'), path.join(os.homedir(), 'models'));
     for (const bad of ['', '  ', '../models', '/bad\npath', null]) assert.throws(() => tftpFolder(bad));
+});
+
+test('MobileNetV3 is discoverable and stays on TFTP even with stale staging files', async (t) => {
+    const checkout = path.resolve(__dirname, '../../..');
+    const names = await listModels({ uri: { fsPath: checkout } });
+    assert(names.includes('mobilenetv3') && names.includes('yolov10'));
+
+    // Keep developer exports and real server folders untouched. Use the real
+    // deployment scripts with two tiny payloads and no converter downloads.
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zta-tftp-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const sw = path.join(root, 'SW');
+    const cwd = path.join(sw, 'models');
+    for (const file of ['models/Makefile', 'models/tools/deploy.py', 'fs/embed.py',
+                        'models/mobilenetv3/TFTP_ONLY']) {
+        const to = path.join(sw, file);
+        await fs.mkdir(path.dirname(to), { recursive: true });
+        await fs.copyFile(path.join(checkout, 'SW', file), to);
+    }
+    for (const id of ['mobilenetv3', 'yolov10']) {
+        const folder = path.join(cwd, id);
+        await fs.mkdir(path.join(folder, 'generated'), { recursive: true });
+        await fs.writeFile(path.join(folder, 'Makefile'), 'build:\n\t@true\n');
+        await fs.writeFile(path.join(folder, 'generated', id.toUpperCase()+'.ZUF'), id);
+    }
+    const served = path.join(root, 'Server root');
+    const staged = path.join(sw, 'fs', 'models');
+    const env = { ...process.env, TFTP_DIR: served };
+    delete env.OUT_DIR;
+    const run = (...args) => exec('make', args, { cwd, env });
+    await run('tftp', 'MODEL=mobilenetv3');
+    assert.deepEqual(await fs.readdir(served), ['MOBILENETV3.ZUF']);
+    assert.equal(await fs.readFile(path.join(served, 'MOBILENETV3.ZUF'), 'utf8'), 'mobilenetv3');
+    await assert.rejects(run('embed', 'MODEL=mobilenetv3'), /served over TFTP/);
+    await run('embed', 'MODEL=all');
+    assert.deepEqual(await fs.readdir(staged), ['YOLOV10.ZUF']);
+    const stale = path.join(staged, 'MOBILENETV3.ZUF');
+    await fs.writeFile(stale, 'old');
+    await exec('python3', ['fs/embed.py', 'table.h', '--models', 'yes'], { cwd: sw });
+    const table = await fs.readFile(path.join(sw, 'table.h'), 'utf8');
+    assert.match(table, /YOLOV10\.ZUF/);
+    assert.doesNotMatch(table, /MOBILENETV3/);
+    assert.equal(await fs.readFile(stale, 'utf8'), 'old');
 });

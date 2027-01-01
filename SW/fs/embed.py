@@ -42,9 +42,13 @@ def main():
         # ZUF::Open needs each payload aligned to its own 4 KiB page.
         paths = {}
         if args.models == 'yes':
+            # A stale file may predate the host's deployment policy.
+            # A linked copy would take precedence over a fresh download
+            # in ZUF::Open. Ignore it without deleting the user's file.
+            remote = {p.parent.name.upper() for p in Path('models').glob('*/TFTP_ONLY')}
             for path in Path('fs/models').glob('*.ZUF'):
                 if (re.fullmatch(r'[A-Z0-9_-]{1,63}', path.stem)
-                        and not path.stem.endswith('_PC')):
+                        and not path.stem.endswith('_PC') and path.stem not in remote):
                     paths[path.name] = path
         write_table(args.output, 'model_files', paths, 4096)
 

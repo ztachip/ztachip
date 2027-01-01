@@ -51,7 +51,7 @@ tap:
 test-tap:
 	+python3 test_tap.py
 
-build/Vsim_top.mk: $(SV) Makefile
+build/Vsim_top.mk: $(SV) Makefile fpu_check.svh
 	$(VERILATOR) $(VFLAGS) $(SV) --exe $(abspath sim.cpp) -o zta-sim
 
 $(SIM): build/Vsim_top.mk sim.cpp debug.hpp gdb.hpp ddr.hpp devices.hpp tap.hpp tap_server.hpp

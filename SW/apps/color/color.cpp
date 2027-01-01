@@ -42,7 +42,7 @@ GraphNodeColorAndReshape::GraphNodeColorAndReshape(TENSOR *input,TENSOR *output,
                                                    int clip_x,int clip_y,
                                                    int clip_w,int clip_h,
                                                    int dst_x,int dst_y,
-                                                   int dst_w,int dst_h) : GraphNode() {
+                                                   int dst_w,int dst_h) : GraphNodeColorAndReshape() {
    Create(input,output,_dstColorSpace,_dstFormat,_dstDataType,clip_x,clip_y,clip_w,clip_h,dst_x,dst_y,dst_w,dst_h);
 }
 

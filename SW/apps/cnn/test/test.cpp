@@ -188,40 +188,50 @@ static void testSquare(int ci,int stride,int out=8,int band=4,int co=64) {
 // pixel boundary, cover an 80-channel tail and check the untouched suffix.
 // Sweep input counts across the resident bank capacity. A stale streamed slot is
 // invisible in tests that fit entirely in one bank.
-static void testPoint(int ci,int co) {
-    constexpr int side=6, pixels=side*side;
-    alignas(4096) static int8_t x[pixels*512], w[512*80], y[pixels*80+64];
+static void testPoint(int ci,int co,bool extended=false) {
+    // For a paired 16 -> 16 projection use a 13x13 input. After the
+    // first short row, four cores split the remaining 156 pixels into
+    // 96 and 60. One HART refills while storing, the other drains once.
+    // For 16 -> 72 keep the odd 7-pixel row and 42-pixel continuation.
+    // A padded partner must never overwrite the next HART or the suffix.
+    // For wider inputs the 42-pixel case exercises unequal tile counts.
+    const int side=extended ? (ci==16 && co==16 ? 13 : 7) : 6;
+    const int pixels=side*side;
+    alignas(4096) static int8_t x[49*512], w[512*88], y[49*88+64];
     alignas(4096) static int16_t clip[257];
-    alignas(4096) static float scale[80], bias[80];
+    alignas(4096) static float scale[88], bias[88];
     cnnClipTable(clip);
-    memset(w,0,ci*co);
+    const int pitch=extended?(ci+15)&~15:ci;
+    memset(w,0,pitch*co);
     memset(y,0x55,sizeof(y));
     for(int i=0;i<pixels*ci;i++) x[i]=(i*23+i/13)%55-27;
     for(int c=0;c<co;c++) {
         // Vary the positive tap across blocks. Always subtract a late tap.
         int last=ci-1-c%16;
-        if(ci==16) {
+        if(ci==16 && !extended) {
             // The unpacked fallback can have coincident taps.
             w[(c/8*ci)*8+c%8]=1;
             w[(c/8*ci+last)*8+c%8]-=1;
         } else {
             // Pair adjacent inputs within each output lane.
-            int lane=c/8*ci*8+2*(c%8);
+            int lane=c/8*pitch*8+2*(c%8);
             int tap=ci>=128 ? 64*(c%(ci/64)) : 0;
             w[lane+16*(tap/2)]=1;
-            w[lane+16*(last/2)+(last&1)]=-1;
+            // With 16 inputs, outputs 15, 31, ... select input 0 for
+            // both taps. They must cancel in the packed fixture too.
+            w[lane+16*(last/2)+(last&1)]-=1;
         }
         scale[c]=1+(c&1);
         bias[c]=c%7-3;
     }
-    const CnnConv p={side,ci,co,1,1,0,-9,w,scale,bias,clip};
+    const CnnConv p={side,ci,co,1,1,0,-9,w,scale,bias,clip,extended};
     for(int first=0;first<side;) {
         int end=first?side:1;
         FLUSH_DATA_CACHE();
         kernel_cnn_conv(ztaGetNextJobId(0),&p,x,y,first,end);
         while(!ztaIsJobQueueDone(0)) {}
         FLUSH_DATA_CACHE();
-        for(unsigned i=0;i<sizeof(y);i++) {
+        for(unsigned i=0;i<unsigned(pixels*co+64);i++) {
             int expected=0x55;
             if(i<unsigned(end*side*co)) {
                 int c=i%co;
@@ -277,10 +287,37 @@ static void testDepth(int k,int stride,int co,int out=10) {
 }
 
 alignas(4096) static int8_t output[MaxBytes+64];
+namespace fpu_maps_test { void run(); }
+void testCnnChannel();
 void testCnnMove();
+void testCnnShapes();
 // Run packed and unpacked paths in one process. Repeated program switches expose
 // dependencies on registers left by a previous kernel.
 void run_cnn() {
+#if defined(ZTA_CNN_REPLAY) || defined(ZTA_YOLO_REPLAY)
+    // Opt-in full model. Keep the normal standalone ELF small and
+    // independent of ONNX, the Python environment and external weights.
+    extern void testCnnReplay();
+    testCnnReplay();
+    return;
+#endif
+    fpu_maps_test::run();
+    testCnnChannel();
+    testPoint(16,16,true);  // Two replicas with a live previous store.
+    testPoint(16,64,true);  // One output group per HART, same pixels.
+    testPoint(16,72,true);  // Replicate the final eight outputs over four sets of pixels.
+    testPoint(24,40,true);  // 8-byte input and output tails. Only the weights are padded.
+    testPoint(24,88,true);  // Advancing from 4 to 3 cores with unequal tile counts.
+    testPoint(144,48,true); // Three streamed strips of 48 packed inputs.
+    testDepth(5,1,40,7);
+    testDepth(5,2,32,7);
+    // Six rows then the remainder. Check the untouched suffix too.
+    // A 28x28x40 input uses 31360 bytes of the 32000-byte x fixture.
+    testDepth(3,2,16,14);  // Two copies of each channel group on different rows.
+    testDepth(3,2,40,14);  // Four copies of the eight-channel tail.
+    testDepth(3,1,56,14);  // 32 + 24 channels, four-core issue on both HARTs.
+    testDepth(5,1,56,14);  // 14x2, pitch 18, two adjacent rows per thread.
+    testDepth(5,2,24,14);  // 7x2, pitch 17 with a single accumulator.
     testCnnMove();
     for (unsigned i=0; i<sizeof(cases)/sizeof(cases[0]); ++i) {
         const Case &v=cases[i];
@@ -331,4 +368,5 @@ void run_cnn() {
     testSquare(48,1,8,8,32);
     testConvert();
     testAttention();
+    testCnnShapes();
 }

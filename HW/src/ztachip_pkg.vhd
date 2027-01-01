@@ -1190,6 +1190,8 @@ constant register2_fpu_exe_fma_c:integer:=7; -- FMA
 
 constant register2_fpu_exe_inv_sqrt_c:integer:=8; -- INV_SQRT
 
+constant register2_fpu_exe_program_spu_c:integer:=9; -- X streams 128 packed coefficient pairs per map
+
 constant register2_fpu_exe_floor_c:integer:=16; --A=FLOOR
 
 constant register2_fpu_exe_abs_c:integer:=32; --A=ABS
@@ -1725,6 +1727,12 @@ COMPONENT falu_vector IS
     PORT (
         SIGNAL clock_in             : IN STD_LOGIC;
         SIGNAL reset_in             : IN STD_LOGIC;
+
+        -- The scalar loader broadcasts the existing slope/intercept pair
+        -- to all lanes. Configuration has a registered write in stream.
+        SIGNAL spu_we_in            : IN STD_LOGIC;
+        SIGNAL spu_addr_in          : IN STD_LOGIC_VECTOR(stream_lookup_depth_c-1 DOWNTO 0);
+        SIGNAL spu_data_in          : IN STD_LOGIC_VECTOR(2*register_width_c-1 DOWNTO 0);
 
         SIGNAL step_in              : IN unsigned(sram_depth_c-1 DOWNTO 0);
         SIGNAL opcode_in            : IN fpu_opcode_t;

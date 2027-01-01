@@ -50,6 +50,12 @@ Open **ZTA Control → Model** to generate and copy models without leaving the I
 
 The list updates when you add a model folder with a Makefile to `SW/models`. To copy previously generated models without rebuilding them, run `make -C SW/models tftp MODEL=all TFTP_DIR="/path/to/tftp"` from the repository root.
 
+For classification, select **mobilenetv3**. The FPGA requests
+`MOBILENETV3.ZUF` from the server when you reach MobileNetV3 immediately
+after YOLOv10n in the bare-metal camera demo. The
+[walkthrough](../../SW/models/mobilenetv3/README.md) includes the expected
+UART messages and the command to start directly in this view.
+
 ## Try a kernel
 
 1. Select **Kernel test**, **simple** and **HW simulator**. Open SW/apps/simple/test/test.cpp with Ctrl+P. Put a breakpoint on the nop in vector_add_done() with F9.

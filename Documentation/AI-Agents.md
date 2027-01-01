@@ -129,7 +129,15 @@ Expect both `hal_headless` and `hal_pc_video` to pass. For an application sessio
 | `make debug TARGET=pc-sim MODE=bare-metal DEBUG=yes` | Start native GDB at `main`. Use `break Graph::Verify`, `continue`, `bt` and `info locals`. |
 | `make build TARGET=pc-sim MODE=bare-metal DEBUG=yes` | Compile without launching the demo. Useful before a custom native GDB script. |
 
-The [PC HAL](../SW/hal/pc/hal.c) and [device implementation](../SW/sim_pc/base/sim_pc.c) use BMP frames, an SDL display and synchronous CPU reference kernels. The simulator looks in `SW/models/yolov10/generated/` and `SW/models/smolVLM2/generated/`. Set `ZTA_CAMERA` to an absolute BMP path to use a single input, or `ZTA_MODELS` to the directory of PC model files in the stock demo. See the [model file table](visionai_programmer_guide.md#41-choose-the-model-files). Host timings do not predict FPGA throughput. For headless CI, check outputs directly in a [finite program](#31-change-the-application).
+The [PC HAL](../SW/hal/pc/hal.c) and [device implementation](../SW/sim_pc/base/sim_pc.c) use BMP frames, an SDL display and synchronous CPU reference kernels. The simulator looks in the `generated/` directories of `SW/models/mobilenetv3`, `SW/models/yolov10` and `SW/models/smolVLM2`. Set `ZTA_CAMERA` to an absolute BMP path to use a single input, or `ZTA_MODELS` to the directory of PC model files in the stock demo. See the [model file table](visionai_programmer_guide.md#41-choose-the-model-files). Host timings do not predict FPGA throughput. For headless CI, check outputs directly in a [finite program](#31-change-the-application).
+
+For a finite classifier test use `make -C SW/models/mobilenetv3 check`.
+It compares the original ONNX, the rewritten FP32 graph and the C++ INT8
+graph. With the RTL simulator installed, `make -C SW/models/mobilenetv3 replay`
+also checks all 1,000 logits on Gen1. Run `make -C SW/models/yolov10 check`
+and `make verify TEST_KERNEL=cnn DDR='--profile gen1 --strict-axi'` after
+changing shared kernels. Read the [scheduling notes](../SW/apps/cnn/OPTIMIZATION.md)
+and the corresponding `.m` and `.p` comments together.
 
 ### 2.3 MicroPython
 

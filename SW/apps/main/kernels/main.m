@@ -16,6 +16,22 @@
 // limitations under the License.
 //------------------------------------------------------------------------------
 
+// Shared kernel setup and completion. A PCORE program, the PCORE stream
+// tables and the FPU lane maps are three different pieces of state.
+// Reusing a program does not establish which maps are resident. Upload
+// the required maps on entry before either HART issues its first consumer.
+//
+// For FPU maps, build the ordinary ztaBuildSpuBundle layout. HART 0 reads
+// the count, stages the payload in an unused word-aligned SCRATCH range
+// and issues PROGRAM_SPU. One map is 128 pairs of signed 16-bit slope and
+// intercept, or 512 bytes. One upload fills both lanes. Hardware waits for
+// earlier results to drain. The barrier also prevents a caller from reusing
+// the staging area too early. A yield has no such ordering guarantee.
+//
+// Only the caller that owns the job issues ztaJobDone. A helper finishing
+// its local work does not imply that the other HART has drained its writes.
+
+#include <assert.h>
 #include "../../../base/zta.h"
 #include "../../../base/ztalib.h"
 
@@ -83,6 +99,22 @@ __attribute__((section(".tcm_text"))) void ztaInitStream(uint32_t _spu) {
       > SPU <= DTYPE(INT16)MEM(_spu,spuCnt*SPU_LOOKUP_SIZE)[:];
       > BARRIER;
    }
+}
+
+// Called on HART 0 before either HART uses the new curves. SCRATCH is
+// private per job. The caller lends a word-aligned, dead tile until the
+// barrier. Reuse ztaBuildSpuBundle verbatim, skipping only its count.
+// Each scalar X read broadcasts slope (low) and intercept (high) to both
+// lanes. The DP waits for the upload, then the barrier covers both VMs.
+void ztaInitFpuStream(const int16_t *bundle,uint32_t stage) {
+   const int maps=bundle[0];
+   assert(maps>=1 && maps<=4 && !(stage&3));
+   assert(stage<=SRAM_SIZE-maps*SPU_LOOKUP_SIZE*sizeof(int16_t));
+   const int words=maps*SPU_LOOKUP_SIZE;
+   uint32_t src=(uint32_t)(bundle+1);
+   > DTYPE(INT16)SCRATCH(stage,words)[:] <= DTYPE(INT16)MEM(src,words)[:];
+   > FPU.PROGRAM_SPU(src=stage,maps=maps);
+   > BARRIER;
 }
 
 // A job is finished

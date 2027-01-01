@@ -65,6 +65,12 @@ ZtaStatus DisplayUpdateBuffer(void);
 ZtaStatus CameraInit(int w, int h);
 bool CameraCaptureReady(void);
 uint8_t *CameraGetCapture(void);
+#ifdef ZTA_FPGA
+// After a ready event, exchange the detached capture with the back
+// canvas. The returned image is writable until DisplayUpdateBuffer().
+// CameraGetCapture() is a spare until the next ready event.
+uint8_t *DisplayTakeCapture(void);
+#endif
 
 uint32_t PushButtonGetState(void);
 void LedSetState(uint32_t state);

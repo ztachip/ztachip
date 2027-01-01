@@ -1,6 +1,21 @@
 # ONNX to CNN ZUF
 
-The [installer](../../../../install-toolchain.sh) prepares the converter. Generate the 320 × 320 detector in **ZTA Control → Model** or use the commands below. Both C++ and MicroPython use the same file for the FPGA and PC simulator.
+The [installer](../../../../install-toolchain.sh) prepares the converter. Both CNNs use the same host environment, model manager and graph loader.
+Each has one ZUF for the PC and the FPGA. The classifier demo uses C++.
+YOLOv10n also has a MicroPython binding.
+
+## Build and compare MobileNetV3-Small
+
+```sh
+make -C SW/models MODEL=mobilenetv3
+make -C SW/models/mobilenetv3 check
+```
+
+See [the classifier walkthrough](../../mobilenetv3/README.md) for the
+pinned ONNX input, cache, TFTP, camera and RTL commands. The
+[converter](mobilenetv3.py) uses the actual ONNX graph and constants.
+[The comparison](check_classification.py) executes the original two Gemm
+operators as a reference before comparing the quantized classifier.
 
 ## Build and compare YOLOv10n
 
@@ -28,7 +43,7 @@ root you can also use `make MODEL=yolov10`, `make yolo-onnx` or
 Use `PYTHON=python3.10` to select another interpreter. The converter downloads the pinned
 [YOLOv10n ONNX export](https://huggingface.co/onnx-community/yolov10n/tree/57657320425ee34056408a57ad9d29c4d4815bd8)
 and [COCO128](https://github.com/ultralytics/assets/releases/download/v0.0.0/coco128.zip).
-[prepare.py](prepare.py) checks both SHA-256 digests on each use. To work
+[assets.py](assets.py) checks both SHA-256 digests on each use. To work
 offline after installing dependencies, put the verified files in
 `build/onnx/y10n.onnx` and `build/onnx/coco128.zip`. The generated ZUF
 is replaced only after conversion and SPU checks succeed.
@@ -76,14 +91,16 @@ python3 tools/zuf/zuf.py "$OUT" --expect YOLOv10 detection --list
 ## Shared graph and model adapters
 
 [yolov10n.py](yolov10n.py) checks the export digest before applying
-index-specific fusions. YOLOv10n is the only supported production export.
-Passing another ONNX model to this adapter fails before calibration.
+index-specific fusions. [mobilenetv3.py](mobilenetv3.py) checks its own
+digest before changing the channel order. Use a separate adapter per export.
 
 For another model, use `lower()` from [onnx_graph.py](onnx_graph.py) on
 each supported ONNX region. A host adapter can replace a region with a
 specialized operation. Pass the combined list in execution order and the
-names of all live outputs to `compile_model()`. Its input contract is one square RGB NCHW
-image divided by 255. It measures activation ranges after fusion and calls
+names of all live outputs to `compile_model()`. The default input is a square RGB NCHW
+image divided by 255. A schema 2 adapter supplies its own preprocessing
+function, input quantizer and three SPU maps through `rgb`. Calibrate
+and compare using exactly the same crop, color order and normalization. It measures activation ranges after fusion and calls
 [quant.py](quant.py) for per-channel signed weight packing, bias correction
 and SPU tables. [cnn_format.py](cnn_format.py) plans the activation arena
 and writes [ZUF records](../../../../tools/zuf/README.md). Bind the same identity
@@ -91,7 +108,8 @@ in a [GraphNodeCNN](../../../apps/cnn/cnn.h) subclass. A small, independent
 Conv and Add example is in [test_cnn.py](test_cnn.py).
 
 The runtime currently supports signed NHWC tensors, dense 1×1 and 3×3,
-depthwise 3×3 and 7×7, equal channel splits, concatenation of up to four
+depthwise 3×3, 5×5 and 7×7, global average, channel multiplication,
+equal channel splits, concatenation of up to four
 inputs, residual addition, 5×5 max pooling with 128 channels and 2× nearest
 upsampling. Only supported strides and tile layouts can be issued. Check
 [the kernel predicates](../../../apps/cnn/kernels/cnn.h) and
@@ -100,12 +118,12 @@ The YOLO adapter owns its QKV attention, value extraction and six-head
 decode. Keep the CPU oracle and accelerator checks together when adding an
 operator.
 
-## CNN graph schema 1
+## Shared CNN records
 
 | Key | Type and meaning |
 | --- | --- |
 | `model.name`, `model.component` | Required identity strings, e.g. `YOLOv10` and `detection` |
-| `cnn.schema` | U32 value 1 |
+| `cnn.schema` | U32 value 1 for YOLOv10n or 2 for MobileNetV3-Small |
 | `cnn.input_size` | Square planar RGB UINT8 input side, a multiple of 16 up to 640 |
 | `cnn.outputs` | U32 indices kept live through decoding. YOLO has alternating box and class heads at strides 8, 16 and 32 |
 | `yolo.variant` | The YOLO adapter requires the string `n` |
@@ -118,6 +136,31 @@ A 4096-byte page holds the pack and clip tables plus 188 coefficient slots.
 The number of operations comes from the table length. YOLOv10n uses 131.
 The loader checks the lifetime plan before scheduling DMA. No part of the
 packed weight array is copied or reordered during inference.
+
+### Schema 2 channel operations and packing
+
+The ZUF container stays at version 1. Both graph versions have the same
+descriptor sizes. The classifier requires `model.name=MobileNetV3`,
+`model.component=classification`, `mobilenet.variant=small-1.0`, one
+output and a `classification.labels` byte array with exactly 1,000 nonempty
+NUL-terminated names in logit order. The first name is tench at index 0.
+The reference ZUF is 2,729,985 bytes. Its 80 tensors use 352,256 bytes of
+mutable activation storage. The 2,709,504 parameter bytes stay in the file.
+
+| Record or field | Schema 2 interpretation |
+| --- | --- |
+| Parameter prefix | A little-endian INT16 count of 3 followed by 3 × 256 INT16 SPU words for R, G, B in the existing 2,048-byte reserve |
+| Conv argument | 0 linear, 1 SiLU, 2 ReLU, 3 HardSwish, 4 HardSigmoid |
+| Conv SPU offset | One 514-byte map or a page-aligned 2,050-byte bundle with four maps for a private 16-channel RGB stem feeding depthwise |
+| Spatial pointwise | Pack adjacent inputs in pairs and round weight pitch up to 16 channels. Only the filter has physical padding. |
+| One-pixel pointwise | Move the input strip outside the output group, giving `[ceil(Ci/16)][Co/8][8 pairs][8 lanes][2 bytes]` |
+| 9 Average | H × W × C to 1 × 1 × C. Divide by the actual pixel count. |
+| 10 Gate | H × W × C times 1 × 1 × C. Gate codes −128 through 127 represent [0, 1] in steps of 1/255. |
+
+Operation numbers 7 and 8 remain private to YOLO. The classifier uses 54
+convolutions (including 20 one-pixel projections), ten averages, nine gates
+and six additions. Schema 1 keeps the existing pointwise layout and
+RGB-128 input. Regenerating the 320 detector should give identical bytes.
 
 ## Older images
 

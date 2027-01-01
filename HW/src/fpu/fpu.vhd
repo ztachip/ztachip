@@ -86,6 +86,7 @@ type fpu_instruction_t is
 record
     opcode:fpu_opcode_t;
     repeat:fpu_repeat_t;
+    stream_rows:std_logic; -- one complete SCRATCH beat per 32-bit operand and row
     A_addr:unsigned(sram_depth_c-1 downto 0);
     A_addr_step:unsigned(sram_depth_c-1 downto 0);
     B_addr:unsigned(sram_depth_c-1 downto 0);
@@ -140,7 +141,8 @@ signal fpu_next_instruction_r:fpu_instruction_t;
 
 signal fpu_instruction:fpu_instruction_t;
 
-constant fpu_instruction_len_c:integer:=fpu_instruction_r.opcode'length+
+constant fpu_instruction_len_c:integer:=1+ -- stream_rows
+                                        fpu_instruction_r.opcode'length+
                                         fpu_instruction_r.repeat'length+
                                         fpu_instruction_r.A_addr'length+
                                         fpu_instruction_r.A_addr_step'length+
@@ -296,24 +298,94 @@ begin
     len_v := len_v + rec_v.Y_type'length;
     rec_v.B_type := unsigned(q_in(q_in'length-len_v-1 downto q_in'length-len_v-rec_v.B_type'length));
     len_v := len_v + rec_v.B_type'length;
+    rec_v.stream_rows := q_in(0);
     return rec_v;
 end unpack_instruction;
 
 -- Pack instruction to FIFO
 
+-- For mapped writes A_precision encodes id & '1' inside the pipe.
+-- All four tags occupy one byte in SCRATCH. Existing precision codes
+-- 2 and 4 are even. Never advance the address by the encoded tag.
+function result_bytes(tag:unsigned(2 downto 0)) return natural is
+begin
+    if tag(0)='1' then return 1; end if;
+    return to_integer(tag);
+end function;
+
+-- Recompute on every repeat, after updating the destination pointer.
+-- A 4-byte RGB group may start in either half of a SCRATCH beat. The
+-- write combiner selects the first byte. Mask only beyond the end.
+function mapped_tail(addr,cnt:unsigned(sram_depth_c-1 downto 0))
+    return std_logic_vector is
+    variable last:unsigned(fpu_vector_depth_c-1 downto 0);
+    variable be:std_logic_vector(fpu_vector_width_c-1 downto 0);
+begin
+    last := addr(last'range) + cnt(last'range);
+    be := (others=>'1');
+    for i in be'range loop
+        if last/=0 and i>=to_integer(last) then be(i):='0'; end if;
+    end loop;
+    return be;
+end function;
+
+-- With one aligned 16-byte read per input row we can keep all three
+-- operand FIFOs running across repeats. The ordinary repeat path drains
+-- them at each boundary. Only combine disjoint input and output ranges:
+-- a later row must never prefetch a value that an earlier row produces.
+-- Test in units of beats, including the carry, so a wrap is not eligible.
+function row_source(addr,stride,dst:unsigned(sram_depth_c-1 downto 0);
+                    rows_minus_one:fpu_repeat_t) return boolean is
+    variable last_beat:unsigned(sram_depth_c-4 downto 0);
+begin
+    last_beat := ('0' & addr(addr'high downto 4)) +
+                 shift_left(resize(rows_minus_one,last_beat'length),1);
+    return addr(3 downto 0)=0 and stride=32 and last_beat < dst(dst'high downto 4);
+end function;
+
 function pack_instruction(rec_in:fpu_instruction_t;
+                          remap_in:std_logic_vector(2 downto 0);
                         last_in:std_logic;
                         opcode_in:fpu_opcode_t;
                         repeat_in:fpu_repeat_t;
                         floor_in:std_logic;
                         abs_in:std_logic;
-                        last_be:std_logic_vector(fpu_data_width_c/8-1 downto 0)) 
-                        return fpu_instruction_rec_t is  
+                        last_be:std_logic_vector(fpu_data_width_c/8-1 downto 0))
+                        return fpu_instruction_rec_t is
 variable len_v:integer;
 variable q_v:fpu_instruction_rec_t;
 variable rec_v:fpu_instruction_t;
 begin
     rec_v := rec_in;
+    rec_v.repeat := repeat_in;
+    rec_v.stream_rows := '0';
+    -- REG_FPU_EXE bits 0..16 are unchanged. Capture the map on this
+    -- command, never on the single DP launch that terminates a batch.
+    if remap_in(2)='1' and opcode_in=register2_fpu_exe_mac_c then
+        rec_v.A_precision(2 downto 1) := unsigned(remap_in(1 downto 0));
+        rec_v.A_precision(0) := '1';
+        rec_v.A_int := '1';
+        -- On Gen1, four adjacent words and an eight-byte output pitch
+        -- describe one half of each eight-channel vector. A single job
+        -- streams the selected half. Other widths, pitches, immediates
+        -- and overlapping operands keep the general repeat semantics.
+        if fpu_vector_width_c=16 and fpu_gen_max_c=2 and rec_in.VECTOR/=0 and
+           rec_in.CNT=4 and repeat_in>0 and repeat_in<1024 and
+           rec_in.A_addr(1 downto 0)=0 and rec_in.A_addr_step=8 and
+           resize(rec_in.A_addr(sram_depth_c-1 downto 3),sram_depth_c)+
+               resize(repeat_in,sram_depth_c) < 2**(sram_depth_c-3) and
+           rec_in.B_enable='1' and rec_in.B_by_value='0' and rec_in.B_precision=4 and
+           rec_in.X_enable='1' and rec_in.X_by_value='0' and rec_in.X_double='1' and
+           rec_in.Y_enable='1' and rec_in.Y_by_value='0' and rec_in.Y_double='1' and
+           (rec_in.C_enable='0' or rec_in.C_by_value='1') and rec_in.C2_enable='0' and
+           row_source(rec_in.B_addr,rec_in.B_addr_step,rec_in.A_addr,repeat_in) and
+           row_source(rec_in.X_addr,rec_in.X_addr_step,rec_in.A_addr,repeat_in) and
+           row_source(rec_in.Y_addr,rec_in.Y_addr_step,rec_in.A_addr,repeat_in) then
+            rec_v.stream_rows := '1';
+            rec_v.repeat := (others=>'0');
+            rec_v.CNT := shift_left(resize(repeat_in,rec_v.CNT'length)+1,2);
+        end if;
+    end if;
     -- If opcode is FMA or MAC, then B,X,Y,C should have right default values if app 
     -- did not define them
     if(opcode_in=register2_fpu_exe_mac_c) then
@@ -353,7 +425,7 @@ begin
     len_v := 0;
     q_v(q_v'length-len_v-1 downto q_v'length-len_v-rec_v.opcode'length) := std_logic_vector(opcode_in);
     len_v := len_v + rec_v.opcode'length;
-    q_v(q_v'length-len_v-1 downto q_v'length-len_v-rec_v.repeat'length) := std_logic_vector(repeat_in);
+    q_v(q_v'length-len_v-1 downto q_v'length-len_v-rec_v.repeat'length) := std_logic_vector(rec_v.repeat);
     len_v := len_v + rec_v.repeat'length;
     q_v(q_v'length-len_v-1 downto q_v'length-len_v-rec_v.A_addr'length) := std_logic_vector(rec_v.A_addr);
     len_v := len_v + rec_v.A_addr'length;
@@ -447,6 +519,7 @@ begin
     len_v := len_v + rec_v.Y_type'length;
     q_v(q_v'length-len_v-1 downto q_v'length-len_v-rec_v.B_type'length) := std_logic_vector(rec_v.B_type);
     len_v := len_v + rec_v.B_type'length;
+    q_v(0) := rec_v.stream_rows;
     return q_v;
 end pack_instruction;
 
@@ -645,6 +718,8 @@ SIGNAL repeat_r:fpu_repeat_t;
 
 SIGNAL ready:STD_LOGIC;
 SIGNAL exe:STD_LOGIC;
+signal is_program,drain_maps,alu_fire,spu_we:std_logic;
+signal program_last_r,program_done_r:std_logic;
 
 SIGNAL fpu_write:STD_LOGIC;
 SIGNAL fpu_wr_addr:unsigned(sram_depth_c-1 DOWNTO 0);
@@ -780,7 +855,9 @@ SIGNAL input_bof_r:STD_LOGIC;
 SIGNAL input_job_r:fpu_job_t;
 SIGNAL input_last_r:STD_LOGIC;
 SIGNAL input_last_be_r:STD_LOGIC_VECTOR(fpu_data_width_c/8-1 downto 0);
-SIGNAL input_fast_r:STD_LOGIC;
+-- The unused fast sideband already travels with data through the
+-- FALU. Here it marks a partial-beat flush, never an early job EOF.
+SIGNAL input_fast_r,flush_row:STD_LOGIC;
 SIGNAL input_vector_r:fpu_vector_t;
 SIGNAL A_address_r:unsigned(sram_depth_c-1 DOWNTO 0);
 SIGNAL A_precision_r:unsigned(2 downto 0);
@@ -865,7 +942,32 @@ Y_avail <= (unsigned(Y_wused) + unsigned(Y_pending_r)) when (fpu_instruction_r.Y
 
 ready <= (not running_r) and X_empty and Y_empty and B_empty and pending_empty and (not barrier) and (not job_busy(to_integer(nxt_job)));
 
-exe <=  running_r and 
+-- The loader may be queued behind an active batch. Drain older
+-- results, including the last registered SCRATCH write, before the
+-- first SPU update. A younger queued command must never block the
+-- program operation in front of it.
+is_program <= '1' when fpu_instruction_r.opcode=register2_fpu_exe_program_spu_c else '0';
+drain_maps <= '1' when is_program='1' and
+     (job_busy/=(job_busy'range=>'0') or writebe_r/=(writebe_r'range=>'0') or
+      sram_write='1' or sram_write_r='1')
+     else '0';
+alu_fire <= exe and not is_program;
+spu_we <= exe and is_program;
+
+-- stream registers config_in, then writes the RAM on the next edge.
+-- Hold the normal VM busy and barrier flags until that write commits.
+process(clock_in,reset_in)
+begin
+    if reset_in='0' then
+        program_last_r <= '0';
+        program_done_r <= '0';
+    elsif rising_edge(clock_in) then
+        program_last_r <= spu_we and eof;
+        program_done_r <= program_last_r;
+    end if;
+end process;
+
+exe <= running_r and not drain_maps and
         ((not B_empty) or (not fpu_instruction_r.B_enable) or (fpu_instruction_r.B_by_value)) and 
         ((not X_empty) or (not fpu_instruction_r.X_enable) or (fpu_instruction_r.X_by_value)) and 
         ((not Y_empty) or (not fpu_instruction_r.Y_enable) or (fpu_instruction_r.Y_by_value)) and 
@@ -938,6 +1040,9 @@ falu_vector_i : falu_vector
     PORT MAP(
         clock_in => clock_in,
         reset_in => reset_in,
+        spu_we_in => spu_we,
+        spu_addr_in => std_logic_vector(step_r(stream_lookup_depth_c-1 downto 0)),
+        spu_data_in => exe_x(0),
         step_in => step_rr,
         opcode_in => opcode_r,
         input_ena_in => input_ena_r,
@@ -946,7 +1051,7 @@ falu_vector_i : falu_vector
         input_job_in => input_job_r,
         input_last_in => input_last_r,
         input_last_be_in => input_last_be_r,
-        input_fast_in => '0',
+        input_fast_in => input_fast_r,
         input_vector_in => input_vector_r,
         A_addr => A_address_r,
         A_precision => A_precision_r,
@@ -971,7 +1076,7 @@ falu_vector_i : falu_vector
         output_job_out => fpu_job,
         output_last_out => fpu_last,
         output_last_be_out => fpu_last_be,
-        output_fast_out => open,
+        output_fast_out => flush_row,
         output_vector_out => fpu_vector
     );
 
@@ -1098,7 +1203,7 @@ hazard_i: fpu_hazard
     port map(
         clock_in=>clock_in,
         reset_in=>reset_in,
-        input_ena_in=>exe,
+        input_ena_in=>alu_fire,
         eof_in=>eof,
         bof_in=>bof,
         waddr_in=>std_logic_vector(fpu_instruction_r.A_addr),
@@ -1195,6 +1300,7 @@ end if;
 
 if(vm_r='0') then
     cmd_fifo_write(0) <= pack_instruction(fpu_next_instruction_r,
+                                        bus_writedata_in(19 downto 17), -- enable, map ID
                                         bus_writedata_in(0), -- last
                                         unsigned(wregno2(fpu_opcode_t'length-1 downto 0)), --fpu_opcode_t
                                         unsigned(bus_writedata_in(fpu_repeat_t'length downto 1)), -- repeatCnt
@@ -1216,6 +1322,7 @@ else
     cmd_fifo_we(0) <= '0';
     
     cmd_fifo_write(1) <= pack_instruction(fpu_next_instruction_r,
+                                        bus_writedata_in(19 downto 17), -- enable, map ID
                                         bus_writedata_in(0), --last
                                         unsigned(wregno2(fpu_opcode_t'length-1 downto 0)), --fpu_opcode_t
                                         unsigned(bus_writedata_in(16 downto 1)), -- repeatCnt
@@ -1620,10 +1727,15 @@ if(exe='1') then
         fpu_instruction_r.opcode=register2_fpu_exe_reciprocal_c or
         fpu_instruction_r.opcode=register2_fpu_exe_inv_sqrt_c or
         fpu_instruction_r.opcode=register2_fpu_exe_exp_c) then
-        advance_v := resize(fpu_instruction_r.A_precision,fpu_instruction_r.A_addr'length);
+        advance_v := to_unsigned(result_bytes(fpu_instruction_r.A_precision),advance_v'length);
         if(fpu_instruction_r.VECTOR /= to_unsigned(0,fpu_vector_t'length)) then
             advance_v(advance_v'length-1 downto fpu_gen_depth_c) := advance_v(advance_v'length-fpu_gen_depth_c-1 downto 0);
             advance_v(0) := '0';
+        end if;
+        -- Two lanes consume bytes 0,1 then 2,3. Skip the four bytes
+        -- owned by the companion map before the next pair of lanes.
+        if fpu_instruction_r.stream_rows='1' and step_r(1)='1' then
+            advance_v := to_unsigned(6,advance_v'length);
         end if;
         A_addr <= fpu_instruction_r.A_addr + advance_v;
     elsif (fpu_instruction_r.opcode=register2_fpu_exe_group_max_c) then
@@ -1705,7 +1817,7 @@ end process;
 -- An accepted result always sets at least one byte enable. Test that
 -- fact in parallel with the previous mask instead of reducing the newly
 -- merged byte enables. Keep the EOF byte mask on the data path only.
-process(fpu_write,fpu_eof,writedata_r,fpu_writedata,fpu_wr_addr,fpu_wr_precision,fpu_vector,writebe_r,fpu_last_be)
+process(fpu_write,fpu_eof,flush_row,writedata_r,fpu_writedata,fpu_wr_addr,fpu_wr_precision,fpu_vector,writebe_r,fpu_last_be)
 variable complete_v,accepted_v:boolean;
 variable merged_data_v:std_logic_vector(writedata_r'range);
 variable merged_be_v:std_logic_vector(writebe_r'range);
@@ -1803,7 +1915,7 @@ begin
                 END LOOP;
             end if;
         end if;
-        if fpu_eof='1' or complete_v then
+        if fpu_eof='1' or flush_row='1' or complete_v then
             write_buffer_flush <= '1';
             if accepted_v or writebe_r/=(writebe_r'range=>'0') then
                 sram_write <= '1';
@@ -1863,13 +1975,13 @@ begin
     else
         if clock_in'event and clock_in='1' then
             opcode_r <= fpu_instruction_r.opcode;
-            input_ena_r <= exe;
+            input_ena_r <= alu_fire;
             input_eof_r <= eof;
             input_bof_r <= bof;
             input_job_r <= job_r;
             input_last_r <= fpu_instruction_r.LAST;
             input_last_be_r <= fpu_instruction_r.LAST_BE;
-            input_fast_r <= '0';
+            input_fast_r <= fpu_instruction_r.stream_rows and step_r(1);
             input_vector_r <= fpu_instruction_r.VECTOR;
             A_address_r <= fpu_instruction_r.A_addr;
             A_precision_r <= fpu_instruction_r.A_precision;
@@ -1902,6 +2014,7 @@ begin
     if reset_in = '0' then
         halt_r <= '1';
 
+        fpu_instruction_r.stream_rows <= '0';
         fpu_instruction_r.opcode <= (others=>'0');
         fpu_instruction_r.repeat <= (others=>'0');    
         fpu_instruction_r.A_addr <= (others=>'0');
@@ -1947,6 +2060,7 @@ begin
 
         -- Reset the entire next instruction, including all six address steps.
         -- A partial reset here can make GHDL drop the clocked FPU_SET updates.
+        fpu_next_instruction_r.stream_rows <= '0';
         fpu_next_instruction_r.opcode <= (others=>'0');
         fpu_next_instruction_r.repeat <= (others=>'0');  
         fpu_next_instruction_r.A_addr <= (others=>'0');
@@ -2110,13 +2224,25 @@ begin
             end if;
 
             if(pending_write(PARM_X)='1') then
-                fpu_instruction_r.X_addr <= fpu_instruction_r.X_addr+fpu_data_width_c/8;
+                if fpu_instruction_r.stream_rows='1' then
+                    fpu_instruction_r.X_addr <= fpu_instruction_r.X_addr+32;
+                else
+                    fpu_instruction_r.X_addr <= fpu_instruction_r.X_addr+fpu_data_width_c/8;
+                end if;
             end if;
             if(pending_write(PARM_Y)='1') then
-                fpu_instruction_r.Y_addr <= fpu_instruction_r.Y_addr+fpu_data_width_c/8;
+                if fpu_instruction_r.stream_rows='1' then
+                    fpu_instruction_r.Y_addr <= fpu_instruction_r.Y_addr+32;
+                else
+                    fpu_instruction_r.Y_addr <= fpu_instruction_r.Y_addr+fpu_data_width_c/8;
+                end if;
             end if;
             if(pending_write(PARM_B)='1') then
-                fpu_instruction_r.B_addr <= fpu_instruction_r.B_addr+fpu_data_width_c/8;
+                if fpu_instruction_r.stream_rows='1' then
+                    fpu_instruction_r.B_addr <= fpu_instruction_r.B_addr+32;
+                else
+                    fpu_instruction_r.B_addr <= fpu_instruction_r.B_addr+fpu_data_width_c/8;
+                end if;
             end if;
 
             -----
@@ -2355,6 +2481,13 @@ begin
                     fpu_instruction_v.X_addr := X_addr_r + fpu_instruction_r.X_addr_step;
                     fpu_instruction_v.Y_addr := Y_addr_r + fpu_instruction_r.Y_addr_step;
                 end if;
+                if fpu_instruction_v.stream_rows='1' then
+                    -- Exact four-byte rows are flushed separately. The
+                    -- write combiner itself supplies the four strobes.
+                    fpu_instruction_v.LAST_BE := (others=>'1');
+                elsif fpu_instruction_v.A_precision(0)='1' then
+                    fpu_instruction_v.LAST_BE := mapped_tail(fpu_instruction_v.A_addr,fpu_instruction_v.CNT);
+                end if;
                 A_addr_r <= fpu_instruction_v.A_addr;
                 B_addr_r <= fpu_instruction_v.B_addr;
                 C_addr_r <= fpu_instruction_v.C_addr;
@@ -2381,7 +2514,7 @@ begin
             barrier_rr <= barrier_r;
             if(exe='1' and eof='1' and fpu_instruction_r.LAST='1') then
                 barrier_r <= '1';
-            elsif(fpu_eof='1' and fpu_write='1' and fpu_last='1') then
+            elsif program_done_r='1' or (fpu_eof='1' and fpu_write='1' and fpu_last='1') then
                 barrier_r <= '0';
             end if;
             if(cmd_fifo_we/="00") then
@@ -2393,7 +2526,7 @@ begin
                 fpu_next_instruction_r.Y_enable <= '0';
             end if;
 
-            if(fpu_write='1' and fpu_eof='1' and fpu_last='1') then
+            if program_done_r='1' or (fpu_write='1' and fpu_eof='1' and fpu_last='1') then
                 busy_v := '0';
             end if;
 

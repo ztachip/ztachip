@@ -78,6 +78,7 @@ extern ZTA_SHARED_MEM ztaBuildSpuBundle(int numSpuImg,...);
 extern void ztaInitPcore(uint16_t *_image);
 
 extern void ztaInitStream(uint32_t _spu);
+extern void ztaInitFpuStream(const int16_t *bundle, uint32_t stage);
 
 extern void ztaJobDone(unsigned int job_id);
 

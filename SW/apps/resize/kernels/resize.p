@@ -16,6 +16,18 @@
 // limitations under the License.
 //------------------------------------------------------------------------------
 
+// Pixel filters for resize.m. The box workers apply one fixed Q8 kernel
+// per thread across independent lanes. The generic worker sees a single
+// plane. The RGB worker uses the same weights for all three components
+// of a cropped interleaved row. Its skip is a byte distance from the
+// aligned read address. It need not fall on a pixel boundary.
+//
+// Keep the order of the two one-dimensional passes. Truncate and remap
+// the horizontal result to bytes before filtering vertically. Combining
+// the two sums changes rounding. Compare all three output planes with
+// the separate PC color and resize nodes before comparing class scores.
+// The bicubic helpers use different coefficients and coordinates.
+
 #include "../../../base/zta.h"
 #include "resize.h"
 
@@ -175,3 +187,46 @@ _kernel_ void resize_box::exe8() {
    p_out[0]=_A;
 }
 
+
+// Three channels share one set of box weights. A lane follows a
+// source row and a thread makes one x coordinate in all three planes.
+// Load a whole aligned RGB strip into shared vectors. "skip" counts
+// prefix BYTES, so a DMA boundary inside a pixel is legal. Precompute
+// the byte offset for each thread once, then advance by 3 per tap.
+// Preserve the original shift BEFORE REMAP(0). Combining the two Q8
+// axes into one 2-D division changes the rounding of real images.
+_share vint16 resize_rgb::inbuf[BOX_RGB_BYTES];
+_share vint16 resize_rgb::outbuf[48];
+int16 resize_rgb::filter[BOX_RESIZE_MAX_FILTER];
+int resize_rgb::first;
+int resize_rgb::scale;
+vint16 *resize_rgb::dst;
+vint32 resize_rgb::sum;
+
+_kernel_ void resize_rgb::init(int filteri) {
+   int i;
+   i=tid;
+   first=filteri*3;
+   dst=&outbuf[i];
+   scale=BOX_RESIZE_SCALE;
+}
+
+_kernel_ void resize_rgb::exe3(int skip) {
+   int c,pos;
+   vint16 *p;
+   vint16 *q;
+   q=dst;
+   pos=skip;
+   pos+=first;
+   p=&inbuf[pos];
+#pragma unroll
+   for(c=0;c<3;c++) {
+      sum=p[0]*filter[0];
+      sum+=p[3]*filter[1];
+      sum+=p[6]*filter[2];
+      sum=sum>>scale;
+      q[0]=sum;
+      q+=16;
+      p+=1;
+   }
+}

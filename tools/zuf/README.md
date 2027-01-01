@@ -3,7 +3,7 @@
 A ZUF is a typed, sequential container for a prepared ztachip model.
 [zuf.py](zuf.py) uses only the Python standard library. [SW/base/zuf.cpp](../../SW/base/zuf.cpp)
 reads the same records for C++ and MicroPython. Model-specific code belongs
-to the [YOLOv10n](../../SW/models/tools/cnn/README.md) and
+to the [CNN](../../SW/models/tools/cnn/README.md) and
 [SmolVLM2](../../SW/models/tools/vlm/README.md) converters.
 
 ## Inspect a model
@@ -11,6 +11,7 @@ to the [YOLOv10n](../../SW/models/tools/cnn/README.md) and
 Run from the repository root with Python 3.10 or newer.
 
 ```sh
+python3 tools/zuf/zuf.py SW/models/mobilenetv3/generated/MOBILENETV3.ZUF --expect MobileNetV3 classification --list
 python3 tools/zuf/zuf.py SW/models/yolov10/generated/YOLOV10.ZUF --expect YOLOv10 detection --list
 python3 tools/zuf/zuf.py SW/models/smolVLM2/generated/SMOLVLM2.ZUF --expect SmolVLM2 vlm
 python3 tools/zuf/zuf.py SW/models/smolVLM2/generated/SMOLVLM2_PC.ZUF --expect SmolVLM2 vlm
@@ -26,6 +27,7 @@ own variant, schema, tensor shapes and matrix layout.
 
 | File | `model.name` | `model.component` | Consumer |
 | --- | --- | --- | --- |
+| `MOBILENETV3.ZUF` | `MobileNetV3` | `classification` | `GraphNodeClassification` requires variant `small-1.0`, CNN schema 2 and 1,000 labels |
 | `YOLOV10.ZUF` | `YOLOv10` | `detection` | `GraphNodeYolo` also requires variant `n` and CNN schema 1 or the original YOLO schema 3 |
 | `SMOLVLM2.ZUF` or `SMOLVLM2_PC.ZUF` | `SmolVLM2` | `vlm` | `GraphNodeLLM` and `GraphNodeVisionEncoder` |
 

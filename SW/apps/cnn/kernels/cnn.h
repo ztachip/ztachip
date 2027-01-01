@@ -4,7 +4,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-// NHWC signed bytes. K = 1, 3 or 7. Dense inputs padded to a multiple of
+// NHWC signed bytes. K = 1, 3, 5 or 7. Dense inputs padded to a multiple of
 // 16 only in the weight file. Depthwise uses one input per output channel.
 // Parameters point into the immutable model, never into a repacked buffer.
 typedef struct {
@@ -12,7 +12,13 @@ typedef struct {
     const int8_t *weight;      // See the packed v3 filter order below.
     const float *scale, *bias; // per output channel, in SPU input units
     const int16_t *spu;       // count + 128 pairs of (slope, intercept)
+    // Schema 1 keeps the legacy unpacked 16-channel fallback. Schema 2
+    // packs every pointwise filter. One-pixel layers store strips of
+    // 16 inputs across all outputs, matching the thread-parallel GEMV.
+    int extended;
 } CnnConv;
+
+void cnnVector(const CnnConv *p,const int8_t *src,int8_t *dst);
 
 // The v3 dense 3x3 and pointwise paths use [co/8][k*k][pitch/2][8][2].
 // Each word carries consecutive input channels of the same output lane.
@@ -49,7 +55,7 @@ static inline int cnnUsePointwise(int ci,int k,int stride,int depthwise) {
 // Select only stride and tap patterns with a matching PCORE address generator. Packed
 // 3x3 cases are selected separately inside the dispatcher.
 static inline int cnnUseDepthwise(int k,int stride,int depthwise) {
-    return depthwise && ((k==3 && (stride==1 || stride==2)) || (k==7 && stride==1));
+    return depthwise && (((k==3 || k==5) && (stride==1 || stride==2)) || (k==7 && stride==1));
 }
 void cnnPackedDepthwise(const CnnConv *p,const int8_t *src,int8_t *dst,int first,int end);
 void cnnDepthwise(const CnnConv *p,const int8_t *src,int8_t *dst,int first,int end);

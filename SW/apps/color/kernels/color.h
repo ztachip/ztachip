@@ -27,6 +27,11 @@ extern "C" {
 #define kernel_copy_exe kernel_ref_copy_exe
 #define kernel_yuyv2rgb_exe kernel_ref_yuyv2rgb_exe
 #else
+// Gather an array of RGB24 tiles into a horizontal strip. The caller
+// supplies the top-left byte address of each 16x16 tile. Both pitches
+// count bytes. Source tiles must remain readable until job completion.
+extern void kernel_rgb16_strip(unsigned int job,const unsigned int *tiles,int count,
+                               int srcPitch,unsigned int dst,int dstPitch);
 extern void kernel_copy_exe(
    unsigned int _req_id,
    unsigned int _input,

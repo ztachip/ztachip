@@ -1,4 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
+// Gen1 convolution dispatcher and spatial schedule. Read cnn.h for the
+// layout predicates and cnn.p for register lifetimes. The converter has
+// already packed the filters and folded the input zero point into bias.
+// Select by shape and layout. Never select a kernel by model or layer ID.
+//
+// kernel_cnn_conv owns output rows [first,end). It delegates 1x1 vectors
+// to channel.m, pointwise images to point.m and depthwise filters to
+// cnn_dw.m or cnn_dwp.m. The helper returns before the common barrier and
+// job indication. A camera slice can end in the middle of a physical tile.
+// Clip writes to the slice even when unused lanes compute valid numbers.
+//
+// Packed dense 3x3 convolutions use the lane SPUs. PACK32 places INT32
+// sums in the same order as the expanded FP32 scales and biases. The
+// FPU computes dot*scale+bias, looks up the activation once and writes
+// signed bytes. Store those bytes straight from SCRATCH in NHWC order.
+// The unpaired fallback below still uses its PCORE table and INT16 path.
+//
+// A single curve covers all output channels for the detector, including
+// its RGB input. A four-curve RGB stem instead uses mapRgbTile to launch
+// four groups in one DP entry. Both stems produce two rows per thread.
+// Input normalization in channel.m uses separate PCORE maps.
+//
+// The steady state overlaps work on the next tile with storing the last.
+// Keep the final store-only iteration, including for a one-tile slice.
+// The mixed FPU tests at the end also exercise the ordinary bypass.
+
 #include "../../../base/ztalib.h"
 #include "cnn.h"
 #include "cnn.p.img"
@@ -15,47 +41,63 @@ typedef struct {
 // SW/makefile.kernels turns cnn.m and cnn.p into .m.c, .m.h and .p.img.
 // Edit this schedule and the PCORE source. Regenerate all three outputs.
 // Gen1 has 16 KiB of SCRATCH per hart. With two pixels per thread, 1024
-// outputs x (4 dot + 4 scale + 4 bias + 2 result) bytes use 14336 bytes.
+// outputs need 12 KiB for dots and coefficients. The last 2 KiB first
+// stage up to four maps and then hold up to 1 KiB of mapped bytes.
 typedef struct {
-    int32_t dot[2*NUM_PCORE*16*8];
-    float coeff[4*NUM_PCORE*16*8];
-    int16_t scaled[2*NUM_PCORE*16*8];
+    // Up to 8 core/pixel pairs per HART. On an eight-core array
+    // keep two sums for groups of at most four cores, including the
+    // replicated RGB stem. Wider groups compute one sum on each of
+    // eight cores. Never double both dimensions in a 16 KiB half.
+    int32_t dot[8*16*8];
+    float coeff[2*8*16*8];
+    int8_t scaled[2048];
 } SpatialScratch;
 
 _Static_assert(sizeof(SpatialScratch)<=SRAM_SIZE/2,"3x3 scratch exceeds one hart");
-_Static_assert(sizeof(zta_pcore_img)<=8192,"convolution program must fit two pages");
+// Fusing the RGB prologue and export takes this image just over 8 KiB.
+// Use the same 16 KiB instruction RAM bound as point.m. PROG loads only
+// the instruction bytes described in the image header.
+_Static_assert(sizeof(zta_pcore_img)<=16384,"convolution program must fit PCORE instruction RAM");
 
-// Gen1 320, 28 spatial layers took 154854 us over 54 calls.
-// REMAP converts the scaled value through the SPU during the NHWC store.
-// The two RGB sums are in successive rows. All other pairs are neighbors
-// in the same row. Preserve that distinction in the scatter loop order.
-// A 3x10 tile uses 15 threads. Storing the sixteenth overwrites a neighbor.
-// Keep this store out of TCM to leave room for the more frequent MAC loop.
-static __attribute__((noinline)) void storeSpatial(uint32_t output,int out,int co,int prevRow,
-        int prevCol,int rows,int cols,int c,int n,int repeat,int multi,int nc,int threads,int rgb,int end) {
-    if(rgb) {
-        > DTYPE(INT8)MEM(output,end,out,co)[prevRow:prevRow+rows-1][prevCol:prevCol+cols-1][c:c+n-1] <=
-        > REMAP(0) DTYPE(INT8) FOR(A=0:1) FOR(P=0:repeat-1) FOR(T=0:15) FOR(J=0:nc-1) FOR(L=0:7)
-        > PCORE(nc,repeat)[J][P].THREAD[T].yconv::x[A][L];
-    } else {
-        > DTYPE(INT8)MEM(output,out,out,co)[prevRow:prevRow+rows-1][prevCol:prevCol+cols-1][c:c+n-1] <=
-        > REMAP(0) DTYPE(INT8) FOR(P=0:repeat-1) FOR(T=0:threads-1) FOR(A=0:multi-1) FOR(J=0:nc-1) FOR(L=0:7)
-        > PCORE(nc,repeat)[J][P].THREAD[T].yconv::x[A][L];
-    }
+// PACK32 and the two expanded coefficient planes use the same
+// [group][replica][thread][row][lane] order. For four 4-channel groups,
+// split each eight-lane vector at lane 4 and preserve the pixel stride.
+// R counts extra rows. All four commands share the final DP launch.
+// Gen1 camera replay, 224 RGB stem with 228 batches, 351030 to 270821 clocks.
+static __attribute__((noinline)) void mapRgbTile(SpatialScratch *s, int count,int repeat) {
+    int8_t *q=(int8_t *)s->scaled;
+    int32_t *d=s->dot;
+    float *k=s->coeff,*b=k+count;
+    const int rows=repeat*16*2;
+    const int g=rows*8;
+    // The model loader checks ci=3, co=16 and exactly four curves.
+    // The first two commands cover group zero. The next two start at
+    // element g. Casts in FPU syntax select operand format, so d, k, b
+    // must be real 32-bit pointers for these element offsets to scale.
+    > REMAP(0) FPU.V.MAC(N=4,R=rows-1,y=(int8 *)q:8,A=(float *)b:32,x1=(int32 *)d:32,x2=(float *)k:32),
+    > REMAP(1) FPU.V.MAC(N=4,R=rows-1,y=(int8 *)q+4:8,A=(float *)b+4:32,x1=(int32 *)d+4:32,x2=(float *)k+4:32),
+    > REMAP(2) FPU.V.MAC(N=4,R=rows-1,y=(int8 *)q+g:8,A=(float *)b+g:32,x1=(int32 *)d+g:32,x2=(float *)k+g:32),
+    > REMAP(3) FPU.V.MAC(N=4,R=rows-1,y=(int8 *)q+g+4:8,A=(float *)b+g+4:32,x1=(int32 *)d+g+4:32,x2=(float *)k+g+4:32);
 }
 
 // Gen1 320 board total for RGB layer 000, 4 calls, 7676 us.
-// Reuse the common row between two stride-two windows. Form the B0/B1 pairs during
-// the load so DDR can keep ordinary three-channel pixels.
+// Two stride-two windows share the middle row of this five-row strip.
+// A pair is [R0 G0] [B0 R1] [G1 B1]. The left halo needs only
+// words 1 and 2 of the preceding pair. Keep them as single-word
+// reads. A burst starting at a multiple of six can straddle a 4 KiB
+// AXI page (observed at byte 4092 in the 224x224 replay). The center
+// and right pixels start on a tile boundary. Read complete aligned
+// 16-byte spans there and scatter three words to each thread. This
+// saves most of the repeated reads of the same beat. yconv::rgb skips
+// the unfilled slots 0, 3 and 7. Keep the two-byte PAD value intact.
 static __attribute__((noinline)) void loadRGB(uint32_t input,int h,int y0,int col,int cols,int nc,int repeat,int zero) {
-    // Two stride-two windows share the middle row of this five-row strip.
-    // Each 6-byte pair [R0 G0] [B0 R1] [G1 B1] fits a four-word read.
-    // MCORE pads the last word. Two such reads fill a single PCORE vector.
-    for(int t=0;t<2;t++) {
-        int pair=col+t-1;
-        > DTYPE(INT16) FOR(J=0:4) PCORE(nc,repeat)[*][:].THREAD[:].yconv::x(5,2,4)[J][t][:] <=
-        > PAD(zero) DTYPE(INT16)MEM(input,h,h>>1,3)[y0:y0+4][pair:pair+cols-1][0:3];
-    }
+    > DTYPE(INT16) FOR(J=0:4) PCORE(nc,repeat)[*][:].THREAD[:].yconv::x[J][1:2] <=
+    > PAD(zero) DTYPE(INT16)MEM(input,h,h>>1,3,1)[y0:y0+4][col-1:col+cols-2][1:2][:];
+    // A standalone 36-wide crop has a 108-byte row. Keep exact
+    // halfword strides there. Model inputs are multiples of 16.
+    int span=(h%16==0)?8:1;
+    > DTYPE(INT16) FOR(J=0:4) PCORE(nc,repeat)[*][:].THREAD[:].yconv::x[J][4:6] <=
+    > PAD(zero) DTYPE(INT16)MEM(input,h,3*h/2/span,span)[y0:y0+4][3*col/span:3*(col+cols)/span-1][:];
 }
 
 typedef struct {
@@ -63,12 +105,27 @@ typedef struct {
     const int8_t *src;
     int8_t *dst;
     int first,end,out,tile,rows,cols,multi,krn,repeat;
+#if NUM_PCORE > 4
+    int group;
+#endif
 } SpatialJob;
+
+// Scale and bias are used once per output group. Keep these direct
+// transfers out of the 16 KiB TCM loop and reserve its reusable
+// descriptors for weights, input and mapped output. The PCORE load
+// broadcasts both halves of each FP32 parameter to every replica.
+static __attribute__((noinline)) void loadSpatialParams(const CnnConv *p,int c,int n,int nc,int repeat) {
+    int co=p->co;
+    > DTYPE(INT16)PCORE(nc,repeat)[:][*].yconv::w[0:1][:] <=
+    > DTYPE(INT16)MEM((uint32_t)p->scale,2*co)[2*c:2*(c+n)-1];
+    > DTYPE(INT16)PCORE(nc,repeat)[:][*].yconv::w[2:3][:] <=
+    > DTYPE(INT16)MEM((uint32_t)p->bias,2*co)[2*c:2*(c+n)-1];
+}
 
 // Gen1 320, 28 spatial layers took 154854 us. Dual-hart Verilator
 // replay saved 22.312 ms. TCM avoids competing with tensor reads for DDR.
 // While the FPU scales tile i-1, accumulate i in PCORE. A second full
-// SCRATCH buffer would not fit. Consume i-1 before exporting the new sum.
+// SCRATCH buffer would not fit. Store i-1 before reusing its mapped bytes.
 static __attribute__((noinline,section(".tcm_text"),optimize("Os")))
 void spatialLoop(const SpatialJob *job,int pid,int first,int end,int start,int dc) {
     const CnnConv *p=job->p;
@@ -82,7 +139,7 @@ void spatialLoop(const SpatialJob *job,int pid,int first,int end,int start,int d
     const int h=p->size,ci=p->ci>>1,co=p->co,st=p->stride;
     // PAD writes 16 bits. A zero point of -115 must fill both bytes as 0x8D8D.
     const int zero=(uint8_t)p->zero*0x101;
-    const int rgb=p->ci==3, blocks=ci/tile, keep=p->ci==16;
+    const int rgb=p->ci==3?p->spu[0]:0, blocks=ci/tile, keep=p->ci==16;
     // All lengths below are in INT16 words. RGB keeps two pairs per tap.
     // One load per output group holds all nine RGB or 16-channel taps.
     // Wider filters stream in blocks, shared across 32 pixels when paired.
@@ -91,9 +148,17 @@ void spatialLoop(const SpatialJob *job,int pid,int first,int end,int start,int d
     const uint32_t input=(uint32_t)src, output=(uint32_t)dst, weights=(uint32_t)p->weight;
     // Each hart has private PCORE registers and its own half of SCRATCH.
     SpatialScratch *s=(SpatialScratch *)(pid*(SRAM_SIZE/2));
+    // One packed RGB instruction always produces two sums. Constrain
+    // the active cores even for future stems wider than 32 channels.
+    // conv3x3 uses the same bound to advance to the next group.
+#if NUM_PCORE > 4
+    const int group=job->group;
+#else
+    const int group=NUM_PCORE;
+#endif
     for(int c=start;c<co;c+=dc) {
         int nc=(co-c)>>3;
-        if(nc>NUM_PCORE) nc=NUM_PCORE;
+        if(nc>group) nc=group;
         int cores=nc*repeat;
         int n=nc*8, count=cores*128*multi;
         // nc groups compute distinct channels. With 16 outputs on Gen1
@@ -102,19 +167,17 @@ void spatialLoop(const SpatialJob *job,int pid,int first,int end,int start,int d
         > $wd := DTYPE(INT16)PCORE(nc,repeat)[:][*].yconv::w[0:span*taps/8-1][:];
         > $ws := DTYPE(INT16)MEM(weights,co/8,parts,taps,tile*8)[c/8:c/8+nc-1][$][:][0:span-1];
         > $xd := DTYPE(INT16)PCORE(nc,repeat)[*][:].THREAD[0:threads-1].yconv::x[0:tile*multi/8-1][:];
-        > $scd := DTYPE(INT16)PCORE(nc,repeat)[:][*].yconv::w[0:1][:];
-        > $scs := DTYPE(INT16)MEM((uint32_t)p->scale,2*co)[2*c:2*(c+n)-1];
-        > $bid := DTYPE(INT16)PCORE(nc,repeat)[:][*].yconv::w[2:3][:];
-        > $bis := DTYPE(INT16)MEM((uint32_t)p->bias,2*co)[2*c:2*(c+n)-1];
         // Both harts build private := templates before hart 0 uploads the
         // shared program and table. This avoids a pause between early commands.
         if(c==start) { ztaTaskYield(); }
         if(!c && !pid) {
             ztaInitPcore(zta_pcore_img);
-            ztaInitStream((uint32_t)p->spu);
+            // On entry the 2 KiB output tile is dead. Neither dots nor
+            // coefficients alias this staging area. Program once before
+            // yielding to the other HART, which shares both lane tables.
+            ztaInitFpuStream(p->spu,(uint32_t)s->scaled);
         }
-        > $scd <= $scs;
-        > $bid <= $bis;
+        loadSpatialParams(p,c,n,nc,repeat);
         > EXE_LOCKSTEP(yconv::expand,cores);
         > $wd <= $ws[0];
         ztaTaskYield();
@@ -123,17 +186,36 @@ void spatialLoop(const SpatialJob *job,int pid,int first,int end,int start,int d
         > DTYPE(INT16) FOR(A=0:1) PCORE(cores)[:].THREAD[:].yconv::x(2,4,8)[A][0:2*multi-1][:];
         // Finish reading x before the first activation can overwrite it.
         > BARRIER;
+        // Cache the read descriptor once per group. PCORE exports
+        // [group][replica][thread][sum][lane]. For RGB, sum selects
+        // the row before walking its columns. For other filters the
+        // sums are adjacent pixels. In both cases gather eight bytes
+        // from each group before advancing to the next pixel.
+        //
+        // A 3x10 tile has 15 active threads. The FPU still consumes
+        // 16 physical slots per core. Clip the thread loop only.
+        // Reducing the pitch to 15 would shift every subsequent core.
+        > $packed := DTYPE(INT8) FOR(P=0:repeat-1) FOR(T=0:threads-1) FOR(A=0:multi-1) FOR(J=0:nc-1) FOR(L=0:7)
+        > SCRATCH((uint32_t)s->scaled,nc,repeat,16,multi,8)[J][P][T][A][L];
+        // Replace the descriptor for the two vertical RGB sums.
+        if(rgb) {
+            > $packed := DTYPE(INT8) FOR(A=0:1) FOR(P=0:repeat-1) FOR(T=0:15) FOR(J=0:nc-1) FOR(L=0:7)
+            > SCRATCH((uint32_t)s->scaled,nc,repeat,16,2,8)[J][P][T][A][L];
+        }
         float *bias=s->coeff+count;
         int row=first,col=0,prevRow=-1,prevCol=0;
         for(;;) {
             if(row<end) {
                 int y0=row*st-1, x0=col*st-1;
-                > EXE_LOCKSTEP(yconv::clearSpatial,cores);
                 if(rgb) {
                     loadRGB(input,h,y0,col,cols,nc,repeat,zero);
                     > EXE_LOCKSTEP(yconv::rgb,cores);
+                    // Hand the ALU to the other HART once, while this
+                    // pair is running. A second yield after FPU issue
+                    // cost about 55k clocks on a 224x224 RGB replay.
                     ztaTaskYield();
                 } else {
+                    > EXE_LOCKSTEP(yconv::clearSpatial,cores);
                     // The first filter block was queued just after expand.
                     int part=0;
                     for(int ky=0;ky<3;ky++) for(int kx=0;kx<3;kx++) {
@@ -148,22 +230,32 @@ void spatialLoop(const SpatialJob *job,int pid,int first,int end,int start,int d
                             ztaTaskYield();
                         }
                     }
+                    > EXE_LOCKSTEP(yconv::finishSpatial,cores);
                 }
+                // The RGB entry already exported its two sums. Other
+                // filters needed a separate finish after their last tap.
+                // PACK32 can precede the previous tile's store. The
+                // FPU on this VM consumes the preceding sum before its
+                // SCRATCH range is available to the pack. Keep the next
+                // FPU command below the read of the old scaled vector.
+                > DTYPE(INT16)SCRATCH((uint32_t)s->dot,multi*cores,128,2)[:][:][:] <=
+                > PACK32 DTYPE(INT16)PCORE(cores)[:].THREAD[:].yconv::x(2,2,VECTOR_WIDTH)[0:multi-1][:][:];
             }
-            // Keep tile i in the accumulators until writeback releases x.
-            // On the final pass there is no new MAC, but the last store is still due.
+            // The SCRATCH read waits for this VM's mapped output.
+            // Issue it before the next FPU command reuses scaled.
+            // Bound the store by this HART's exclusive end, including
+            // a final partial tile in a slice with no following MAC.
             if(prevRow>=0) {
-                > DTYPE(INT16)PCORE(cores)[:].THREAD[:].yconv::x[0:multi-1][:] <= DTYPE(INT16)SCRATCH((uint32_t)s->scaled,count)[:];
-                > BARRIER;
-                storeSpatial(output,out,co,prevRow,prevCol,rows,cols,c,n,repeat,multi,nc,threads,rgb,end);
+                > DTYPE(INT8)MEM(output,end,out,co)[prevRow:prevRow+rows-1][prevCol:prevCol+cols-1][c:c+n-1] <= $packed;
             }
             if(row>=end) break;
-            > EXE_LOCKSTEP(yconv::finishSpatial,cores);
-            > DTYPE(INT16)SCRATCH((uint32_t)s->dot,multi*cores,128,2)[:][:][:] <=
-            > PACK32 DTYPE(INT16)PCORE(cores)[:].THREAD[:].yconv::x(2,2,VECTOR_WIDTH)[0:multi-1][:][:];
-            // Run one vector operation while the next tile accumulates.
-            > FPU.V.MAC(N=count,y=(int16 *)s->scaled,A=(float *)bias,x1=(int32 *)s->dot,x2=(float *)s->coeff);
-            ztaTaskYield();
+            // The next tile can accumulate while this batch is running.
+            if(rgb==4) {
+                mapRgbTile(s,count,repeat);
+            } else {
+                > REMAP(0) FPU.V.MAC(N=count,y=(int8 *)s->scaled,A=(float *)bias,x1=(int32 *)s->dot,x2=(float *)s->coeff);
+            }
+            if(!rgb) { ztaTaskYield(); }
             prevRow=row;
             prevCol=col;
             col+=cols;
@@ -181,11 +273,15 @@ void spatialLoop(const SpatialJob *job,int pid,int first,int end,int start,int d
 static void conv3x3(void *data,int pid) {
     const SpatialJob *job=(const SpatialJob *)data;
     int first=job->first,end=job->end,rows=job->rows,co=job->p->co;
+#if NUM_PCORE > 4
+    int dc=job->group*8;
+#else
     int dc=NUM_PCORE*8;
+#endif
     int start=0;
     // Alternate whole output groups when possible. For a single group
     // or an odd group count split on a tile-row boundary instead.
-    if(co%(2*NUM_PCORE*8)==0) {
+    if(co%(2*dc)==0) {
         start=pid*dc;
         dc*=2;
     } else {
@@ -215,7 +311,15 @@ void kernel_cnn_conv(uint32_t job, const CnnConv *p, const int8_t *src,
     const int hOut=flat?1:out, wOut=flat?end*out:out;
     const int row0=flat?0:first, rowEnd=flat?1:end, col0=flat?first*out:0;
     CnnScratch *s=(CnnScratch *)0;
-    if(NUM_THREAD_PER_CORE==16 && cnnUsePointwise(ci,k,st,p->depthwise)) {
+    // A one-pixel map cannot share filters across 16 pixels. Its schema
+    // 2 layout partitions the output channels across threads instead.
+    if(flat && p->extended && h==1) {
+        cnnVector(p,src,dst);
+        > BARRIER;
+        ztaJobDone(job);
+        return;
+    }
+    if(NUM_THREAD_PER_CORE==16 && ((p->extended && flat) || cnnUsePointwise(ci,k,st,p->depthwise))) {
         cnnPointwise(p,src,dst,first,end);
         > BARRIER;
         ztaJobDone(job);
@@ -228,13 +332,18 @@ void kernel_cnn_conv(uint32_t job, const CnnConv *p, const int8_t *src,
         // invalid work at the right edge. The tile size counts pixels, not MACs.
         const int tile=ci%64==0?32:ci%32==0?16:8;
         const int band=end-first;
-        const int repeat=NUM_PCORE==4 && co==16 &&
-            (ci==3 ? out%32==0 : band%2==0 && out%16==0) ? 2 : 1;
+        // RGB rows with an odd number of 16-pixel groups can still
+        // use both pairs of cores. MEM clips the last replica against
+        // the true output width. A 112-wide row now takes four tiles
+        // instead of seven. Only the last tile has invalid pixels.
+        const int repeat=NUM_PCORE>=4 && co==16 &&
+            (ci==3 ? out>=32 && out%16==0 : band%2==0 && out%16==0) ? 2 : 1;
         const int pairable=square ? (out%8==0 || band%8==0) : band%2==0;
         // With 16 outputs two pairs of cores split the pixels. Each pair
         // can also run two sums when the band covers four complete rows.
-        const int narrow=out==10 && band%3==0 && ci%32==0 && co%32==0;
-        const int paired=(repeat==1 || band%4==0) && (ci==16 || ci%32==0) && pairable;
+        const int canPair=NUM_PCORE<=4 || co<=32;
+        const int narrow=canPair && out==10 && band%3==0 && ci%32==0 && co%32==0;
+        const int paired=canPair && (repeat==1 || band%4==0) && (ci==16 || ci%32==0) && pairable;
         const int multi=(ci==3 || narrow || paired) ? 2 : 1;
         const int cols=narrow ? 10 : square ? (out%8==0 ? 8 : 4) : (ci==3 ? repeat*16 : 16);
         const int rows=16*repeat*multi/cols;
@@ -246,6 +355,9 @@ void kernel_cnn_conv(uint32_t job, const CnnConv *p, const int8_t *src,
         else
             krn=tile==32 ? $yconv::dense64 : $yconv::dense32;
         SpatialJob job3={p,src,dst,first,end,out,tile,rows,cols,multi,krn,repeat};
+#if NUM_PCORE > 4
+        job3.group=multi==2 ? 4:NUM_PCORE;
+#endif
         ztaDualHartExecute(conv3x3,&job3);
         > BARRIER;
         ztaJobDone(job);
@@ -415,6 +527,9 @@ void kernel_cnn_add(uint32_t job,const CnnAdd *p,const int16_t *clip,int count,c
     for(int i=0;i<count;i+=NUM_PCORE*block) {
         int np=(count-i+block-1)/block;
         if(np>NUM_PCORE) np=NUM_PCORE;
+        // Clip the last beat to the logical length. Examples include
+        // 14*14*40 (32 extra bytes) and 7*7*96 (96 extra bytes).
+        // The next arena allocation may be live while this one drains.
         int last=i+np*block-1;
         > DTYPE(INT8)PCORE(np)[:].THREAD[:].yadd::a[:] <= DTYPE(INT8)MEM((uint32_t)a,count)[i:last];
         > DTYPE(INT8)PCORE(np)[:].THREAD[:].yadd::b[:] <= DTYPE(INT8)MEM((uint32_t)b,count)[i:last];
@@ -512,3 +627,119 @@ void kernel_cnn_yolo_result(const uint16_t *src,int rows,float ratio,int zero,co
     }
     > BARRIER;
 }
+
+#ifdef TEST_KERNEL
+// Test-only mixed command sequences. Each VM uses its own SCRATCH half.
+static void mapDependency(void *arg,int pid) {
+    uint32_t *p=(uint32_t *)arg, src=p[0],dst=p[1]+pid*64,mark=p[2];
+    uint32_t addr=pid*(SRAM_SIZE/2);
+    > DTYPE(INT16)SCRATCH(addr,32)[:] <= DTYPE(INT16)MEM(src,32)[:];
+    > DTYPE(INT8)SCRATCH(addr+128,64)[:] <= DTYPE(INT8)MEM(mark,64)[:];
+    > FPU.V.MAC(N=16,y=(float *)addr+64,x1=(int32 *)addr),
+    > REMAP(2) FPU.V.MAC(N=16,y=(int8 *)addr+128,x1=(float *)addr+64);
+    // Odd count, even pitch. Every row has one guard byte and a
+    // different ending position within its final 16-byte beat.
+    > REMAP(3) FPU.V.MAC(N=5,R=3,y=(int8 *)addr+158:6,x1=(int32 *)addr);
+    > DTYPE(INT8)MEM(dst,64)[:] <= DTYPE(INT8)SCRATCH(addr+128,64)[:];
+}
+
+// Sentinel is filled with 0xa5. The host checks every byte after
+// completion, including padding. Each pair is one launch with no
+// explicit hardware fence between operations. Use the existing table
+// builder twice with different callbacks. The second pass must see
+// the replacement table on its first result.
+// A separate back-to-back batch exercises reload during a prior drain.
+void kernel_test_fpu_maps(uint32_t job,const int16_t *first,const int16_t *second,
+                          const int32_t *data, const uint8_t *sentinel, uint8_t *result) {
+    // 0..2047 table, 2048..2111 input, 4096..8703 annotated outputs.
+    int32_t *x=(int32_t *)2048;
+    uint8_t *out=(uint8_t *)4096;
+    uint32_t src=(uint32_t)data,mark=(uint32_t)sentinel,dst=(uint32_t)result;
+    > DTYPE(INT16)SCRATCH((uint32_t)x,32)[:] <= DTYPE(INT16)MEM(src,32)[:];
+    for(int pass=0;pass<2;pass++) {
+        ztaInitFpuStream(pass?second:first,0);
+        for(int n=1;n<=16;++n) {
+            > DTYPE(INT8)SCRATCH((uint32_t)out,36,128)[:][:] <= DTYPE(INT8)MEM(mark,36,128)[:][:];
+            // The legacy continuation generates the same EXE command as a
+            // comma. Vary both opcodes independently without 36 copies.
+            for(int pair=0;pair<36;pair++) {
+                uint8_t *q=out+pair*128;
+                switch(pair/6) {
+                case 0:
+                    > REMAP(0) FPU.V.MAC(N=n,y=(int8 *)q+4,x1=(int32 *)x)...;
+                    break;
+                case 1:
+                    > REMAP(1) FPU.V.MAC(N=n,y=(int8 *)q+4,x1=(int32 *)x)...;
+                    break;
+                case 2:
+                    > REMAP(2) FPU.V.MAC(N=n,y=(int8 *)q+4,x1=(int32 *)x)...;
+                    break;
+                case 3:
+                    > REMAP(3) FPU.V.MAC(N=n,y=(int8 *)q+4,x1=(int32 *)x)...;
+                    break;
+                case 4:
+                    > FPU.V.MAC(N=n,y=(int16 *)q,x1=(int32 *)x)...;
+                    break;
+                default:
+                    > FPU.V.MAC(N=n,y=(float *)q,x1=(int32 *)x)...;
+                }
+                q+=64;
+                switch(pair%6) {
+                case 0:
+                    > REMAP(0) FPU.V.MAC(N=n,y=(int8 *)q+2,x1=(int32 *)x);
+                    break;
+                case 1:
+                    > REMAP(1) FPU.V.MAC(N=n,y=(int8 *)q+2,x1=(int32 *)x);
+                    break;
+                case 2:
+                    > REMAP(2) FPU.V.MAC(N=n,y=(int8 *)q+2,x1=(int32 *)x);
+                    break;
+                case 3:
+                    > REMAP(3) FPU.V.MAC(N=n,y=(int8 *)q+2,x1=(int32 *)x);
+                    break;
+                case 4:
+                    > FPU.V.MAC(N=n,y=(int16 *)q,x1=(int32 *)x);
+                    break;
+                default:
+                    > FPU.V.MAC(N=n,y=(float *)q,x1=(int32 *)x);
+                }
+            }
+            // This is the consumer of the whole batch. The trace
+            // must report one FPU launch per command pair.
+            > DTYPE(INT8)MEM(dst,36,128)[:][:] <= DTYPE(INT8)SCRATCH((uint32_t)out,36,128)[:][:];
+            dst+=36*128;
+        }
+    }
+    // The second table is live here. Pre-stage the first table in
+    // unused SCRATCH before the first batch. Loading it after the batch
+    // would serialize memory operations and hide a missing drain.
+    uint32_t next=(uint32_t)(first+1);
+    > DTYPE(INT16)SCRATCH(12288,1024)[:] <= DTYPE(INT16)MEM(next,1024)[:];
+    > DTYPE(INT8)SCRATCH((uint32_t)out,16,128)[:][:] <= DTYPE(INT8)MEM(mark,16,128)[:][:];
+    > BARRIER;
+    // Finish with map 0, segment 0 so that the first coefficient write
+    // would collide if the program command were allowed to overtake it.
+    // 4 FPU commands, one DP launch. Each half of a vector has its own
+    // tag. x stays fixed across the repeats and y strides eight bytes.
+    > REMAP(3) FPU.V.MAC(N=4,R=63,y=(int8 *)out+516:8,x1=(int32 *)x+4),
+    > REMAP(2) FPU.V.MAC(N=4,R=63,y=(int8 *)out+512:8,x1=(int32 *)x+0),
+    > REMAP(1) FPU.V.MAC(N=4,R=63,y=(int8 *)out+4:8,x1=(int32 *)x+12),
+    > REMAP(0) FPU.V.MAC(N=4,R=63,y=(int8 *)out+0:8,x1=(int32 *)x+8);
+    // Intentionally no fence or output read before this command.
+    // It must stay behind every older mapped write on this HART.
+    > FPU.PROGRAM_SPU(src=12288,maps=4);
+    > BARRIER;
+    > REMAP(0) FPU.V.MAC(N=4,R=63,y=(int8 *)out+1024:8,x1=(int32 *)x+8),
+    > REMAP(1) FPU.V.MAC(N=4,R=63,y=(int8 *)out+1028:8,x1=(int32 *)x+12),
+    > REMAP(2) FPU.V.MAC(N=4,R=63,y=(int8 *)out+1536:8,x1=(int32 *)x+0),
+    > REMAP(3) FPU.V.MAC(N=4,R=63,y=(int8 *)out+1540:8,x1=(int32 *)x+4);
+    > DTYPE(INT8)MEM(dst,16,128)[:][:] <= DTYPE(INT8)SCRATCH((uint32_t)out,16,128)[:][:];
+    > BARRIER;
+    // Both HARTs issue an FP32 producer and mapped consumer without
+    // an intervening launch. The hazard tracker must hold the read.
+    uint32_t args[3]={src,dst+2048,mark};
+    ztaDualHartExecute(mapDependency,args);
+    > BARRIER;
+    ztaJobDone(job);
+}
+#endif

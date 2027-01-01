@@ -16,6 +16,19 @@
 // limitations under the License.
 //------------------------------------------------------------------------------
 
+// Two-pass box resize. The horizontal pass uses a vector of rows and
+// one destination column per thread. The vertical pass uses a vector
+// of columns and one destination row per thread. The changed traversal
+// avoids a separate transpose. Both paths share the byte intermediate
+// and the same vertical filter. Finish both horizontal HARTs first.
+//
+// The fast camera path reads an aligned RGB strip and fuses the crop,
+// channel split and horizontal filter. A 420 to 224 conversion advances
+// 30 input pixels per 16 output pixels. That is 90 bytes, so recompute
+// the prefix for each strip. GraphNodeResize::CreateCropRGB checks the
+// read margins and filter geometry. If it declines, keep the separate
+// color and planar resize nodes. The two paths must agree byte for byte.
+
 #include <stdbool.h>
 #include "../../../base/util.h"
 #include "../../../base/ztalib.h"
@@ -81,6 +94,7 @@ typedef struct
    int dst_h;
    int scale_x;
    int scale_y;
+   int rgb_pitch;
 } RequestBoxResize;
 
 // Horizontal pass. Core I and lane J select row src_y + I*VECTOR_WIDTH + J.
@@ -114,6 +128,13 @@ void box_resize_horizontal(void *_p,int pid) {
    dst_w=req->dst_w;
    dst_h=req->src_h;
 
+   // A 420 -> 224 resize advances 30 bytes but loads 32. Both
+   // strides must divide into AXI-safe spans. An aligned first row
+   // says nothing about the next row. The intermediate is a new
+   // plane with a different base and pitch. No pixels are inserted.
+   int inAlign=req->input|src_w|src_dx|src_dx2, outAlign=req->temp|dst_w|dst_dx;
+   int inSpan=inAlign&-inAlign, outSpan=outAlign&-outAlign;
+
    // Split on complete groups of rows to keep both HARTs on tile boundaries.
 
    if(pid==0) {
@@ -145,7 +166,7 @@ void box_resize_horizontal(void *_p,int pid) {
             // CONCURRENT loads register banks in parallel and can use
             // scratch SRAM to reorder the input into vectors of rows.
 
-            > DTYPE(fmt) CONCURRENT FOR(I=0:np-1) FOR(J=0:VECTOR_WIDTH-1) PCORE(np)[I].resize_box::inbuf(BOX_RESIZE_MAX_INBUF/8,8,VECTOR_WIDTH)[0:src_dx2/8-1][:][J] <= DTYPE(fmt)MEM(req->input,req->nchannel,src_h,src_w)[ch][src_y:src_y+src_dy-1][src_x:src_x+src_dx2-1];
+            > DTYPE(fmt) CONCURRENT FOR(I=0:np-1) FOR(J=0:VECTOR_WIDTH-1) PCORE(np)[I].resize_box::inbuf(BOX_RESIZE_MAX_INBUF/8,8,VECTOR_WIDTH)[0:src_dx2/8-1][:][J] <= DTYPE(fmt)MEM(req->input,req->nchannel,src_h,src_w/inSpan,inSpan)[ch][src_y:src_y+src_dy-1][src_x/inSpan:(src_x+src_dx2)/inSpan-1][:];
 
             > EXE_LOCKSTEP(kfunc[req->filterLen[0]-1],np);
 
@@ -153,8 +174,49 @@ void box_resize_horizontal(void *_p,int pid) {
 
             // Normalize via SPU table 0 before storing the byte intermediate.
 
-            > DTYPE(fmt) MEM(req->temp,req->nchannel,dst_h,dst_w)[ch][dst_y:dst_y+dst_dy-1][dst_x:dst_x+dst_dx-1] <= REMAP(0) DTYPE(fmt) CONCURRENT FOR(I=0:np-1) FOR(J=0:VECTOR_WIDTH-1) PCORE(np)[I].resize_box::outbuf(BOX_RESIZE_MAX_OUTBUF/8,8,VECTOR_WIDTH)[0:dst_dx/8-1][:][J];         
+            > DTYPE(fmt) MEM(req->temp,req->nchannel,dst_h,dst_w/outSpan,outSpan)[ch][dst_y:dst_y+dst_dy-1][dst_x/outSpan:(dst_x+dst_dx)/outSpan-1][:] <= REMAP(0) DTYPE(fmt) CONCURRENT FOR(I=0:np-1) FOR(J=0:VECTOR_WIDTH-1) PCORE(np)[I].resize_box::outbuf(BOX_RESIZE_MAX_OUTBUF/8,8,VECTOR_WIDTH)[0:dst_dx/8-1][:][J];
          }
+      }
+   }
+}
+
+// A cropped camera row can start in the middle of a beat and the
+// 30-pixel advance changes that offset on every tile. The original
+// 640 -> crop 420 -> 224 path paid for 529200 bytes of planar DDR
+// output and tiny deinterleave bursts before doing any filtering.
+// Load 112 bytes starting at the previous 16-byte boundary. Even at
+// skip=15, three taps ending at source pixel 31 fit. The graph checks
+// both guard margins, the row pitch and complete 16-output tiles.
+// Keep x on the outside so one skip upload serves every row group.
+// The byte intermediate has the SAME layout as box_resize_horizontal.
+static void box_resize_rgb(void *arg,int pid) {
+   RequestBoxResize *req=(RequestBoxResize *)arg;
+   int np=NUM_PCORE, rows=VECTOR_WIDTH*NUM_PCORE;
+   int h=req->src_h,w=req->dst_w,pitch=req->rgb_pitch;
+   int mid=ROUND(h/2,rows);
+   int from=pid?mid:0, to=pid?h:mid;
+   if(to>h) to=h;
+   > DTYPE(INT16)PCORE(np)[*].THREAD[:].resize_rgb::filter <= DTYPE(INT16)MEM(req->filter[0])[0:BOX_RESIZE_MAX_FILTER*NUM_THREAD_PER_CORE-1];
+   > DTYPE(UINT8)PCORE(np)[*].THREAD[:].resize_rgb::init.filteri <= DTYPE(UINT8)MEM(req->filteri[0])[0:NUM_THREAD_PER_CORE-1];
+   > EXE_LOCKSTEP(resize_rgb::init,np);
+   ztaTaskYield();
+   for(int x=0;x<w/16;x++) {
+      uint32_t begin=req->input+x*3*req->scale_x;
+      int skip=begin&15;
+      uint32_t aligned=begin-skip;
+      // This is a private entry argument. Use [:] on BOTH axes.
+      // A constant written via THREAD[*] left pixel 1 incorrect.
+      // PCORE[*].THREAD[:] still failed at byte 912. The filter
+      // uploads above multicast actual MEM data and can use [*].
+      > DTYPE(INT16)PCORE(np)[:].THREAD[:].resize_rgb::exe3.skip <= INT16(skip);
+      for(int y=from;y<to;y+=rows) {
+         > DTYPE(UINT8) CONCURRENT FOR(I=0:np-1) FOR(J=0:7) PCORE(np)[I].resize_rgb::inbuf(BOX_RGB_BYTES/8,8,8)[:][:][J] <=
+         > DTYPE(UINT8)MEM(aligned,h,pitch/16,16)[y:y+rows-1][0:BOX_RGB_BYTES/16-1][:];
+         > EXE_LOCKSTEP(resize_rgb::exe3,np);
+         ztaTaskYield();
+         > DTYPE(UINT8)MEM(req->temp,3,h,w/16,16)[:][y:y+rows-1][x][:] <=
+         > REMAP(0) DTYPE(UINT8) CONCURRENT FOR(C=0:2) FOR(I=0:np-1) FOR(J=0:7)
+         > PCORE(np)[I].resize_rgb::outbuf(3,2,8,8)[C][:][:][J];
       }
    }
 }
@@ -192,6 +254,11 @@ void box_resize_vertical(void *_p,int pid) {
    dst_w=src_w;
    dst_h=req->dst_h;
 
+   // The vertical pass now reads the intermediate. Recompute
+   // alignment for its new 32-column tile and the final tensor.
+   int inAlign=req->temp|src_w|src_dx, outAlign=req->output|dst_w|dst_dx;
+   int inSpan=inAlign&-inAlign, outSpan=outAlign&-outAlign;
+
    // Split on complete groups of columns.
 
    if(pid==0) {
@@ -221,7 +288,7 @@ void box_resize_vertical(void *_p,int pid) {
             
             // Consecutive source rows go to consecutive local sample slots.
 
-            > DTYPE(fmt) FOR(K=0:src_dy2-1) FOR(I=0:np-1) FOR(J=0:VECTOR_WIDTH-1) PCORE(np)[I].resize_box::inbuf[K][J] <= DTYPE(fmt) MEM(req->temp,req->nchannel,src_h,src_w)[ch][src_y:src_y+src_dy2-1][src_x:src_x+src_dx-1];
+            > DTYPE(fmt) FOR(K=0:src_dy2-1) FOR(I=0:np-1) FOR(J=0:VECTOR_WIDTH-1) PCORE(np)[I].resize_box::inbuf[K][J] <= DTYPE(fmt) MEM(req->temp,req->nchannel,src_h,src_w/inSpan,inSpan)[ch][src_y:src_y+src_dy2-1][src_x/inSpan:(src_x+src_dx)/inSpan-1][:];
             
             > EXE_LOCKSTEP(kfunc[req->filterLen[1]-1],np);
 
@@ -229,7 +296,7 @@ void box_resize_vertical(void *_p,int pid) {
 
             // SPU table 1 normalizes the vertical sum before the final store.
 
-            > DTYPE(fmt)MEM(req->output,req->nchannel,dst_h,dst_w)[ch][dst_y:dst_y+dst_dy2-1][dst_x:dst_x+dst_dx-1] <= REMAP(1) DTYPE(fmt) FOR(K=0:dst_dy2-1) FOR(I=0:np-1) FOR(J=0:VECTOR_WIDTH-1) PCORE(np)[I].resize_box::outbuf[K][J];
+            > DTYPE(fmt)MEM(req->output,req->nchannel,dst_h,dst_w/outSpan,outSpan)[ch][dst_y:dst_y+dst_dy2-1][dst_x/outSpan:(dst_x+dst_dx)/outSpan-1][:] <= REMAP(1) DTYPE(fmt) FOR(K=0:dst_dy2-1) FOR(I=0:np-1) FOR(J=0:VECTOR_WIDTH-1) PCORE(np)[I].resize_box::outbuf[K][J];
          }
       }
    }
@@ -256,7 +323,8 @@ void kernel_resize_exe(
    int _dst_w,
    int _dst_h,
    int _scale_x,
-   int _scale_y
+   int _scale_y,
+   int _rgb_pitch
 ) 
 {
    RequestBoxResize req;
@@ -281,10 +349,11 @@ void kernel_resize_exe(
    req.dst_h=_dst_h;
    req.scale_x=_scale_x;
    req.scale_y=_scale_y;
+   req.rgb_pitch=_rgb_pitch;
 
    // Resize horizontally 
 
-   ztaDualHartExecute(box_resize_horizontal,&req);
+   ztaDualHartExecute(_rgb_pitch?box_resize_rgb:box_resize_horizontal,&req);
       
    // Then resize vertically
 

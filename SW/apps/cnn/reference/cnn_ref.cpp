@@ -17,7 +17,8 @@ static int8_t remap(const int16_t *table, float v) {
 void ref_cnn_conv(const CnnConv *p, const int8_t *src, int8_t *dst, int first, int end) {
     const int h = p->size, out = h / p->stride, k = p->k;
     const int pitch = p->depthwise ? 1 : ((p->ci + 15) & ~15);
-    const bool packed = cnnPacked3x3(p) ||
+    const bool paired=p->extended && p->k==1 && !p->depthwise;
+    const bool packed = paired || cnnPacked3x3(p) ||
                         cnnUsePointwise(p->ci,k,p->stride,p->depthwise);
     for (int y = first; y < end; ++y) for (int x = 0; x < out; ++x) {
         for (int c = 0; c < p->co; c += 8) {
@@ -34,14 +35,19 @@ void ref_cnn_conv(const CnnConv *p, const int8_t *src, int8_t *dst, int first, i
                         int value = pad ? p->zero : a[ic];
                         for (int i=0; i<8; ++i) {
                             int offset = packed ? (ic/2)*16+2*i+(ic&1) : ic*8+i;
-                            acc[i] += value * w[offset];
+                            // Vector layout advances ALL output channels after
+                            // each 16 inputs. Do not use the spatial c*pitch
+                            // origin when reading a one-pixel projection.
+                            int weight=paired && h==1 ?
+                                p->weight[((ic/16)*p->co+c)*16+offset%128] : w[offset];
+                            acc[i] += value * weight;
                         }
                     }
                 }
             }
             for (int i=0; i<8; ++i) {
                 float scaled = float(acc[i]) * p->scale[c+i] + p->bias[c+i];
-                dst[(y*out+x)*p->co+c+i] = remap(p->spu, scaled);
+                dst[(y*out+x)*p->co+c+i] = remap(p->spu+(p->spu[0]==4?256*((c+i)/4):0), scaled);
             }
         }
     }

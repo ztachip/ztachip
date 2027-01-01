@@ -2,7 +2,7 @@
 """YOLOv10n identity, head contract and read support for the original ZUF."""
 from pathlib import Path
 import struct
-from cnn_format import CONV, OP, TENSOR, PARAM_START, read_graph, write_graph, zuf
+from cnn_format import CONV, OP, TENSOR, PARAM_START, SCHEMA, read_graph, write_graph, zuf
 
 VERSION = 3  # Old packed Y10N.ZTA file and original yolo.schema only
 HEADER = struct.Struct('<4s15I')
@@ -33,6 +33,10 @@ def read(path):
     legacy = ('yolo.schema', VERSION, 'yolo.input_size', 'yolo.heads')
     side, heads, tensors, ops, params = read_graph(
         data, entries, legacy=legacy if 'yolo.schema' in entries else None)
+    # Keep the adapter as strict as GraphNodeYolo::Configure. The shared
+    # reader also knows the channel operators and packing in schema 2.
+    if 'yolo.schema' not in entries and struct.unpack('<I', entries['cnn.schema'].payload(data))[0] != SCHEMA:
+        raise ValueError('Expected YOLOv10n CNN schema 1')
     check(side, heads, tensors, ops)
     return side, tensors, ops, params
 

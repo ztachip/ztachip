@@ -150,8 +150,13 @@ static char *parse(char *line,
    }
 
    //
-   // Check the termination condition
+   // Commas between commands stay visible to processLine. An ellipsis
+   // keeps the legacy continuation across separate C statements.
    // 
+   if(*line==',') {
+      end = END_CONT;
+      return line;
+   }
    if(*line==';' || *line==0)
       end = END_DONE; // This command terminates a sequence of commands or this is a single command sequence
    else if(*line=='.')
@@ -173,6 +178,7 @@ static std::string fpuOperation(uint32_t opcode)
    std::string op;
    switch (opcode & ~(FPU_EXE_FLOOR | FPU_EXE_ABS))
    {
+      case FPU_EXE_PROGRAM_SPU: op = "FPU_EXE_PROGRAM_SPU"; break;
       case FPU_EXE_MAC:        op = "FPU_EXE_MAC"; break;
       case FPU_EXE_GROUP_MAX:  op = "FPU_EXE_GROUP_MAX"; break;
       case FPU_EXE_RECIPROCAL: op = "FPU_EXE_RECIPROCAL"; break;
@@ -191,15 +197,18 @@ static std::string fpuOperation(uint32_t opcode)
    return (opcode & (FPU_EXE_FLOOR | FPU_EXE_ABS)) ? "(" + op + ")" : op;
 }
 
-static void genEXE(FILE *out, uint32_t opcode, char end, char *repeat)
+static void genEXE(FILE *out, uint32_t opcode, char end, char *repeat, int map=-1)
 {
    const std::string op = fpuOperation(opcode);
    assert(end == END_DONE || end == END_CONT);
-   std::string value = repeat ? std::string("((") + repeat + ") << 1)" : "";
+   // Keep a large or negative repeat expression from setting a map tag.
+   std::string value = repeat ? std::string("(((uint32_t)(") + repeat + ") & 0xffffu) << 1)" : "";
    if (end == END_DONE)
       value += repeat ? " | 1" : "1";
    else if (!repeat)
       value = "0";
+   if (map >= 0)
+      value += " | FPU_EXE_REMAP(" + std::to_string(map) + ")";
    cMcore::emit(out, "ZTAM_GREG(%s, REG_FPU_EXE, 0) = %s;  /* %s */", op.c_str(), value.c_str(),
                 end == END_DONE ? "End sequence" : "Continue sequence");
    if (end == END_DONE)
@@ -381,7 +390,7 @@ static int scan_mac(
    std::vector<std::string> &parmsteps,
    std::vector<std::string> &types,
    std::vector<bool> &isPointers,
-   char end)
+   char end, int map)
 {
    uint32_t _attr=0;
    int i;
@@ -410,6 +419,13 @@ static int scan_mac(
          genCount(out, vector, parms[i]);
       } else {
          if(strcasecmp(names[i].c_str(),"y")==0) {
+            if (map>=0) {
+               if (!isPointers[i] || strcasecmp(types[i].c_str(),"int8"))
+                  error(cMcore::M_currLine,"Mapped MAC needs y=(int8 *) at a two-byte aligned address");
+               // Round exactly as an INT16 MAC. EXE selects the SPU and
+               // the packed byte writeback after the conversion.
+               types[i]="int16";
+            }
             _attr = FPU_SET_P_A;
             y_valid = true;
          }
@@ -438,7 +454,7 @@ static int scan_mac(
       error(cMcore::M_currLine, "Missing parameter");
    if(!c_valid && !x1_valid && !x2_valid)
       error(cMcore::M_currLine, "Missing parameter");
-   genEXE(out,FPU_EXE_MAC+postProc,end,repeat);
+   genEXE(out,FPU_EXE_MAC+postProc,end,repeat,map);
    return 0;
 }
 
@@ -756,13 +772,42 @@ char *cMcore::scan_fpu(FILE *out, char *line) {
    std::vector<bool> isPointers;
    char end;
 
+   // The map belongs to this EXE word only. Do not retain parser state
+   // across a comma, a legacy continuation, or a change of HART.
+   int map=-1;
+   line=skipWS(line);
+   if (!strncasecmp(line,TOKEN_REMAP,strlen(TOKEN_REMAP))) {
+      line=skipWS(line+strlen(TOKEN_REMAP));
+      if (*line!='(') error(M_currLine,"Expected REMAP(0..3)");
+      line=skipWS(line+1);
+      if (*line<'0' || *line>'3') error(M_currLine,"Expected a fixed map ID from 0 to 3");
+      map=*line-'0';
+      line=skipWS(line+1);
+      if (*line!=')') error(M_currLine,"Expected a single map ID");
+      line=skipWS(line+1);
+   }
    line = parse(line,end,opcode,names,parms,parmsteps,types,isPointers);
+   if (map>=0 && strcasecmp(opcode.c_str(),"FPU.V.MAC"))
+      error(M_currLine,"REMAP requires FPU.V.MAC");
+   if (!strcasecmp(opcode.c_str(),"FPU.PROGRAM_SPU")) {
+      // Use the scalar X reader for raw pairs of signed halfwords.
+      // No destination register, arithmetic or implicit default values.
+      if (end!=END_DONE || !M_beginBlock || names.size()!=2 ||
+          strcasecmp(names[0].c_str(),"src") || strcasecmp(names[1].c_str(),"maps") ||
+          !parmsteps[0].empty() || !parmsteps[1].empty())
+         error(M_currLine,"Expected standalone FPU.PROGRAM_SPU(src=address,maps=count)");
+      genCount(out,false,"(" + parms[1] + ")*SPU_SIZE");
+      std::string word="int32";
+      genParm(out,FPU_SET_P_X,word,parms[0],parmsteps[0],true);
+      genEXE(out,FPU_EXE_PROGRAM_SPU,end,nullptr);
+      return line;
+   }
    if(strcasestr(opcode.c_str(),TOKEN_FPU_FMA)) {
       if(scan_fma(out,opcode,names,parms,parmsteps,types,isPointers,end) != 0)
          return 0;
    }
    else if(strcasestr(opcode.c_str(),TOKEN_FPU_MAC)) {
-      if(scan_mac(out,opcode,names,parms,parmsteps,types,isPointers,end) != 0)
+      if(scan_mac(out,opcode,names,parms,parmsteps,types,isPointers,end,map) != 0)
          return 0;
    }
    else if(strcasestr(opcode.c_str(),TOKEN_FPU_EXP)) {

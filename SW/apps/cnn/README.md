@@ -3,8 +3,10 @@
 [GraphNodeCNN](cnn.cpp) loads a named CNN graph, validates shapes and live
 ranges, prepares SPU tables, packs a planar RGB frame and schedules slices.
 It uses the C++ reference functions on PC and the same graph with accelerated
-kernels on Gen1. The only production model adapter is [YOLOv10n](yolo.cpp).
-Keep one source and header pair per graph node. The base class lives in
+kernels on Gen1. The [YOLOv10n detector](yolo.cpp) and
+[MobileNetV3-Small classifier](classification.cpp) use the same scheduler,
+profiler and kernel dispatcher. Keep one source and header pair per graph
+node. The base class lives in
 [cnn.h](cnn.h) and [cnn.cpp](cnn.cpp). The detector, its partial self-attention
 operator and box decoder live in [yolo.h](yolo.h) and [yolo.cpp](yolo.cpp).
 The separate legacy NN application is unchanged.
@@ -18,6 +20,59 @@ checks the live outputs in `Configure`, implements any custom operators in
 kernels under `kernel_cnn_yolo_*` and reusable ones under `kernel_cnn_*`.
 See [the independent two-layer check](test/pc/cnn_check.cpp) for a small
 example that links without the detector or LLM implementation.
+
+## MobileNetV3-Small camera demo
+
+In **ZTA Control → Model** select **mobilenetv3**, check **Copy to TFTP**
+for the FPGA and click **Generate**. The [classifier walkthrough](../../models/mobilenetv3/README.md)
+covers the regular bare-metal demo and serial output. The
+[implementation notes](../../models/mobilenetv3/DEVELOPMENT.md) trace
+one frame from the converter through the paired kernel files. Run the
+reference checks from the repository root.
+
+```sh
+make -C SW/models/mobilenetv3 check
+ZTA_MOBILENET_FIRST=1 make run TARGET=pc-sim MODE=bare-metal
+```
+
+The full-screen C++ demo crops a 420 × 420 square from the center of a
+640 × 480 frame and resizes it to 224 × 224. The graph packs three RGB
+planes with separate SPU normalization maps. Its single live output is a
+1 × 1 × 1000 INT8 tensor. The decoder reads labels from the same
+`MOBILENETV3.ZUF` and shows five scores. To run directly on Gen1, use
+`-DZTA_MOBILENET_FIRST` and optionally `-DZTA_CNN_PROFILE`. Both models
+share [profile.cpp](profile.cpp). The old `-DZTA_YOLO_PROFILE` switch
+also enables the shared profiler.
+
+The original [Gen1 camera profile](gen1-224-board.csv) contains all 79 measured
+operations, their shapes and corresponding planar simulation times.
+See [timing scopes and totals](OPTIMIZATION.md#gen1-camera-measurement)
+before comparing a layer, a classifier or the full camera loop.
+
+The four-core [RGB and 16-input pointwise schedule](OPTIMIZATION.md#four-core-rgb-and-short-pointwise-convolutions)
+reduced the camera-input HW-sim replay from 37.44 to 34.09 ms.
+With [FPU maps](OPTIMIZATION.md#fpu-maps-on-gen1) the same frame takes
+[32.462 ms](../../models/mobilenetv3/DEVELOPMENT.md#four-core-regression-record)
+including the crop, resize and top-five decoding. Measure the initial
+TFTP transfer, live capture and display separately.
+
+The [earlier planar RTL profile](gen1-224-fast-sim.csv) and
+[before and after timings](OPTIMIZATION.md#earlier-camera-and-classifier-optimizations)
+use the same weights. The hardware preview exchanges detached RGB buffers,
+which delays the displayed image by one capture interval. The
+`-DZTA_CNN_COPY_DISPLAY` switch restores the original copy path.
+
+The [eight-core simulation](OPTIMIZATION.md#four-and-eight-pcores-at-125-mhz)
+uses the same ZUF and a separately built simulator. For each profile,
+divide by the peak of the selected array and sum times before computing
+the rate. Use [the DP measurements](OPTIMIZATION.md#keeping-the-dp-supplied-with-commands)
+to distinguish software waits from an empty queue during a running task.
+
+The [optimization notes](OPTIMIZATION.md) explain the change of thread
+assignment on 1 × 1 maps, the four SPU tables for the first convolution
+and the uneven HART regression. Keep shape rules in [cnn.h](kernels/cnn.h)
+and the matching packer in [quant.py](../../models/tools/cnn/quant.py).
+Model-specific channel order and calibration belong in the adapter.
 
 ## YOLOv10n camera demo
 
@@ -65,9 +120,9 @@ its filter transfers before hart 0 starts the shared program.
 
 The first resident MAC starts a new sum. Subsequent blocks keep it live.
 Each MAC leaves a copy of its accumulator halves in x[0] and x[1].
-Only the final copy goes to SCRATCH through PACK32. The previous tile
-uses x[2] so that the SPU store cannot overwrite that copy. The FPU
-processes up to 512 results per tile while PCORE starts the next one.
+Only the final copy goes to SCRATCH through PACK32. The FPU maps
+the previous tile to signed bytes while PCORE starts the next one.
+Store those bytes before reusing the result buffer.
 The 32-channel streaming fallback clears the sum once per tile.
 
 The activation buffer remains NHWC INT8. On little-endian Gen1 a 16-bit
@@ -78,17 +133,22 @@ signed byte and B1 the high signed byte. Each input channel still takes
 one MAC. Both bytes of a padding word carry the input zero point.
 
 For the RGB input, two stride-two outputs share a row in a five-row strip.
-One pair of RGB pixels occupies three INT16 words. MCORE reads the previous
-pair for the left tap and the current pair for the center and right taps.
-Each read uses a four-word slot. Layer 000 can still cross a 4 KiB AXI
-boundary. Use the strict check on the compact standalone suite.
+One pair of RGB pixels occupies three INT16 words. The old three-word
+transfer could straddle a 4 KiB AXI boundary. MCORE reads only words 1
+and 2 of the previous pair as halfwords for the left tap, then groups
+the current pairs into aligned spans for the center and right taps.
+The PCORE addressing and the filter layout stay the same. Use strict AXI
+checks on both standalone fixtures and the classifier replay.
 
 Both harts prepare transfer templates before hart 0 loads the program and
 SPU table. Each hart has private PCORE registers and half the scratch space.
 Harts alternate 32-channel output groups when the groups divide evenly.
 On 3×3 layers with uneven groups they split the rows at a tile boundary. After each MAC launch
-the other hart queues its next transfer. The FPU scales the previous tile
-while PCORE accumulates the next tile. MCORE writes the result through SPU.
+the other hart queues its next transfer. On all 28 dense detector 3×3
+layers, the FPU applies scale, bias and REMAP(0) while PCORE accumulates
+the next tile. Store the mapped bytes directly from SCRATCH. The classifier
+RGB stem keeps its four maps in one batch. The four packed depthwise
+layers retain their PCORE path. See the [storage and scheduling notes](OPTIMIZATION.md#register-and-memory-lifetimes).
 
 At 320×320, 40-wide maps pair two 4×4 tiles horizontally. The 20-wide maps
 pair vertically and use four rows for the final submission. On 10×10 maps
@@ -99,7 +159,7 @@ and 16-channel inputs keep all nine filter taps resident per group. Wider
 inputs stream blocks of up to 64 channels. The v3 model layout is unchanged.
 
 The depthwise kernels load a tile including its halo once per channel
-group and keep all taps in PCORE. Both kernels share the FPU batch size
+group and keep all taps in PCORE. On four cores both kernels issue FPU batches
 of up to 1,024 INT32 sums and overlap that work with the next tile.
 The same signed INT8 tensors, SPU tables and version 3 filters work for
 both layouts without a second weight or activation buffer.
@@ -108,11 +168,21 @@ both layouts without a second weight or activation buffer.
   output, or side 10 with stride two, use the packed 4×4 path. B0/B1
   split each adjacent channel pair. The SPU maps the FPU results as they
   enter PCORE. Rejoin the bytes in PCORE for a full 128-bit store.
-- Other layers, including the 80-channel tail and 7×7, assign two pixels
-  to each thread and eight independent channels to each PCORE. The normal
-  tile is 8×4. For 10×10 maps, two stacked 5×3 planes use 15 threads.
-  The 16th computes a duplicate and the store skips it. All 49 taps of
-  the 7×7 filter stay resident. The SPU maps results on the output store.
+- Other layers assign eight channels per group. Use two pixels per
+  thread except for 5×5 stride two, where one pixel keeps the halo
+  within the shared register file. The default tile is 8×4 for pairs
+  and 4×4 for singles. For 10×10 outputs from a 3×3 or 7×7 filter,
+  two stacked 5×3 planes use 15 threads. The 16th repeats a pixel and
+  the store skips it. The SPU maps results on the output store.
+- On four PCOREs the unpacked path alternates HARTs and uses spare cores
+  for other rows on short channel groups. For 3×3 and 5×5 layers whose
+  output width divides into sevens but leaves an eight-column tail,
+  14 threads cover 7×4, 7×2 or 14×2 tiles. The MAC program exports
+  its own accumulators. A separate shared plane holds the previous tile
+  for SPU writeback. Check the lifetime of the input halo and the two
+  `LATEST` conditions before moving either transfer. See the
+  [four-core measurements and scheduling rules](OPTIMIZATION.md#four-core-depthwise-scheduling)
+  for the timing, register layout and data hazards.
 
 Depthwise graph steps cover at most 40 output rows in camera mode. This
 gives one call per layer at 320. The standalone suite also exercises
@@ -176,10 +246,14 @@ build/yolo-pc/yolo_check SW/models/yolov10/generated/YOLOV10.ZUF SW/sim_pc/camer
 make verify TEST_KERNEL=cnn DDR='--profile gen1 --strict-axi'
 ```
 
-The regular module has ten small convolution fixtures. It checks every requested output
+The regular module now includes the full tensor dimensions in the
+320×320 detector and 224×224 classifier, without downloading weights.
+[Run both model replays](OPTIMIZATION.md#reproduce-the-tensor-checks)
+to compare every layer with its own trained coefficients and input.
+The regular module also has ten small convolution fixtures. It checks every requested output
 byte and a guard region against a NumPy oracle in original filter order.
 It covers RGB padding, a partial pixel tile, row continuation, dense 1×1
-and 3×3, 3×3 and 7×7 depthwise, both strides, a 512-channel reduction, SiLU
+and 3×3, depthwise filters of size 3×3, 5×5 and 7×7, both strides, a 512-channel reduction, SiLU
 and linear heads. An additional attention case covers all 100 queries of both
 heads. It checks all 12,800 values exactly against an analytic result
 and gives the final four keys a different score and value. An equal-score

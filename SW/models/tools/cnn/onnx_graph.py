@@ -11,7 +11,8 @@ import onnx
 from onnx import numpy_helper as nh
 import onnxruntime as ort
 from PIL import Image
-from quant import pack
+from quant import pack, RELU, HARD_SWISH, HARD_SIGMOID
+from cnn_format import AVERAGE, GATE
 from cnn_format import CONV, SLICE, CONCAT, ADD, POOL, UP, PARAM_START, align, workspace
 
 
@@ -23,6 +24,14 @@ def lower(graph, start=0, stop=None):
     nodes = graph.node
     stop = len(nodes) if stop is None else stop
     constants = {t.name: t for t in graph.initializer}
+    # Only fuse an activation when the raw linear result is private.
+    uses = {}
+    for node in nodes:
+        for key in node.input:
+            uses[key] = uses.get(key, 0) + 1
+    for value in graph.output:
+        uses[value.name] = uses.get(value.name, 0) + 1
+    activations = {'Relu': RELU, 'HardSwish': HARD_SWISH, 'HardSigmoid': HARD_SIGMOID}
     i = start
     while i < stop:
         n = nodes[i]
@@ -38,10 +47,30 @@ def lower(graph, start=0, stop=None):
                 sig, mul = nodes[i+1], nodes[i+2]
                 if (sig.domain not in ('', 'ai.onnx') or mul.domain not in ('', 'ai.onnx') or
                         sig.input[0] != n.output[0] or mul.op_type != 'Mul' or
+                        uses[n.output[0]] != 2 or uses[sig.output[0]] != 1 or
                         set(mul.input) != {n.output[0], sig.output[0]}):
                     raise ValueError(f'Invalid SiLU at node {i}')
-            yield CONV, nodes[end].output[0], [n.input[0]], i, int(silu)
+            act = int(silu)
+            if i+1 < stop and nodes[i+1].op_type in activations:
+                f = nodes[i+1]
+                if (f.domain not in ('', 'ai.onnx') or list(f.input) != [n.output[0]] or
+                        uses[n.output[0]] != 1):
+                    raise ValueError(f'Activation is not a private Conv output at {i}')
+                act = activations[f.op_type]
+                if act == HARD_SIGMOID:
+                    # ONNX defaults to 0.2. The fused SPU table uses 1/6.
+                    p = {a.name: a.f for a in f.attribute}
+                    if not (abs(p.get('alpha', .2)-1/6) < 1e-7 and p.get('beta', .5) == .5):
+                        raise ValueError(f'Unsupported HardSigmoid at {i+1}')
+                end += 1
+            yield CONV, nodes[end].output[0], [n.input[0]], i, act
             i = end
+        elif n.op_type == 'GlobalAveragePool':
+            yield AVERAGE, n.output[0], [n.input[0]], i, 0
+        elif n.op_type == 'Mul':
+            # Resolve operand order after shape inference. Only a single
+            # per-channel vector broadcast over a square map is legal.
+            yield GATE, n.output[0], list(n.input), i, 0
         elif n.op_type == 'Split':
             if len(n.output) != 2 or attrs.get('axis', 0) != 1:
                 raise ValueError(error)
@@ -87,7 +116,7 @@ def resize_rgb(image, size):
     return rgb.resize((size, size), Image.Resampling.BILINEAR)
 
 
-def calibrate(model, names, images, size):
+def calibrate(model, names, images, size, preprocess=None):
     """Collect min/max on fused outputs so every stored tensor has one INT8 scale.
 
     Include real zero in each range. The padding code must describe real zero
@@ -111,8 +140,11 @@ def calibrate(model, names, images, size):
     ranges = {}
     for path in images:
         with Image.open(path) as img:
-            rgb = resize_rgb(img, size)
-        x = np.asarray(rgb, np.float32).transpose(2, 0, 1)[None] / 255.
+            if preprocess is None:
+                rgb = resize_rgb(img, size)
+                x = np.asarray(rgb, np.float32).transpose(2, 0, 1)[None] / 255.
+            else:
+                x = preprocess(img)
         for key, a in zip(names, session.run(None, {input_name: x})):
             low, high = ranges.get(key, (0., 0.))
             ranges[key] = min(low, float(a.min())), max(high, float(a.max()))
@@ -128,7 +160,7 @@ def calibrate(model, names, images, size):
     return meta
 
 
-def compile_model(model, size, images, instructions, outputs):
+def compile_model(model, size, images, instructions, outputs, *, rgb=None, stem_scales=None):
     """Freeze all packing, offsets, activation tables and tensor lifetimes offline.
 
     Return arguments for the CNN graph writer. A change to the field order must
@@ -138,11 +170,43 @@ def compile_model(model, size, images, instructions, outputs):
     params = {v.name: nh.to_array(v) for v in g.initializer}
     if len(set(names)) != len(names):
         raise ValueError('Each lowered operation must produce a unique tensor')
-    meta = calibrate(model, names, images, size)
+    extended = rgb is not None
+    meta = calibrate(model, names, images, size, rgb[0] if extended else None)
+    if extended:
+        # The channel maps produce signed codes in a common real range.
+        # Spatial padding must use its zero point, even at the RGB border.
+        meta[g.input[0].name][3:] = rgb[1:3]
+        for kind, out, inputs, index, arg in instructions:
+            if kind == CONV and arg == HARD_SIGMOID:
+                # HardSigmoid represents the full closed interval [0,1].
+                # Rounding near 1 must preserve an exact identity gate.
+                meta[out][3:] = [-128, 1/255.]
+    if stem_scales is not None:
+        # A common zero code keeps DW padding exact. Scale differences
+        # disappear into the next per-channel multiplier without a DDR pass.
+        # The scalar descriptor describes the largest group.
+        stem = names[0]
+        if (not extended or len(instructions)<2 or stem in outputs or
+                instructions[0][0]!=CONV or instructions[1][0]!=CONV or
+                meta[stem][:2] != [size//2,16] or
+                instructions[1][2]!=[stem] or sum(stem in x[2] for x in instructions)!=1):
+            raise ValueError('Expected a private 16-channel stem')
+        zero, group_scales = stem_scales
+        group_scales = np.asarray(group_scales, dtype=np.float64)
+        if (not -128 <= zero <= 127 or group_scales.shape != (4,) or
+                not np.isfinite(group_scales).all() or not (group_scales > 0).all()):
+            raise ValueError('Expected four finite positive stem scales and one INT8 zero')
+        meta[stem][3:] = [zero, float(group_scales.max())]
     ts = list(meta.values())
     ids = {key: i for i, key in enumerate(meta)}
     heads = [ids[name] for name in outputs]
     payload = bytearray(PARAM_START)
+
+    if extended:
+        maps = rgb[3].tobytes()
+        if len(maps) != 1538:
+            raise ValueError('Expected three input streams')
+        payload[:len(maps)] = maps
 
     def store(data, boundary):
         """Align the parameter relative to its page-aligned record before appending."""
@@ -159,8 +223,13 @@ def compile_model(model, size, images, instructions, outputs):
         src = [ids[x] for x in inputs]
         h, c = meta[out][:2]
         shapes = [meta[x][:2] for x in inputs]
-        if ((kind == SLICE and (c%8 or shapes != [[h, 2*c]])) or
-                (kind == ADD and (h*h*c%128 or shapes != [[h,c], [h,c]])) or
+        if kind == GATE and shapes == [[1,c],[h,c]]:
+            shapes.reverse()
+            src.reverse()
+        if ((kind == AVERAGE and (not extended or h != 1 or c%8 or shapes[0][1] != c)) or
+                (kind == GATE and (not extended or c%8 or shapes != [[h,c],[1,c]])) or
+                (kind == SLICE and (c%8 or shapes != [[h, 2*c]])) or
+                (kind == ADD and (h*h*c%8 or shapes != [[h,c], [h,c]])) or
                 (kind == POOL and (c != 128 or shapes != [[h,c]])) or
                 (kind == CONCAT and (any(a != h or b%8 for a, b in shapes) or
                                      sum(b for _, b in shapes) != c)) or
@@ -180,15 +249,35 @@ def compile_model(model, size, images, instructions, outputs):
             if not ((groups == 1 or groups == ci == co) and
                     a.get('pads', [0]*4) == [k//2]*4 and a.get('strides', [1,1]) == [st]*2 and
                     h*st == shapes[0][0] and st in (1,2) and
-                    ((groups == 1 and (k == 3 or (k == 1 and st == 1 and ci%16 == 0))) or
-                     (groups > 1 and (k == 3 or (k == 7 and st == 1)))) and
+                    ((groups == 1 and (k == 3 or (k == 1 and st == 1 and ci%(8 if extended else 16) == 0))) or
+                     (groups > 1 and (k in (3,5) or (k == 7 and st == 1)))) and
                     a.get('dilations', [1,1]) == [1,1] and w.shape == (co, ci//groups, k, k)):
                 raise ValueError(f'Unsupported Conv geometry at {out}')
             op[6:9] = [k, st, int(groups > 1)]
-            values = pack(w, b, sx, zx, sy, zy, groups > 1, bool(arg), stride=st)
+            values = pack(w, b, sx, zx, sy, zy, groups > 1, arg, stride=st,
+                          extended=extended, vector=extended and k == 1 and h == 1)
+            if stem_scales is not None and not ops:
+                # A four-stream bundle still fits wholly in a 4 KiB page.
+                # Each quarter of the output uses its own FPU input step.
+                bundle = [np.array([4], dtype='<i2')]
+                for j, step in enumerate(group_scales):
+                    block = slice(j*4,j*4+4)
+                    part = pack(w, b, sx, zx, step, zy, False, arg, stride=st)
+                    values[1][block] = part[1][block]
+                    values[2][block] = part[2][block]
+                    bundle.append(part[3][1:])
+                values = (*values[:3],np.concatenate(bundle),values[4])
+            if stem_scales is not None and inputs == [stem]:
+                if groups != ci or ci != co:
+                    raise ValueError('Grouped activation must feed depthwise')
+                # Fold the real input scale into the per-channel filter
+                # scale before subtracting the quantized zero-point bias.
+                sw = np.maximum(np.abs(w).max(axis=(1,2,3)),1.e-12)/127.
+                sw = sw*np.repeat(group_scales,4)/sx
+                values = pack(values[4], b, sx, zx, sy, zy, True, arg, sw=sw, stride=st)
             # Keep the 514-byte stream table together. A core group
             # loads up to 128 bytes of scale or bias on Gen1.
-            op[13] = store(values[3], 1024)
+            op[13] = store(values[3], 4096 if values[3][0]>1 else 1024)
             op[11] = store(values[1], 128)
             op[12] = store(values[2], 128)
             op[10] = store(values[0], 512)

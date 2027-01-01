@@ -42,4 +42,7 @@ module sim_top (
     stop_here = 0;
     for (int i=0; i<8; i++) if (bp_enable[i] && pc==bp_addr[i]) stop_here = 1;
   end
+`ifdef ZTA_CHECK_FPU
+  `include "fpu_check.svh"
+`endif
 endmodule

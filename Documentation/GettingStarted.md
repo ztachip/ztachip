@@ -249,6 +249,10 @@ TFTP (Trivial File Transfer Protocol) lets the board download model files from y
 <img src="images/arty/model.png" width="320" data-focus="45 80" alt="ZTA Control on the Model tab with All models selected, Copy to TFTP checked, a server folder and the Generate button.">
 </div>
 
+For the classifier alone, select **mobilenetv3**. The board reads
+`MOBILENETV3.ZUF` over TFTP on entering the MobileNetV3 view after YOLO.
+See the [camera and model walkthrough](../SW/models/mobilenetv3/README.md).
+
 <a id="port-a-model-with-ai"></a>
 
 <div class="check">
@@ -323,7 +327,7 @@ An AI coding agent can port your model to ZTACHIP and write efficient, hardware-
 </div>
 
 <div class="action">
-<div><strong>3. Try the individual views</strong> Press and release any user button to cycle through object detection, edges, corners, optical flow and VLM Chatbot. Each visit to the chatbot tries to load its models again. If loading succeeds, press once more to return to Multitask.</div>
+<div><strong>3. Try the individual views</strong> Press and release any user button to cycle through object detection, image classification, edges, corners, optical flow and VLM Chatbot. The classifier shows five ImageNet predictions when <code>MOBILENETV3.ZUF</code> is available. Each visit to the chatbot tries to load its models again. If loading succeeds, press once more to return to Multitask.</div>
 <img src="images/arty/buttons.png" width="96" alt="Arty user buttons">
 </div>
 
@@ -543,7 +547,7 @@ The [hardware abstraction layer (HAL)](../SW/hal/hal.h#L56-L69) lets the demo us
 | `F2` | Switches between `camera.bmp` and `camera2.bmp` in `SW/sim_pc`. The cat on the left moves six pixels. |
 | `Esc` | Closes the simulator and ends the run. |
 
-**Try the motion detector.** From the four views, press `F1` four times, pausing after each press. You’ll see object detection, edges, corners and finally the motion detection view. Now tap `F2`. A colored outline of the moving cat flashes briefly, then the screen goes black. Each tap of `F2` repeats the effect.
+**Try the motion detector.** From the four views, press `F1` until you see motion detection. With both CNN models installed, five presses take you through detection, classification, edges, corners and motion. A missing model can cause a view to be skipped. Now tap `F2`. A colored outline of the moving cat flashes briefly, then the screen goes black. Each tap of `F2` repeats the effect.
 
 <div class="photo instruction">
 <img src="images/arty/pc-motion.png" width="480" data-focus="28 48" alt="Motion detection immediately after F2. Colored streaks trace the cat on the left while the stationary cat on the right stays black.">

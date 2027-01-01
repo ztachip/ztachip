@@ -11,8 +11,17 @@ allowed = re.compile(r"(?:cell_\d+|falu_vector|timer|ztachip_\w+|soc_base)$")
 assign = re.compile(r"^  assign (\w+) = (.+);$", re.M)
 pair = re.compile(r"^  assign (\w+) = (\w+);\n  assign \1 = (\w+);$", re.M)
 
+# With eight PCOREs, core.vhd generates two four-PCORE cells. The
+# nine fields of the shared read port in cell.vhd are Z when the cell
+# is not selected. Resolve only the paired cell outputs here. A blanket
+# exception for core would hide a new multiple driver elsewhere.
+cells = re.compile(r"^  assign (\w+) = (gen_cell_n1_cell_i_n\d+);\n"
+                   r"  assign \1 = (gen_cell_n2_cell_i_n\d+);$", re.M)
+
 def convert(module):
     name = module.split()[0]
+    if name == "core":
+        module = cells.sub(r"  assign \1 = \2 | \3;", module)
     if allowed.fullmatch(name):
         module = pair.sub(r"  assign \1 = \2 | \3;", module)
     names = [signal for signal, _ in assign.findall(module)]

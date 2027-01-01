@@ -35,7 +35,10 @@ SECTIONS {
     PROVIDE (_stack_start = .);
   } > TCM 
 
-  .TCM_DATA (NOLOAD) :
+  /* A JTAG restart can leave TCM intact while a different program is
+     resident in the PCOREs. Load the initializer for last_image with
+     each ELF so the first kernel always uploads its program. */
+  .TCM_DATA :
   {
     . = ALIGN(4);
     *(.tcm_data)
@@ -65,6 +68,10 @@ SECTIONS {
   /* Align the pointwise payload after its two-byte length header as well. */
   .point_code (ALIGN(4096) + 14) : SUBALIGN(2) {
     *point.m.o(.data.zta_pcore_img)
+  } > RAM
+
+  .channel_code (ALIGN(4096) + 14) : SUBALIGN(2) {
+    *channel.m.o(.data.zta_pcore_img)
   } > RAM
 
   .depth_pair_code (ALIGN(4096) + 14) : SUBALIGN(2) {

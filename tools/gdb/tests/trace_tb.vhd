@@ -14,6 +14,8 @@ architecture test of trace_tb is
     signal din, dout, gen1, gen2, event, injected : word := (others=>'0');
     signal v1, v2, ev, inject : std_logic := '0';
     signal completed : dp_counters_t(1 downto 0) := (others=>(others=>'0'));
+    signal pcompleted : dp_counters_t(1 downto 0) := (others=>(others=>'0'));
+    signal pending : std_logic;
     signal pbusy, fbusy, iv, ready : std_logic_vector(1 downto 0) := "00";
     signal ins, pre : dp_instruction_t;
     signal stall_task : std_logic := '0';
@@ -42,9 +44,9 @@ begin
         bus_writedata_in=>wdata, bus_readdata_out=>rdata, bus_readdatavalid_out=>bvalid,
         bus_writewait_out=>blocked, ready_in=>ready, instruction_valid_out=>iv,
         instruction_out=>ins, pre_instruction_out=>pre,
-        pcore_sink_counter_in=>(others=>(others=>'0')), sram_sink_counter_in=>completed,
+        pcore_sink_counter_in=>pcompleted, sram_sink_counter_in=>completed,
         ddr_sink_counter_in=>(others=>'0'), task_busy_in=>pbusy, task_ready_in=>not stall_task,
-        task_out=>launch, task_vm_out=>vm, log1_in=>event, log1_valid_in=>ev,
+        task_out=>launch, task_pending_out=>pending, task_vm_out=>vm, log1_in=>event, log1_valid_in=>ev,
         log2_in=>gen2, log2_valid_in=>v2,
         pcore_read_pending_p0_in=>"000", sram_read_pending_p0_in=>"000", ddr_read_pending_p0_in=>"000",
         pcore_read_pending_p1_in=>"000", sram_read_pending_p1_in=>"000", ddr_read_pending_p1_in=>"000",
@@ -316,6 +318,35 @@ begin
         verify_snapshot(127);
         get(14,2,flags); verify_snapshot(128);
         report "PASS reset capture, AXI, 16-bit IDs, launch, bypass, PRINT, no FIFO alarms, concurrent wraps, repeat reads and clear";
+
+        -- Queue EXEC behind an eight-element DDR -> PCORE transfer. Drive
+        -- the acceptance counter as the top level does, with EXEC already
+        -- waiting. Check both the scatter hazard and ordinary launch latency.
+        for i in 0 to 1 loop
+            for sc in 0 to 1 loop
+                rst <= '0'; pcompleted <= (others=>(others=>'0')); tick(4);
+                rst <= '1'; tick(10);
+                if i=1 then put(9,0); end if;
+                -- Destination stride in elements, count minus one, burst limit, total.
+                put(8,1+7*sc,8); put(8,7,5); put(8,7,12); put(8,8,26);
+                put(8,16#fc07f#+sc*2**10,19); tick(4); -- PCORE, scatter bit 10
+                put(8,1,8); put(8,16#fd07d#,19); tick(4); -- contiguous DDR
+                run(1); run(4);
+                wait until falling_edge(clk) and pending='1';
+                tick(8);
+                assert pending='1' and launch='0' report "EXEC before acceptance" severity failure;
+                pcompleted(i) <= to_unsigned(8,dp_counter_t'length);
+                for n in 1 to 2+2*sc loop
+                    assert launch='0' report "EXEC before register write is safe" severity failure;
+                    tick;
+                end loop;
+                assert launch='1' and ((i=0 and vm='0') or (i=1 and vm='1'))
+                    report "Late EXEC or wrong VM" severity failure;
+                tick;
+                assert launch='0' and pending='0' report "Repeated EXEC" severity failure;
+            end loop;
+        end loop;
+        report "PASS PCORE launch after plain and scatter writes on both VMs";
         std.env.finish;
     end process;
 end;

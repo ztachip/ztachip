@@ -16,6 +16,23 @@
 // limitations under the License.
 //------------------------------------------------------------------------------
 
+// Color conversion, layout changes and RGB strip transfers. color.p
+// owns the pixel arithmetic. This file owns the byte addresses, clipping
+// and channel order. For the generic camera crop, keep the original row
+// pitch even when only the middle square is selected. Plane offsets in
+// the destination depend on the output canvas, not the cropped width.
+//
+// The optimized classifier usually splits RGB in resize.m. The separate
+// color path remains the reference for unsupported crop geometry. A
+// preview label uses kernel_rgb16_strip to gather glyphs through SCRATCH
+// without launching color.p. Keep the gather and drain barriers because
+// a following strip can reuse exactly the same storage.
+//
+// The color regression after depthwise convolution was sensitive to
+// the last SCATTER writes reaching PCORE before EXEC. That dependency
+// belongs to dp_fetch.vhd. Delaying this kernel with unrelated work can
+// hide the failure. Preserve the CNN followed by color test sequence.
+
 #include <stdbool.h>
 #include "../../../base/ztalib.h"
 #include "color.h"
@@ -383,6 +400,16 @@ static void copy(void *_p,int pid) {
    output2=output+w*h;
    output3=output+2*w*h;
 
+   // A centered crop of a 640-wide RGB camera can start at byte
+   // 330 of a row. Even an aligned frame then has a 192-byte tile
+   // crossing a 4 KiB AXI page. Split only the inner range into the
+   // widest common power-of-two spans. The outer ranges still clip
+   // the last tile against the image. Include the plane offset on
+   // output because all three channels share the same descriptor.
+   int inAlign=input|src_w|x_off|step_x;
+   int inSpan=inAlign&-inAlign;
+   int outAlign=output|dx2|x2_off|step2_x|(w*h);
+   int outSpan=outAlign&-outAlign;
    for(y=0,y2=y2_off;
        y < dy;
        y+=step_y,y2+=step2_y) {
@@ -391,7 +418,7 @@ static void copy(void *_p,int pid) {
          x += step_x,x2+=step2_x) {
          if(src_channel_fmt==kChannelFmtInterleave) {
             if(clip) {
-               > DTYPE(UINT8) CONCURRENT FOR(X=0:PCORE_DY-1) FOR(K=0:VECTOR_WIDTH-1) FOR(JJ=0:PCORE_DX-1) PCORE(PCORE_DY,PCORE_DX)[X][JJ].copy::in(RGB2RGB_BUF_SIZE/ZZZ,ZZZ,8)[:][:][K] <= DTYPE(UINT8)MEM(input,src_h,src_w)[y+y_off:y+y_off+step_y-1][x+x_off:x+x_off+step_x-1];
+               > DTYPE(UINT8) CONCURRENT FOR(X=0:PCORE_DY-1) FOR(K=0:VECTOR_WIDTH-1) FOR(JJ=0:PCORE_DX-1) PCORE(PCORE_DY,PCORE_DX)[X][JJ].copy::in(RGB2RGB_BUF_SIZE/ZZZ,ZZZ,8)[:][:][K] <= DTYPE(UINT8)MEM(input,src_h,src_w/inSpan,inSpan)[y+y_off:y+y_off+step_y-1][(x+x_off)/inSpan:(x+x_off+step_x)/inSpan-1][:];
             } else {
                > DTYPE(UINT8) CONCURRENT FOR(K=0:VECTOR_WIDTH-1) FOR(JJ=0:NUM_PCORE-1) PCORE(NUM_PCORE)[JJ].copy::in(RGB2RGB_BUF_SIZE/ZZZ,ZZZ,8)[:][:][K] <= DTYPE(UINT8)MEM(input,src_h,src_w)[y+y_off][x+x_off:x+x_off+step_x-1];
             }
@@ -431,14 +458,14 @@ static void copy(void *_p,int pid) {
             }
          } else {
             if(clip) {
-               > DTYPE(UINT8)MEM(output,dy2,dx2)[y2:y2+step2_y-1][x2:x2+step2_x-1] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(X=0:PCORE_DY-1) FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:PCORE_DX-1) PCORE(PCORE_DY,PCORE_DX)[X][JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[0][:][:][L];
+               > DTYPE(UINT8)MEM(output,dy2,dx2/outSpan,outSpan)[y2:y2+step2_y-1][x2/outSpan:(x2+step2_x)/outSpan-1][:] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(X=0:PCORE_DY-1) FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:PCORE_DX-1) PCORE(PCORE_DY,PCORE_DX)[X][JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[0][:][:][L];
             } else {
                > DTYPE(UINT8)MEM(output,dy2,dx2)[y2][x2:x2+step2_x-1] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:NUM_PCORE-1) PCORE(NUM_PCORE)[JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[0][:][:][L];
             }
             if(dst_channel_fmt!=kChannelFmtSingle) {
                if(clip) {
-                  > DTYPE(UINT8)MEM(output2,dy2,dx2)[y2:y2+step2_y-1][x2:x2+step2_x-1] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(X=0:PCORE_DY-1) FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:PCORE_DX-1) PCORE(PCORE_DY,PCORE_DX)[X][JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[1][:][:][L];
-                  > DTYPE(UINT8)MEM(output3,dy2,dx2)[y2:y2+step2_y-1][x2:x2+step2_x-1] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(X=0:PCORE_DY-1) FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:PCORE_DX-1) PCORE(PCORE_DY,PCORE_DX)[X][JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[2][:][:][L];
+                  > DTYPE(UINT8)MEM(output2,dy2,dx2/outSpan,outSpan)[y2:y2+step2_y-1][x2/outSpan:(x2+step2_x)/outSpan-1][:] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(X=0:PCORE_DY-1) FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:PCORE_DX-1) PCORE(PCORE_DY,PCORE_DX)[X][JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[1][:][:][L];
+                  > DTYPE(UINT8)MEM(output3,dy2,dx2/outSpan,outSpan)[y2:y2+step2_y-1][x2/outSpan:(x2+step2_x)/outSpan-1][:] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(X=0:PCORE_DY-1) FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:PCORE_DX-1) PCORE(PCORE_DY,PCORE_DX)[X][JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[2][:][:][L];
                } else {
                   > DTYPE(UINT8)MEM(output2,dy2,dx2)[y2][x2:x2+step2_x-1] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:NUM_PCORE-1) PCORE(NUM_PCORE)[JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[1][:][:][L];
                   > DTYPE(UINT8)MEM(output3,dy2,dx2)[y2][x2:x2+step2_x-1] <= REMAP(equalize) DTYPE(UINT8) CONCURRENT FOR(L=0:VECTOR_WIDTH-1) FOR(JJ=0:NUM_PCORE-1) PCORE(NUM_PCORE)[JJ].copy::out(3,RGB2RGB_BUF_SIZE/(3*ZZZ),ZZZ,8)[2][:][:][L];
@@ -523,6 +550,43 @@ void kernel_copy_exe(
    req.equalize=_equalize;
    ztaDualHartExecute(copy,&req);
    ztaJobDone(_req_id);
+}
+
+// Copy 16x16 RGB tiles in arbitrary order from an atlas. This is a
+// two-dimensional gather, with no arithmetic or program load on PCORE.
+// At 125 MHz the old five-label preview spent about 5.2 ms in two
+// video updates even after removing the full camera copy. Per-row
+// memcpy on RV32 made 16 small copies per character per update.
+//
+// Submit one strided read per tile into [row][tile][byte], then drain
+// a whole strip. A 16-tile batch uses 12288 bytes. The address list
+// is consumed here by the submitter, so it may be local to the caller.
+// Only the actual pixels must outlive submission. A partial batch has
+// a smaller scratch pitch. Never write padding over the next pixel.
+// Use the largest power of two dividing each base, pitch and 48-byte
+// row. A tile or the destination may begin eight bytes before a page.
+// Guard SRAM against earlier graph jobs, then fence gather and drain.
+void kernel_rgb16_strip(unsigned int job,const unsigned int *tiles,int count,
+                        int srcPitch,unsigned int dst,int dstPitch) {
+   _Static_assert(16*16*48<=SRAM_SIZE,"RGB tiles exceed scratch memory");
+   int mask=dst|dstPitch|48;
+   int outSpan=mask&-mask;
+   > BARRIER;
+   for(int first=0;first<count;first+=16) {
+      int n=count-first;
+      if(n>16) n=16;
+      for(int i=0;i<n;i++) {
+         unsigned int src=tiles[first+i];
+         int bits=src|srcPitch|48;
+         int span=bits&-bits;
+         > DTYPE(UINT8)SCRATCH(0,16,n,48)[:][i][:] <= DTYPE(UINT8)MEM(src,16,srcPitch/span,span)[:][0:48/span-1][:];
+      }
+      > BARRIER;
+      > DTYPE(UINT8)MEM(dst,16,dstPitch/outSpan,outSpan)[:][0:n*48/outSpan-1][:] <= DTYPE(UINT8)SCRATCH(0,16,n,48)[:][:][:];
+      > BARRIER;
+      dst+=48*n;
+   }
+   ztaJobDone(job);
 }
 
 // YUYV conversion writes a tightly packed w by h crop at the output

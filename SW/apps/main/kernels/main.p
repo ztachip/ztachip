@@ -16,11 +16,11 @@
 // limitations under the License.
 //------------------------------------------------------------------------------
 
-#include "../../../base/zta.h"
+// The common setup in main.m issues transfers and program commands.
+// It runs no arithmetic on PCORE. The build pairs every .m with a .p
+// image, so this placeholder has no role in programming either SPU.
 
-// Current main module has no assiated pcore
-// Create a dummy one anyway since the build now expects a pcore
-// image for each mcore image
+#include "../../../base/zta.h"
 
 _kernel_ void main::dummy(int16 x)
 {

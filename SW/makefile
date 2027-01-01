@@ -50,6 +50,7 @@ APP_SRCS = base/newlib.c \
 	$(CNN_NODES) \
 	apps/cnn/kernels/cnn.m.c \
 	apps/cnn/kernels/point.m.c \
+	apps/cnn/kernels/channel.m.c \
 	apps/cnn/kernels/cnn_dw.m.c \
 	apps/cnn/kernels/yolo_psa.m.c \
 	apps/cnn/kernels/cnn_dwp.m.c \
@@ -244,8 +245,8 @@ $(OBJDIR)/libzta.a: $(OBJS) | $(OBJDIR)
 	rm -f $@
 	$(RISCV_AR) rcs $@ $^
 
-$(OBJDIR)/%.elf: $(OBJS) $(MAIN_OBJ) $(ENTRY_SUPPORT) $(REF_LIB) | $(OBJDIR)
-	$(RISCV_CC) $(CFLAGS) -o $@ $(filter-out $(REF_LIB),$^) $(LINK_START) $(LDFLAGS) $(LIBSINC) $(LIBS) $(LINK_END)
+$(OBJDIR)/%.elf: $(OBJS) $(MAIN_OBJ) $(ENTRY_SUPPORT) $(REF_LIB) $(LDSCRIPT) | $(OBJDIR)
+	$(RISCV_CC) $(CFLAGS) -o $@ $(filter-out $(REF_LIB) $(LDSCRIPT),$^) $(LINK_START) $(LDFLAGS) $(LIBSINC) $(LIBS) $(LINK_END)
 
 %.hex: %.elf
 	$(RISCV_OBJCOPY) -O ihex $^ $@

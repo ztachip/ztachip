@@ -36,6 +36,12 @@ ENTITY falu_vector IS
         SIGNAL clock_in             : IN STD_LOGIC;
         SIGNAL reset_in             : IN STD_LOGIC;
 
+        -- The scalar loader broadcasts the existing slope/intercept pair
+        -- to all lanes. Configuration has a registered write in stream.
+        SIGNAL spu_we_in            : IN STD_LOGIC;
+        SIGNAL spu_addr_in          : IN STD_LOGIC_VECTOR(stream_lookup_depth_c-1 DOWNTO 0);
+        SIGNAL spu_data_in          : IN STD_LOGIC_VECTOR(2*register_width_c-1 DOWNTO 0);
+
         SIGNAL step_in              : IN unsigned(sram_depth_c-1 DOWNTO 0);
         SIGNAL opcode_in            : IN fpu_opcode_t;
         SIGNAL input_ena_in         : IN STD_LOGIC;
@@ -101,7 +107,36 @@ SIGNAL max:fp32_t;
 SIGNAL C2:fp32s_t(fpu_gen_max_c-1 downto 0);
 SIGNAL step:unsigned(sram_depth_c-1 DOWNTO 0);
 SIGNAL C:fp32_t;
+-- Internally, even tags preserve the existing 2 and 4 byte formats.
+-- An odd MAC tag carries {map[1:0],1}. It travels in the same flops
+-- as the result's precision, including bubbles between valid outputs.
+-- Never take the ID from the command currently at the FIFO head.
+SIGNAL result_tag_d:unsigned(2 downto 0);
+TYPE stream_values_t IS ARRAY(natural range <>) OF STD_LOGIC_VECTOR(register_width_c-1 DOWNTO 0);
+SIGNAL mapped:stream_values_t(fpu_gen_max_c-1 DOWNTO 0);
 BEGIN
+
+-- stream reads the segment, registers its coefficients, multiplies
+-- and interpolates in parallel with the existing reduction/bypass path.
+-- Delaying only mapped results would let a following unmodified MAC
+-- overtake them and would misalign both last and byte enables.
+ASSERT AGGREGATE_LATENCY=4 REPORT "Check stream and bypass alignment" SEVERITY failure;
+ASSERT register_width_c=16 REPORT "SPU configuration requires two 16-bit words" SEVERITY failure;
+output_precision_out <= "001" when result_tag_d(0)='1' else result_tag_d;
+
+GEN_MAP: FOR I IN 0 to fpu_gen_max_c-1 GENERATE
+    lane_map: stream
+        PORT MAP (
+            clock_in=>clock_in, reset_in=>reset_in,
+            stream_id_in=>output_precision(2 downto 1),
+            -- Identical to a PCORE reload. Round to INT16 before
+            -- stream applies its signed 12-bit input saturation.
+            stream_input_in=>output(I)(31 downto 16),
+            stream_output_out=>mapped(I),
+            config_in=>spu_we_in, config_reg_in=>spu_addr_in,
+            config_data_in=>spu_data_in
+        );
+END GENERATE GEN_MAP;
 
 output_opcode_out <= output_opcode_delay;
 
@@ -302,7 +337,7 @@ delay8_i:delayi
         clock_in=>clock_in,
         reset_in=>reset_in,
         in_in=>output_precision,
-        out_out=>output_precision_out,
+        out_out=>result_tag_d,
         enable_in=>'1'
     );
 
@@ -385,12 +420,16 @@ max_i:fpmax
         y_out=>max
     );
 
-process(reduce_select_delay,sum,max,output_delay)
+process(reduce_select_delay,sum,max,output_delay,result_tag_d,mapped)
 begin
     if reduce_select_delay(0)='1' then
         output_out <= (others=>sum);
     elsif reduce_select_delay(1)='1' then
         output_out <= (others=>max);
+    elsif result_tag_d(0)='1' then
+        for i in 0 to fpu_gen_max_c-1 loop
+            output_out(i) <= x"000000" & mapped(i)(7 downto 0);
+        end loop;
     else
         output_out <= output_delay;
     end if;

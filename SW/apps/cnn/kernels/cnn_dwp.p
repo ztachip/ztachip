@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-// One thread produces a pixel, with two independent channel sums per lane.
-// One 4x4 output tile plus halo needs at most a 10x10 input (7x7 filter).
+// Packed depthwise workers for cnn_dwp.m. One thread owns a pixel of
+// a 4x4 tile. Each lane owns two adjacent channels. B0 and B1 select
+// different channels here, so keep two independent sums. The input tile
+// has up to 10x10 locations including the halo. Stride advances window
+// origins, while adjacent taps remain one input sample apart.
+//
+// The temporary coefficients in w must be expanded before the filters
+// replace them. finish exports both sums for PACK32. MCORE reloads the
+// two mapped values into x before pack joins their low bytes. Preserve
+// the unsigned low byte when forming the final 16-bit word.
+
 _share vint16 dw::w[49];
 _share vint16 dw::tile[100];
 vint16 dw::x[4];

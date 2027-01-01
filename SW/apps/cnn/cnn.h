@@ -14,6 +14,13 @@ struct CnnProfile;
 
 namespace cnn { struct Model; struct Op; }
 
+#ifdef ZTA_VERILATOR
+// Time2Get is stubbed in the standalone HAL. The simulated SoC still
+// implements the cycle counter. Read the same register for layer and
+// whole-graph timing. Do not change the public HAL capability flags.
+inline uint32_t cnnRtlTicks() { return *(volatile const uint32_t *)0xc0040004u; }
+#endif
+
 // One graph node owns a complete offline-compiled CNN. The parent graph
 // can yield between slices while the input and output tensors stay live.
 // Model adapters supply the expected identity and interpret declared outputs.
@@ -29,6 +36,8 @@ public:
     int Size() const;
 #ifdef ZTA_CNN_PROFILE
     CnnProfile &Profile();
+    void PrintProfile(unsigned frame,unsigned width,unsigned height,
+                      uint32_t screenMs,uint32_t previousMs,unsigned crop=0,int boxes=-1) const;
 #endif
 protected:
     // ReadMetadata binds the input and live output indices. Configure runs
@@ -69,7 +78,11 @@ struct CnnProfile {
 // SW/models/tools/cnn/cnn_format.py writes little-endian records. Only
 // Tensor and Op map directly to file bytes. Config is a validated view.
 namespace cnn {
-enum Kind { Conv=1, Slice, Concat, Add, Pool, Upsample };
+// Leave 7 and 8 to old detector files. Test explicit kinds instead of
+// using the highest opcode as the boundary between shared and private.
+enum Kind { Conv=1, Slice, Concat, Add, Pool, Upsample, Average=9, Gate=10 };
+inline bool channelOp(unsigned k) { return k==Average || k==Gate; }
+inline bool custom(unsigned k) { return k>Upsample && !channelOp(k); }
 // 1088 bytes of the first page hold the RGB pack and saturation tables.
 // Put one 16-byte coefficient slot per op in the rest of that page.
 constexpr unsigned MaxOps=(4096-1088)/sizeof(CnnAdd);
@@ -93,6 +106,9 @@ static_assert(sizeof(Tensor)==20 && sizeof(Op)==56, "CNN ZUF record layout");
 struct Model {
     ZUF file;
     Config config={};
+    bool extended=false;
+    CnnChannel *channel=nullptr; // compact, only allocated for Average/Gate
+    uint8_t channelId[MaxOps]={};
     const Tensor *t=nullptr;
     const Op *ops=nullptr;
     const uint8_t *data=nullptr; // immutable graph.parameters

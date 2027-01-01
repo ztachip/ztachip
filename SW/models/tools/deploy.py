@@ -11,7 +11,7 @@ MODELS = Path(__file__).resolve().parents[1]
 EMBEDDED = MODELS.parent / 'fs' / 'models'
 
 
-def collect(models):
+def collect(models, *, embed=False):
     # Use exact names, never a *.ZUF glob. A folder may also contain a PC
     # layout, experiments or components left over from an older exporter.
     files = {}
@@ -22,6 +22,15 @@ def collect(models):
                 or key.endswith('_PC') or model in ('tools', 'tool')
                 or not (folder / 'Makefile').is_file()):
             raise ValueError(f'Invalid model folder: {model}')
+        # Keep TFTP-only models out of the staging area. An explicit
+        # request should explain the correct command. When deploying
+        # all models, still stage the other eligible files.
+        if embed and (folder / 'TFTP_ONLY').is_file():
+            if len(models) == 1:
+                raise ValueError(f'{key}.ZUF is served over TFTP. Use make -C SW/models '
+                                 f'build tftp MODEL={model} TFTP_DIR=/path/to/tftp')
+            print(f'Skipping {key}.ZUF (TFTP only)')
+            continue
         if key in files:
             raise ValueError(f'Conflicting model IDs: {files[key].parent.parent.name} and {model}')
         generated = Path(os.environ.get('OUT_DIR') or folder / 'generated')
@@ -60,7 +69,7 @@ if __name__ == '__main__':
             parser.error('Set TFTP_DIR to the folder served by your TFTP server.')
         dest = Path(root).expanduser()
     try:
-        deploy(collect(args.models), dest)
+        deploy(collect(args.models, embed=args.action == 'embed'), dest)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     if args.action == 'embed':

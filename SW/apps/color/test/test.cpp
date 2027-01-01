@@ -458,7 +458,31 @@ int test_yuyv_to_bgr() {
    return 0;
 }
 
+// One full batch and a tail. Source and destination have different
+// pitches. Both cross a page on the first scan line. Compare the
+// complete rows so a rounded-up store into the margin also fails.
+static void testStrip() {
+   constexpr int pitch=768, width=960, count=19;
+   alignas(4096) static uint8_t atlas[4096+16*pitch],out[4096+16*width];
+   uint8_t *base=atlas+4096-8,*row=out+4096-8;
+   for(int i=0;i<16*pitch;i++) base[i]=(uint8_t)(i*13+i/pitch);
+   memset(row-8,0xa5,16*width+16);
+   unsigned int tiles[count];
+   for(int k=0;k<count;k++) tiles[k]=(uintptr_t)(base+48*((k*7+3)%16));
+   FLUSH_DATA_CACHE();
+   kernel_rgb16_strip(ztaGetNextJobId(0),tiles,count,pitch,(uintptr_t)row,width);
+   while(!ztaIsJobQueueDone(0)) {}
+   FLUSH_DATA_CACHE();
+   for(int i=-8;i<16*width+8;i++) {
+      int x=i%width,y=i/width;
+      uint8_t expected=(i<0 || y>=16 || x>=count*48)?0xa5:
+         base[y*pitch+48*((x/48*7+3)%16)+x%48];
+      if(row[i]!=expected) test_fail(46000000+i,expected,row[i]);
+   }
+}
+
 void run_color() {
+   testStrip();
    test_yuyv_to_bgr();
    test_color();
 }

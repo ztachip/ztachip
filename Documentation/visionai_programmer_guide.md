@@ -37,6 +37,7 @@
   - [3.11 GraphNodeYolo](#311-graphnodeyolo)
   - [3.12 NeuralNet](#312-neuralnet)
   - [3.13 TfliteNn](#313-tflitenn)
+  - [3.14 GraphNodeClassification](#314-graphnodeclassification)
 - [4. Model files](#4-model-files)
   - [4.1 Choose the model files](#41-choose-the-model-files)
   - [4.2 Create a YOLOv10n model](#42-create-a-yolov10n-model)
@@ -1044,6 +1045,49 @@ ZtaStatus Unload();
 | `Create()` | Status of recording the filename and tensor bindings. The graph reads the file during verification. |
 | `Verify()`, `Unload()` | Status of loading or releasing the model. |
 
+### 3.14 GraphNodeClassification
+
+[GraphNodeClassification](../SW/apps/cnn/classification.h) classifies
+one image with MobileNetV3-Small. The C++ node takes a planar RGB UINT8
+tensor with shape `[3,224,224]`. It normalizes the input while packing it.
+Pass the original bytes without applying a second mean or scale.
+
+Build with `make -C SW/models/mobilenetv3 check`. The [camera demo](../SW/src/vision_ai.cpp)
+feeds the classifier from a centered crop. Here `frame` is a 640 × 480
+interleaved RGB UINT8 camera tensor. The crop side is 480 × 224 / 256.
+Add the producer of each tensor before its consumer.
+
+```cpp
+GraphNodeColorAndReshape crop;
+GraphNodeResize resize;
+GraphNodeClassification classifier;
+TENSOR square, input;
+Graph graph;
+if (crop.Create(&frame, &square, TensorObjTypeRGB, TensorFormatSplit,
+                TensorDataTypeUint8, 110, 30, 420, 420) != ZtaStatusOk)
+    return ZtaStatusFail;
+if (resize.Create(&square, &input, 224, 224) != ZtaStatusOk) return ZtaStatusFail;
+if (classifier.Create(&input, "MOBILENETV3") != ZtaStatusOk) return ZtaStatusFail;
+graph.Add(&crop);
+graph.Add(&resize);
+graph.Add(&classifier);
+if (graph.Verify() != ZtaStatusOk) return ZtaStatusFail;
+
+// Repeat for each new camera frame.
+if (graph.Prepare() != ZtaStatusOk) return ZtaStatusFail;
+if (graph.RunUntilCompletion() != ZtaStatusOk) return ZtaStatusFail;
+for (int rank = 0; rank < classifier.TopK; ++rank) {
+    const auto &p = classifier.Result(rank);
+    printf("%d  %s  %d%%\n", p.id, p.label, int(p.score * 100 + 0.5f));
+}
+```
+
+`Result(0)` is the winner. Ranks 0 through 4 return a zero-based class ID,
+a borrowed label string and a probability normalized over all 1,000 classes.
+Copy the label before releasing the model. For live video use the bounded
+`Run(1)` loop in the demo so display work can continue between submissions.
+See the [ONNX conversion and replay instructions](../SW/models/mobilenetv3/README.md).
+
 <a id="4-ai-stack"></a>
 <a id="4-ai-models-and-deployment"></a>
 
@@ -1053,12 +1097,13 @@ ZtaStatus Unload();
 
 Each ZUF contains a model’s settings and weights. The installer prepares the converters. Use [ZTA Control → Model](GettingStarted.md#model-tab) to generate all models or select one from the list. **Terminal** reports progress and the final result.
 
-| Demo | Folder in `SW/models` | C++ and MicroPython ID | PC Sim file | FPGA file |
+| Demo | Folder in `SW/models` | Model ID | PC Sim file | FPGA file |
 | --- | --- | --- | --- | --- |
+| Image classification (C++) | [mobilenetv3](../SW/models/mobilenetv3/README.md) | `MOBILENETV3` | `MOBILENETV3.ZUF` | `MOBILENETV3.ZUF` |
 | Object detection | [yolov10](#42-create-a-yolov10n-model) | `YOLOV10` | `YOLOV10.ZUF` | `YOLOV10.ZUF` |
 | Text and visual chat | [smolVLM2](#43-create-smolvlm2-models) | `SMOLVLM2` | `SMOLVLM2_PC.ZUF` | `SMOLVLM2.ZUF` |
 
-**Build from a terminal.** Run these commands to generate both models for both platforms.
+**Build from a terminal.** Run these commands to generate all models for both platforms.
 
 ```sh
 cd ~/ztachip/SW/models
@@ -1073,7 +1118,7 @@ make all
 make tftp MODEL=all TFTP_DIR="/path/to/tftp"
 ```
 
-Use `make list-models` to see the exact folder names. For just one model, use `make MODEL=yolov10` or `make MODEL=smolVLM2`. Use the same `MODEL` value when copying. Pass the uppercase ID alone to the node.
+Use `make list-models` to see the exact folder names. For just one model, use `make MODEL=mobilenetv3`, `make MODEL=yolov10` or `make MODEL=smolVLM2`. Use the same `MODEL` value when copying. Pass the uppercase ID alone to the node.
 
 ### 4.2 Create a YOLOv10n model
 

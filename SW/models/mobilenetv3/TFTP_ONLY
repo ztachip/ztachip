@@ -1,0 +1,3 @@
+The FPGA camera demo requests MOBILENETV3.ZUF from the TFTP server.
+Keep the generated file on the host. The presence of this file prevents
+both staging in SW/fs/models and linking an older staged copy into the ELF.

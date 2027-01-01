@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
-// Build the standalone suite with make build TARGET=fpga TEST_KERNEL=cnn.
-// The compiler pairs point.p with point.m and embeds point.p.img in the ELF.
-// One thread computes one pixel. A core shares w across its 16 threads.
-// Each of eight lanes owns a different output channel and a private sum.
-// One packed word has two consecutive signed channels in both operands.
-// B0 and B1 each issue a MAC. Packing frees storage without changing the
-// number of products. Copy the halves to x after its last input use to save
-// a finish launch. Each later block updates sum before replacing that copy.
-// Board times below are complete Gen1 320 layers, including transfers.
+// Pointwise workers for point.m. A thread owns one spatial location,
+// or two adjacent locations in pair16. Each of eight lanes accumulates
+// a different output channel. Six private input vectors can hold 96
+// signed bytes. Each packed halfword supplies two products via separate
+// B0 and B1 instructions. The 128 shared weight vectors serve all threads.
+//
+// Dense entries start a reduction. Continuation blocks add to the live
+// INT32 sum. If every block streams, point.m clears the sum explicitly.
+// Writing its halves back to x is safe only after the last read of that
+// block. The next block can refill x without clearing sum. For pair16,
+// both pixels must be complete and ordered low, high, low, high. A
+// padded 8-channel input does not have the stride of a real 16-channel
+// pixel. Its partner could be another row or outside the slice.
+//
+// The 320 timings below include the surrounding detector transfers.
+
 _share vint16 point::w[128];
-vint16 point::x[6];
+vint16 point::x[7];
+vint32 point::next;
 vint32 point::sum;
 
 // The 160-input standalone case exercises this path. No board layer used it.
@@ -17,6 +25,46 @@ vint32 point::sum;
 _kernel_ void point::clear() {
     _VMASK = -1;
     sum = 0;
+}
+
+// A short reduction has no third input register. The streamed entries leave
+// sum live across all calls, just like stream32. Zero-padded weights
+// discard the unused eight inputs when the logical width is 8 mod 16.
+_kernel_ void point::dense16() {
+    int j;
+    sum=0;
+#pragma unroll
+    for(j=0;j<8;j++) {
+        sum+=B0(w[j])*B0(x[0][j]);
+        sum+=B1(w[j])*B1(x[0][j]);
+    }
+    x[0]=ACC_LO(sum);
+    x[1]=ACC_HI(sum);
+}
+
+_kernel_ void point::stream16() {
+    int j;
+#pragma unroll
+    for(j=0;j<8;j++) {
+        sum+=B0(w[j])*B0(x[0][j]);
+        sum+=B1(w[j])*B1(x[0][j]);
+    }
+    x[0]=ACC_LO(sum);
+    x[1]=ACC_HI(sum);
+}
+
+_kernel_ void point::stream48() {
+    int i,j;
+#pragma unroll
+    for(i=0;i<3;i++) {
+#pragma unroll
+        for(j=0;j<8;j++) {
+            sum+=B0(w[8*i+j])*B0(x[i][j]);
+            sum+=B1(w[8*i+j])*B1(x[i][j]);
+        }
+    }
+    x[0]=ACC_LO(sum);
+    x[1]=ACC_HI(sum);
 }
 
 // Layer 002, 80x80x32 to 80x80x32, 2231 us.
@@ -196,4 +244,28 @@ _kernel_ void point::expand() {
     x[1]=w[1];
     x[2]=w[2];
     x[3]=w[3];
+}
+
+// Two consecutive NHWC pixels, one set of 16-channel filters. Each
+// iteration consumes the same packed pair in two independent sums.
+// Keep both activation vectors live through j=7, then overwrite them.
+// The four result vectors match the low/high layout consumed by PACK32.
+// This halves input and output command counts on full tiles and gives
+// the issuing CPU more time per launch. It still computes every product.
+// For an odd pixel count, only the final store suppresses the padded lane.
+_kernel_ void point::pair16() {
+    int j;
+    sum=0;
+    next=0;
+#pragma unroll
+    for(j=0;j<8;j++) {
+        sum+=B0(w[j])*B0(x[0][j]);
+        sum+=B1(w[j])*B1(x[0][j]);
+        next+=B0(w[j])*B0(x[1][j]);
+        next+=B1(w[j])*B1(x[1][j]);
+    }
+    x[0]=ACC_LO(sum);
+    x[1]=ACC_HI(sum);
+    x[2]=ACC_LO(next);
+    x[3]=ACC_HI(next);
 }

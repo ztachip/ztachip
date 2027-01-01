@@ -40,6 +40,7 @@
 #include "../apps/gaussian/gaussian.h"
 #include "../apps/equalize/equalize.h"
 #include "../apps/cnn/yolo.h"
+#include "../apps/cnn/classification.h"
 #include "model_error.h"
 #include "../apps/llm/llm.h"
 #include "../apps/llm/vision_encoder.h"
@@ -49,6 +50,7 @@
 // Input from webcam are processed by ztachip
 // Show the following vision applications
 //    - Object detection using YOLOv10n
+//    - Image classification using MobileNetV3-Small
 //    - Edge detection
 //    - Harris-Corner feature extraction
 //    - Optical flow
@@ -86,6 +88,7 @@ typedef struct {
 typedef enum
 {
   TestCaseObjectDetection=0,
+  TestCaseClassification,
   TestCaseEdgeDetection,
   TestCaseHarrisCorner,
   TestCaseOpticalFlow,
@@ -96,6 +99,7 @@ typedef enum
 
 static const char *testcase_label[TestCaseMax]= {
    "YOLOv10n",
+   "MobileNetV3",
    "EdgeDetect",
    "PointOfInterest",
    "MotionDectect",
@@ -464,23 +468,23 @@ static const char *chatbot() {
    }
 }
 
-#ifdef ZTA_YOLO_PROFILE
-// Wrap only the detector's two input nodes. The tiled view shares its
+#ifdef ZTA_CNN_PROFILE
+// Wrap only the two CNN input nodes. The tiled view shares its
 // color conversion with the display graph, which is accounted for separately.
 class TimedInput : public GraphNode {
     GraphNode &node;
-    GraphNodeYolo &detector;
+    GraphNodeCNN &network;
     unsigned slot;
 public:
     // Wrap the existing node so a profile does not allocate another input image.
-    TimedInput(GraphNode &n,GraphNodeYolo &d,unsigned id):node(n),detector(d),slot(id) {}
+    TimedInput(GraphNode &n,GraphNodeCNN &d,unsigned id):node(n),network(d),slot(id) {}
     // Keep tensor validation with the underlying color or resize operation.
     ZtaStatus Verify() override { return node.Verify(); }
     // Gen1 320 board frame 2 measured 5095 us for color and 4690 us for resize.
     // Charge polling gaps separately so they cannot inflate the input timings.
     ZtaStatus Execute(int queue,int stepMode) override {
-        auto &p=detector.Profile();
-        p.mark(YoloProfile::Other);
+        auto &p=network.Profile();
+        p.mark(CnnProfile::Other);
         ZtaStatus rc=node.Execute(queue,stepMode);
         if(rc==ZtaStatusOk) p.complete(slot,queue);
         return rc;
@@ -511,10 +515,25 @@ static int vision(TestCase testcase) {
    GraphNodeHarris nodeHarris;
    GraphNodeOpticalFlow nodeOpticalFlow;
    GraphNodeYolo detector;
-#ifdef ZTA_YOLO_PROFILE
-   TimedInput profileColor(nodeInput,detector,YoloProfile::Color);
-   TimedInput profileResize(nodeResizeNN,detector,YoloProfile::Resize);
-   YoloProfile *profile=nullptr;
+   GraphNodeClassification classifier;
+   const bool classify=testcase==TestCaseClassification;
+#if defined(ZTA_FPGA) && !defined(ZTA_CNN_COPY_DISPLAY)
+   // Full-frame RGB24 only. Keep a build-time A/B switch for the
+   // original camera copy and for boards with different video timing.
+   const bool direct=classify;
+#else
+   const bool direct=false;
+#endif
+   const bool useCNN=classify || testcase==TestCaseObjectDetection || testcase==TestCaseAll;
+   GraphNodeCNN &network=classify?static_cast<GraphNodeCNN&>(classifier):detector;
+   // The ImageNet evaluation crop covers 224/256 of the short side.
+   // Crop the original frame before resizing once. Keeping a second
+   // 256-pixel intermediate would waste one complete DDR round trip.
+   const int crop=classify?(WEBCAM_HEIGHT<WEBCAM_WIDTH?WEBCAM_HEIGHT:WEBCAM_WIDTH)*7/8:0;
+#ifdef ZTA_CNN_PROFILE
+   TimedInput profileColor(nodeInput,network,CnnProfile::Color);
+   TimedInput profileResize(nodeResizeNN,network,CnnProfile::Resize);
+   CnnProfile *profile=nullptr;
    unsigned completed=0;
 #endif
    TENSOR tensorInput;
@@ -605,21 +624,15 @@ static int vision(TestCase testcase) {
       graph.Add(&nodeHarris);
       graph.Add(&nodeOutput);
       graph.Verify();
-   } else if(testcase==TestCaseObjectDetection) {
-      // Both detection views use the same independent inference graph.
-      rc=nodeInput.Create(&tensorInput,&tensor[1],TensorObjTypeRGB,TensorFormatSplit,TensorDataTypeUint8);
-      assert(rc==ZtaStatusOk);
-#ifdef ZTA_YOLO_PROFILE
-      graphNN.Add(&profileColor);
-#else
-      graphNN.Add(&nodeInput);
-#endif
-
-      // Graph to show background camera capture when doing object detection
-      rc=nodeOutput.Create(&tensorInput,&tensorOutput,TensorObjTypeRGB,TensorFormatInterleaved,TensorDataTypeUint8);
-      assert(rc==ZtaStatusOk);
-      graph.Add(&nodeOutput);
-      graph.Verify();
+   } else if(testcase==TestCaseObjectDetection || classify) {
+      // The detector and the portable path use a separate display
+      // graph. The classifier can adopt a detached RGB frame directly.
+      if(!direct) {
+         rc=nodeOutput.Create(&tensorInput,&tensorOutput,TensorObjTypeRGB,TensorFormatInterleaved,TensorDataTypeUint8);
+         assert(rc==ZtaStatusOk);
+         graph.Add(&nodeOutput);
+         if(graph.Verify()!=ZtaStatusOk) return 1;
+      }
    } else if(testcase==TestCaseAll) {
       int w=WEBCAM_WIDTH/2;
       int h=WEBCAM_HEIGHT/2;
@@ -689,24 +702,48 @@ static int vision(TestCase testcase) {
       graph.Add(&nodeOutputs[3]);
       if(graph.Verify()!=ZtaStatusOk) return 1;
    }
-   if(testcase==TestCaseObjectDetection || testcase==TestCaseAll) {
+   if(useCNN) {
       // In the tiled view graph already produces tensor[1]. The detector
       // takes its own resized copy for the duration of the inference.
-      const char *model="YOLOV10";
-      if(detector.Create(&detectionInput,model)!=ZtaStatusOk) {
+      // Pass the same ID that ZTA Control derives from the model folder.
+      // ZUF::Open appends .ZUF. On FPGA, MobileNetV3 comes from TFTP
+      // once on entry to this view. Keep the graph and its label storage
+      // alive across frames. PC Sim resolves the ID under generated/.
+      const char *model=classify?"MOBILENETV3":"YOLOV10";
+      rc=classify?classifier.Create(&detectionInput,model):detector.Create(&detectionInput,model);
+      if(rc!=ZtaStatusOk) {
          reportModelError(model,true);
          return 1;
       }
-      const int side=detector.Size();
-      if(nodeResizeNN.Create(&tensor[1],&detectionInput,side,side)!=ZtaStatusOk)
-         return 1;
-#ifdef ZTA_YOLO_PROFILE
-      profile=&detector.Profile();
+      const int side=network.Size();
+      // Defer input selection until the ZUF supplies its actual size.
+      // The fused worker reads interleaved rows without materializing
+      // the split crop. Unsupported geometries retain the original two
+      // nodes, as does the independent PC reference.
+      const int left=classify?(WEBCAM_WIDTH-crop)/2:0;
+      const int top=classify?(WEBCAM_HEIGHT-crop)/2:0;
+      if(!classify || !nodeResizeNN.CreateCropRGB(&tensorInput,&detectionInput,
+                                                  left,top,crop,crop,side,side)) {
+         if(testcase!=TestCaseAll) {
+            rc=nodeInput.Create(&tensorInput,&tensor[1],TensorObjTypeRGB,TensorFormatSplit,
+                                TensorDataTypeUint8,left,top,crop,crop);
+            if(rc!=ZtaStatusOk) return 1;
+#ifdef ZTA_CNN_PROFILE
+            graphNN.Add(&profileColor);
+#else
+            graphNN.Add(&nodeInput);
+#endif
+         }
+         if(nodeResizeNN.Create(&tensor[1],&detectionInput,side,side)!=ZtaStatusOk)
+            return 1;
+      }
+#ifdef ZTA_CNN_PROFILE
+      profile=&network.Profile();
       graphNN.Add(&profileResize);
 #else
       graphNN.Add(&nodeResizeNN);
 #endif
-      graphNN.Add(&detector);
+      graphNN.Add(&network);
       if(graphNN.Verify()!=ZtaStatusOk) return 1;
    }
    // Replace the temporary display buffers allocated by Verify().
@@ -714,7 +751,7 @@ static int vision(TestCase testcase) {
    if(testcase==TestCaseAll) {
       for(int i=0;i < MAX_OUTPUT;i++)
          tensorOutputs[i].Alias((ZTA_SHARED_MEM)displayBuffer);
-   } else {
+   } else if(!direct) {
       tensorOutput.Alias((ZTA_SHARED_MEM)displayBuffer);
    }
 
@@ -725,28 +762,38 @@ static int vision(TestCase testcase) {
       }
 
       if(CameraCaptureReady()) {
-#ifdef ZTA_YOLO_PROFILE
-         if(profile) profile->mark(YoloProfile::Other);
+#ifdef ZTA_CNN_PROFILE
+         if(profile) profile->mark(CnnProfile::Other);
 #endif
-         displayBuffer=DisplayGetBuffer();
-         // New capture available...
-         tensorInput.Alias((ZTA_SHARED_MEM)CameraGetCapture());
-         if(testcase==TestCaseAll) {
-            for(int i=0;i < MAX_OUTPUT;i++) {
-               tensorOutputs[i].Alias((ZTA_SHARED_MEM)displayBuffer);
+         // Keep exactly one raw frame on the back canvas. At the
+         // next ready event draw and present that frame, then acquire
+         // the new one. This costs one capture interval of preview
+         // latency but never feeds labels back into a center crop.
+         // The classifier can start on the latest clean frame as soon
+         // as it is idle, without waiting for another sensor edge.
+#ifdef ZTA_FPGA
+         if(direct && !haveFrame) {
+            tensorInput.Alias((ZTA_SHARED_MEM)DisplayTakeCapture());
+            haveFrame=true;
+            continue;
+         }
+#endif
+         if(!direct) {
+            displayBuffer=DisplayGetBuffer();
+            tensorInput.Alias((ZTA_SHARED_MEM)CameraGetCapture());
+            if(testcase==TestCaseAll) {
+               for(int i=0;i < MAX_OUTPUT;i++)
+                  tensorOutputs[i].Alias((ZTA_SHARED_MEM)displayBuffer);
+            } else {
+               tensorOutput.Alias((ZTA_SHARED_MEM)displayBuffer);
             }
-         } else {
-            tensorOutput.Alias((ZTA_SHARED_MEM)displayBuffer);
+            if(graph.Prepare()!=ZtaStatusOk || graph.RunUntilCompletion()!=ZtaStatusOk) {
+               graph.Abort();
+               graphNN.Abort();
+               return 1;
+            }
+            haveFrame=true;
          }
-
-         // Execute first graph to completion since these are fast tasks
-
-         if(graph.Prepare()!=ZtaStatusOk || graph.RunUntilCompletion()!=ZtaStatusOk) {
-            graph.Abort();
-            graphNN.Abort();
-            return 1;
-         }
-         haveFrame=true;
 
          FLUSH_DATA_CACHE();
          if(testcase==TestCaseHarrisCorner || testcase==TestCaseAll) {
@@ -794,27 +841,46 @@ static int vision(TestCase testcase) {
                GdiDrawText(buf,y,x);
             }
          }
-         // Only full-screen detection shows the last completed measurement.
+         // Direct preview leaves the display graph's job queue free.
+         // Submit label copies there. Its fence keeps the CNN scratch
+         // and the strip buffer from overlapping. Leave the portable
+         // and copied display paths on their original CPU drawing code.
+         const int textQueue=direct?graph.m_queue:-1;
+         if(classify && haveTiming) {
+            // Decode publishes the whole top five at frame completion.
+            // Label pointers stay valid until the graph releases its ZUF.
+            for(int rank=0;rank<classifier.TopK;rank++) {
+               const auto &r=classifier.Result(rank);
+               int pct=(int)(r.score*1000+.5f);
+               snprintf(buf,sizeof(buf),"%d  %d.%d%%  %s",rank+1,pct/10,pct%10,r.label);
+               buf[WEBCAM_WIDTH/ALPHABET_DIM-1]=0;
+               GdiDrawText(buf,(rank+2)*(ALPHABET_DIM+2),8,textQueue);
+            }
+         }
+         // Only the full-screen CNN views show a completed measurement.
          if(testcase==TestCaseAll)
             snprintf(buf,sizeof(buf),"%s",testcase_label[testcase]);
          else if(haveTiming)
-            snprintf(buf,sizeof(buf),"YOLOv10n %lu ms %s",(unsigned long)lastDetectionMs,progress_str[progress_cnt]);
+            snprintf(buf,sizeof(buf),"%s %lu ms %s",testcase_label[testcase],(unsigned long)lastDetectionMs,progress_str[progress_cnt]);
          else
             snprintf(buf,sizeof(buf),"%s %s",testcase_label[testcase],progress_str[progress_cnt]);
-         GdiDrawText(buf,0,WEBCAM_WIDTH-strlen(buf)*ALPHABET_DIM-8);
+         GdiDrawText(buf,0,WEBCAM_WIDTH-strlen(buf)*ALPHABET_DIM-8,textQueue);
          if(++progress_cnt>=NUM_PROGRESS)
             progress_cnt=0;
          // Update video memory
          DisplayUpdateBuffer();
-#ifdef ZTA_YOLO_PROFILE
-         if(profile) profile->mark(YoloProfile::Camera);
+#ifdef ZTA_FPGA
+         if(direct) tensorInput.Alias((ZTA_SHARED_MEM)DisplayTakeCapture());
+#endif
+#ifdef ZTA_CNN_PROFILE
+         if(profile) profile->mark(CnnProfile::Camera);
 #endif
       }
-      if(testcase==TestCaseObjectDetection || testcase==TestCaseAll) {
+      if(useCNN) {
          if(haveFrame && !graphNN.IsRunning()) {
             // Milliseconds, wrap-safe. Exclude model download. Include resize,
-            // accelerator waits and box decoding, even for zero detections.
-#ifdef ZTA_YOLO_PROFILE
+            // accelerator waits and decoding, even for zero detections.
+#ifdef ZTA_CNN_PROFILE
             // Let the first frame warm up. Sample frame two, then only on request.
             bool sample=completed==1;
             while(UartReadAvailable()) {
@@ -825,6 +891,17 @@ static int vision(TestCase testcase) {
 #endif
             detectionStart=TimeGet();
             if(graphNN.Prepare()!=ZtaStatusOk) return 1;
+            if(direct) {
+               // Only the first node reads the back canvas. A bounded
+               // Run submits that node. Drain its DMA before the loop
+               // may draw into the same memory. The rest of the graph
+               // owns independent tensors and can overlap video again.
+               if(graphNN.Run(1)!=ZtaStatusPending) {
+                  graphNN.Abort();
+                  return 1;
+               }
+               while(!ztaIsJobQueueDone(graphNN.m_queue)) {}
+            }
          }
          if(graphNN.IsRunning()) {
             // The four display tiles can take a whole camera period. Spending
@@ -836,22 +913,30 @@ static int vision(TestCase testcase) {
                return 1;
             }
             if(!graphNN.IsRunning()) {
-#ifdef ZTA_YOLO_PROFILE
+#ifdef ZTA_CNN_PROFILE
                const uint32_t previousMs=lastDetectionMs;
                const bool measured=profile->active;
                if(measured) profile->end();
                ++completed;
 #endif
                lastDetectionMs=TimeGet()-detectionStart;
+               if(classify && !haveTiming) {
+                  const auto &top=classifier.Result(0);
+                  printf("MobileNetV3 top 1  %d  %s  %lu ms\r\n",top.id,top.label,
+                         (unsigned long)lastDetectionMs);
+               }
                haveTiming=true;
+#ifdef ZTA_CNN_PROFILE
+               // Report only after stopping both timers. UART time can
+               // exceed inference time on a 115200 baud console.
+               if(measured)
+                  network.PrintProfile(completed,WEBCAM_WIDTH,WEBCAM_HEIGHT,lastDetectionMs,
+                                       previousMs,crop,classify?-1:detector.Count());
+#endif
+               if(classify) continue;
                const int divisor=testcase==TestCaseAll?2:1;
                const int w=WEBCAM_WIDTH/divisor, h=WEBCAM_HEIGHT/divisor;
                boxCount=detector.Count();
-#ifdef ZTA_YOLO_PROFILE
-               // Print between detections. UART traffic never enters either timer.
-               if(measured)
-                  detector.PrintProfile(completed,WEBCAM_WIDTH,WEBCAM_HEIGHT,lastDetectionMs,previousMs);
-#endif
                for(int i=0;i<boxCount;i++) {
                   const auto &r=detector.Result(i);
                   boxes[i]={(int)(r.x1*(w-1)),(int)(r.y1*(h-1)),
@@ -866,13 +951,16 @@ static int vision(TestCase testcase) {
 }
 
 // Full-screen detection and the tiled view share one YOLO implementation.
-// ZTA_YOLO_FIRST selects the opening view without changing the model contract.
+// Select an opening view at build time or through the PC environment.
 void ztachip_demo() {
    int testcase=TestCaseChatbot;
-#ifdef ZTA_YOLO_FIRST
+#ifdef ZTA_MOBILENET_FIRST
+   testcase=TestCaseClassification;
+#elif defined(ZTA_YOLO_FIRST)
    testcase=TestCaseObjectDetection;
 #elif defined(ZTA_SIM)
-   if(getenv("ZTA_YOLO_FIRST")) testcase=TestCaseObjectDetection;
+   if(getenv("ZTA_MOBILENET_FIRST")) testcase=TestCaseClassification;
+   else if(getenv("ZTA_YOLO_FIRST")) testcase=TestCaseObjectDetection;
 #endif
    int count;
 

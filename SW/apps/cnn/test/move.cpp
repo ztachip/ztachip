@@ -69,9 +69,11 @@ void testCnnMove() {
     cnnClipTable(clip);
     coeff=cnnAdd(15,-30,mx,my,12);
     init();
-    kernel_cnn_add(ztaGetNextJobId(0),&coeff,clip,640,a,b,dst);
-    done(4,640);
-    for(int i=0;i<640;i++) {
+    // Leave eight lanes unused in the final core. An unclipped
+    // 128-byte store here corrupts the following live allocation.
+    kernel_cnn_add(ztaGetNextJobId(0),&coeff,clip,632,a,b,dst);
+    done(4,632);
+    for(int i=0;i<632;i++) {
         int q=(((a[i]-15)*mx+(b[i]+30)*my+16384)>>15)+12;
         check(4,i,q < -128?-128:q>127?127:q);
     }

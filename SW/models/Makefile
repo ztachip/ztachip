@@ -19,6 +19,7 @@ help model-help:
 	@echo 'make tftp MODEL=<folder>|all TFTP_DIR=/path/to/server/root'
 	@echo 'Build defaults to both platforms. Each model documents its own options.'
 	@echo 'Deployment copies generated/<UPPERCASE_FOLDER>.ZUF and skips *_PC.ZUF.'
+	@echo 'Models marked TFTP_ONLY are excluded from embedded firmware.'
 
 # The IDE queries Make so a new model needs no separate registration.
 list-models:

@@ -172,6 +172,8 @@ SIGNAL pcore_sink_counter_r:dp_counters_t(1 downto 0);
 SIGNAL sram_sink_counter_r:dp_counters_t(1 downto 0);
 SIGNAL ddr_sink_counter_r:dp_counter_t;
 SIGNAL sink_pcore_busy_r:STD_LOGIC_VECTOR(1 DOWNTO 0);
+SIGNAL scatter_pending_r, scatter_pending_rr:STD_LOGIC_VECTOR(1 DOWNTO 0):=(others=>'0');
+SIGNAL scatter_pending_rrr:STD_LOGIC_VECTOR(1 DOWNTO 0):=(others=>'0');
 SIGNAL sink_sram_busy_r:STD_LOGIC_VECTOR(1 DOWNTO 0);
 SIGNAL sink_ddr_busy_r:STD_LOGIC;
 SIGNAL pcore_source_busy_r:STD_LOGIC_VECTOR(1 downto 0);
@@ -225,6 +227,34 @@ SIGNAL instruction_valid_r:STD_LOGIC_VECTOR(dp_max_gen_c-1 downto 0);
 SIGNAL instruction_valid_rr:STD_LOGIC_VECTOR(dp_max_gen_c-1 downto 0);
 SIGNAL instruction_r:dp_instruction_t;
 SIGNAL instruction_rr:dp_instruction_t;
+SIGNAL issued_instruction:dp_instruction_t;
+SIGNAL payload_slot_r:std_logic;
+-- Match the registered promote and refill selects in dp_fifo. Let the
+-- implementation replicate this single bit near groups of payload flops.
+attribute max_fanout : integer;
+attribute max_fanout of payload_slot_r : signal is 64;
+
+-- Keep the inputs to dp_gen's vector/stride predecode on the early
+-- register. The remaining loop limits and address bits are only used
+-- by the following stage and can come from the held FIFO word.
+function issued_template(early,held : dp_template_t) return dp_template_t is
+    constant hi : natural := ddr_vector_depth_c-1;
+    variable t : dp_template_t;
+begin
+    t := held;
+    t.burstStride := early.burstStride;
+    t.scatter := early.scatter;
+    t.double_precision := early.double_precision;
+    t.count(hi downto 0) := early.count(hi downto 0);
+    t.bar(hi downto 0) := early.bar(hi downto 0);
+    t.burst_max(hi downto 0) := early.burst_max(hi downto 0);
+    t.stride0(hi downto 0) := early.stride0(hi downto 0);
+    t.stride1(hi downto 0) := early.stride1(hi downto 0);
+    t.stride2(hi downto 0) := early.stride2(hi downto 0);
+    t.stride3(hi downto 0) := early.stride3(hi downto 0);
+    t.stride4(hi downto 0) := early.stride4(hi downto 0);
+    return t;
+end function;
 SIGNAL instruction:dp_instruction_t;
 
 SIGNAL log_status_last_r:STD_LOGIC_VECTOR(2*host_width_c-1 downto 0);
@@ -830,22 +860,25 @@ begin
 end function unpack_fifo;
 
 ---------
---- Function to pack non-transfer DP instructions (dp_opcode_exec_vm_c|dp_opcode_indication_c) to fifo
----------
-
-function pack_generic_fifo(rec_in : dp_instruction_generic_t) return dp_fifo_record_t is  
-variable q_v:dp_fifo_record_t;
-variable padding_v:std_logic_vector(dp_fifo_record_t'length-rec_in.opcode'length-rec_in.condition'length-1-rec_in.param'length-rec_in.parameters'length-1 downto 0);
+-- Transfer words occupy the entire FIFO slot. EXEC, FPU and indication
+-- commands consume only the prefix read by unpack_generic_fifo. Overlay
+-- that prefix on the template wires instead of routing the opcode to
+-- every unused bit to force the padding to zero. The trace tag is separate.
+-- Only a transfer can assert slot_transfer and issue a template to dp_gen.
+function pack_command(transfer : dp_instruction_t;
+                      command : dp_instruction_generic_t) return dp_fifo_record_t is
+    constant width : natural := command.opcode'length + command.condition'length +
+                                1 + command.param'length + command.parameters'length;
+    variable word : dp_fifo_record_t;
 begin
-   padding_v := (others=>'0');
-   q_v := std_logic_vector(rec_in.opcode) & 
-          std_logic_vector(rec_in.condition) &
-          rec_in.vm & 
-          std_logic_vector(rec_in.param) &
-          std_logic_vector(rec_in.parameters) &
-          padding_v;
-   return q_v;
-end function pack_generic_fifo;
+    word := pack_fifo(transfer);
+    if transfer.opcode /= dp_opcode_transfer_c then
+        word(word'high downto word'length-width) :=
+            std_logic_vector(command.opcode) & command.condition & command.vm &
+            command.param & command.parameters;
+    end if;
+    return word;
+end function pack_command;
 
 -------------
 --- Function to unpack non-transfer DP instructions (dp_opcode_exec_vm_c|dp_opcode_indication_c) from fifo
@@ -996,9 +1029,13 @@ fpu_exe_vm_out <= fpu_exe_vm_r;
 indication_avail_out <= not indication_empty;
 task_start_addr_out <= task_start_addr_r;
 task_pending_out <= task_r;
-task2 <= (task_r and task_ready_in and (not pcore_source_busy_r(0)) and (not sink_pcore_busy_r(0))) when task_vm_r='0' 
-         else 
-         (task_r and task_ready_in and (not pcore_source_busy_r(1)) and (not sink_pcore_busy_r(1)));
+-- The existing register-flush status already includes this VM's
+-- reads and writes. Only EXEC needs the additional scatter drain.
+task2 <= task_r and task_ready_in and
+         not condition_vm0_busy_r(dp_condition_register_flush_c) and not scatter_pending_rrr(0)
+         when task_vm_r='0' else
+         task_r and task_ready_in and
+         not condition_vm1_busy_r(dp_condition_register_flush_c) and not scatter_pending_rrr(1);
 task_out <= task2;
 task_vm_out <= task_vm_r;
 task_pcore_out <= task_pcore_r;
@@ -1505,7 +1542,7 @@ match <= '1';
 
 -- Pack instruction to put into FIFO 
 
-payload <= pack_fifo(irec) when irec.opcode=dp_opcode_transfer_c else pack_generic_fifo(irec_generic);
+payload <= pack_command(irec,irec_generic);
 data(payload'range) <= payload;
 gen_tag_addr: if LOG_ENABLED generate
     -- Aligned REG_DP_RUN byte address bits 22:14 and 8:2, sampled
@@ -2161,13 +2198,34 @@ end process;
 instruction <= orec;
 instruction_valid_out <= instruction_valid_rr;
 instruction_out <= instruction_rr;
-pre_instruction_out <= instruction_r;
+pre_instruction_out <= issued_instruction;
+
+-- A valid dp_fifo slot is held through its pop edge. Promotion or
+-- refill happens at the following edge, when instruction_rr captures
+-- the payload. Register the arbitration decision instead of routing
+-- the late bypass decision to both full-width template multiplexers.
+-- The slot can change freely on a bubble. Only valid words are used.
+process(instruction_r,orecs,payload_slot_r)
+    variable selected : dp_instruction_t;
+    variable word : dp_instruction_t;
+begin
+    if payload_slot_r='1' then
+        selected := orecs(1);
+    else
+        selected := orecs(0);
+    end if;
+    word := instruction_r;
+    word.source := issued_template(instruction_r.source,selected.source);
+    word.dest := issued_template(instruction_r.dest,selected.dest);
+    issued_instruction <= word;
+end process;
 
 process(reset_in,clock_in)
 begin
     if reset_in = '0' then
        instruction_valid_r <= (others=>'0');
        instruction_valid_rr <= (others=>'0');
+       payload_slot_r <= '0';
        source_bus_id_r <= (others=>(others=>'0'));
        source_vm_r <= (others=>'0');
        dest_bus_id_r <= (others=>(others=>'0'));
@@ -2191,7 +2249,14 @@ begin
               end if;
            end if;
            instruction_valid_rr <= instruction_valid_r;
-           instruction_rr <= instruction_r;
+           payload_slot_r <= use_slot1;
+           instruction_rr <= issued_instruction;
+           -- synthesis translate_off
+           if instruction_valid_r/="00" then
+               assert issued_instruction=instruction_r
+                   report "DP FIFO changed the selected payload before capture" severity failure;
+           end if;
+           -- synthesis translate_on
            instruction_r <= instruction;
         end if;
     end if;
@@ -2216,6 +2281,9 @@ begin
       sram_sink_counter_r <= (others=>(others=>'0'));
       ddr_sink_counter_r <= (others=>'0');
       sink_pcore_busy_r <= (others=>'0');
+      scatter_pending_r <= (others=>'0');
+      scatter_pending_rr <= (others=>'0');
+      scatter_pending_rrr <= (others=>'0');
       sink_sram_busy_r <= (others=>'0');
       sink_ddr_busy_r <= '0';
       indication_full_r <= '0';
@@ -2264,6 +2332,18 @@ begin
             ddr_sink_busy_r <= '1';
          end if;
 
+         -- Remember any scatter until this VM's outstanding register writes
+         -- have been accepted. A later plain transfer can overlap the scatter.
+         scatter_pending_r <= scatter_pending_r and pcore_sink_busy_r;
+         -- The ordinary busy bit covers the first two clocks after
+         -- issue. The scatter flag stays high through counter equality.
+         -- Delay its falling edge by two clocks using only local flops.
+         -- On Gen1 the final register write is at acceptance + 15.
+         -- The first X1 read moves from +14 to +16, even if the last
+         -- thread wins the first grant. Same-clock X1 reads see old data.
+         scatter_pending_rr <= scatter_pending_r;
+         scatter_pending_rrr <= scatter_pending_rr;
+
          -- Update total number of sink bytes from issues DP transactions
          if instruction_valid_r /= "00" then
             count_v := instruction_r.count;
@@ -2274,9 +2354,15 @@ begin
                if instruction_r.vm='0' then
                   pcore_sink_counter_r(0) <= pcore_sink_counter_r(0)+count_v;
                   pcore_sink_busy_r(0) <= '1';
+                  if instruction_r.dest.scatter='1' then
+                     scatter_pending_r(0) <= '1';
+                  end if;
                else
                   pcore_sink_counter_r(1) <= pcore_sink_counter_r(1)+count_v;
                   pcore_sink_busy_r(1) <= '1';
+                  if instruction_r.dest.scatter='1' then
+                     scatter_pending_r(1) <= '1';
+                  end if;
                end if;
                elsif instruction_r.dest_bus_id=to_unsigned(dp_bus_id_sram_c,dp_bus_id_t'length) then
                   if instruction_r.vm='0' then
