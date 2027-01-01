@@ -32,6 +32,12 @@
 #define _BASE_CONFIG_H_
 
 //--------------------------------------------------------------
+// Main clock in Hz. Match main_clock_c in HW/src/config.vhd.
+//--------------------------------------------------------------
+
+#define MAIN_CLOCK_HZ 100000000
+
+//--------------------------------------------------------------
 // Max number of pcores
 // This must match NUM_PCORE defined in config.vhd
 //    4 for small version

@@ -103,7 +103,7 @@ def check_axi(path, compute):
     payload = 16 * (len(read) + len(write))
     rate = payload * mhz / (1000 * span)
     efficiency = 100 * max(len(read), len(write)) / span
-    print("AXI vector payload   %d bytes   %.2f GB/s at %d MHz" % (payload, rate, mhz))
+    print("AXI vector payload   %d bytes   %.2f GB/s at %.10g MHz" % (payload, rate, mhz))
     print("Vector-add efficiency   %.1f%% of the ideal 2-read, 1-write rate" % efficiency)
     for hart in (0, 1):
         peer = by_hart[1 - hart]

@@ -554,28 +554,24 @@ func=ztamBuildKernelFunc($convolution::exe,np,nt); // Assign function pointer
 
 ## Stream processing
 
-Transfer to/from PCORE memory space can be streamed through a stream processor for processing.
+Build up to four interpolation curves with
+[`ztaBuildSpuBundle`](ztachip_programmer_guide.md#267-void-ztabuildspubundleint-numspuimg).
+Two independent hardware paths use this bundle format.
 
-Stream processor performs lookup/interpolation translation from input values to output values. 
+- For a [PCORE transfer](ztachip_programmer_guide.md#2321-tensor-data-remap),
+  call `ztaInitStream` and put `REMAP(id)` on the PCORE source or destination.
+- For a [vector MAC result](ztachip_programmer_guide.md#254-fpu-result-remapping),
+  have HART 0 call `ztaInitFpuStream` with a word-aligned SCRATCH staging
+  offset. Each lane applies the map and writes one byte per result.
 
-The stream processor lookup/interpolation table is constructed by host as described in [Application Programmer Guide](https://github.com/ztachip/ztachip/blob/master/Documentation/app_programmer_guide.md)
-
-There can be 4 stream programs loaded at same time.
-
-Example:
-```
-> SPU <= (int)MEM(stream,SPU_LOOKUP_SIZE*2)[:];
-
-> PCORE(NP)[0:NP-1].THREAD[0:NT-1].convolution.input[0:7] <= PROC(0) <= DDR(pin)[0:NP*NT*8-1];
-
-> DDR(pout)[0:NP*NT*8-1] <= PROC(1) <= PCORE(NP)[0:NP-1].THREAD[0:NT-1].convolution.output[0:7];
+```c
+> REMAP(0) FPU.V.MAC(N=count,y=(int8 *)q,A=(float *)b,x1=(int32 *)d,x2=(float *)k);
 ```
 
-Example above loads 2 stream programs from DDR memory. The stream programs are lookup/interpolation tables between input and output values.
-
-In the example, as data is being transferred from DDR to PCORE, data is also being processed by stream processor's program #0
-
-And as data is being transferred from PCORE to DDR, data is also being processed by stream processor's program #1
+The example uses an INT32 dot product, FP32 bias and FP32 scale already in
+SCRATCH. Select a literal map ID on each mapped MAC. Omitting the prefix
+uses the ordinary output path. See [how to group four commands in one DP
+launch](ztachip_programmer_guide.md#2541-four-maps-in-one-batch).
 
 ## CALLBACK
 

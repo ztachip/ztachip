@@ -11,11 +11,8 @@ using namespace cnn;
 #ifdef ZTA_CNN_PROFILE
 namespace {
 #ifdef ZTA_SIM
-// SW/sim_pc/base/sim_pc.c scales the SDL counter to 120 MHz.
-constexpr unsigned ticksPerUs=120;
 const char targetName[]="PC";
 #else
-constexpr unsigned ticksPerUs=125; // Gen1 main_clock_c
 // Keep previous Gen1 logs readable. The larger build has twice
 // the MACs per clock, so distinguish it before computing utilization.
 #if NUM_PCORE == 8
@@ -71,10 +68,6 @@ Group group(const Model &m,const Op &o) {
         default: return OtherOp;
     }
 }
-// Use the profile clock for this build. Only Gen1 is timed at 125 MHz.
-unsigned long us(uint64_t ticks) {
-    return (unsigned long)((ticks+ticksPerUs/2)/ticksPerUs);
-}
 // Report tenths of a percent relative to the whole timed frame.
 unsigned share(uint64_t ticks,uint64_t total) {
     return total ? (unsigned)((ticks*1000+total/2)/total) : 0;
@@ -107,12 +100,12 @@ void GraphNodeCNN::PrintProfile(unsigned frame,unsigned width,unsigned height,
     add(OtherOp,CnnProfile::Other);
 
     const char *title=boxes>=0?"YOLO":"CNN";
-    uartLine("\r\n%s PROFILE BEGIN  %s  %u MHz  %dx%d  frame %u",
-             title,targetName,ticksPerUs,Size(),Size(),frame);
+    uartLine("\r\n%s PROFILE BEGIN  %s  %u %s  %dx%d  frame %u",
+             title,targetName,clockRate,clockUnit,Size(),Size(),frame);
     if(boxes>=0) uartLine("  boxes %d",boxes);
     uartLine("\r\n");
     uartLine("Previous %lu ms  Profiled %lu ms  Total %lu us\r\n",
-             (unsigned long)previousMs,(unsigned long)screenMs,us(wall));
+             (unsigned long)previousMs,(unsigned long)screenMs,ticksToUs(wall));
     uartLine("SUMMARY       Ops  Calls     Total_us   Share\r\n");
     unsigned order[Groups];
     for(unsigned g=0;g<Groups;g++) order[g]=g;
@@ -124,7 +117,7 @@ void GraphNodeCNN::PrintProfile(unsigned frame,unsigned width,unsigned height,
         if(!t.layers) continue;
         unsigned pct=share(t.ticks,wall);
         uartLine("%-12s %4u %6u %12lu %5u.%u%%\r\n",names[g],t.layers,t.calls,
-                 us(t.ticks),pct/10,pct%10);
+                 ticksToUs(t.ticks),pct/10,pct%10);
     }
     uartLine("DETAIL  %u model ops  Calls include all slices  Times in us\r\n",(unsigned)m.config.ops);
     uartLine(" ID  Operation  Input -> Output                  Stride Calls    Time_us\r\n");
@@ -132,7 +125,7 @@ void GraphNodeCNN::PrintProfile(unsigned frame,unsigned width,unsigned height,
         if(!s[slot].calls) return;
         const char *st=stride==1?"1":stride==2?"2":"-";
         uartLine("%3s  %-10s %-36s %2s %5u %10lu\r\n",
-                 id,names[type],shape,st,s[slot].calls,us(s[slot].ticks));
+                 id,names[type],shape,st,s[slot].calls,ticksToUs(s[slot].ticks));
     };
     char shape[64];
     const unsigned w=crop?crop:width,h=crop?crop:height;

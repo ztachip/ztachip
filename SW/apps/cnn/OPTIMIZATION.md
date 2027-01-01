@@ -6,6 +6,9 @@ shape, then follow `GraphNodeCNN::Execute` into the dispatcher in
 arithmetic. The matching `.p` source defines work within one PCORE thread.
 Never edit generated `.m.c`, `.m.h` or `.p.img` files.
 
+For the current four-core configuration, see the [100 MHz replay](#four-core-replay-at-100-mhz).
+The earlier 125 MHz measurements record the clock used for each experiment.
+
 ## Packed dense 3×3 on the Gen1 FPU
 
 The 320×320 YOLOv10n graph contains 28 dense 3×3 convolutions. All of
@@ -119,6 +122,48 @@ tensor with only eight tiles.
   3,736,216 clocks (29.890 ms), and the camera input took 4,057,293
   clocks (32.458 ms). These differ by just 20 and 455 clocks from the
   previous firmware.
+
+### Four-core replay at 100 MHz
+
+The Gen1 run used four PCOREs, two FPU lanes, DDR3-800 ×32, strict AXI
+checks and the FPU pipeline assertions. The [simulator](../../../tools/verilator/README.md#main-clock)
+read `main_clock_c` from VHDL. For comparison, the simulator at `c6667a2`
+needed `--soc-mhz 100` to set the same memory timing ratio. Both builds
+ran the same generated ZUFs and inputs.
+
+| Timed interval | Cycles | ms at 100 MHz |
+| --- | ---: | ---: |
+| MobileNetV3-Small, 224×224 planar input through top five | 3,688,002 | 36.880 |
+| MobileNetV3-Small, 640×480 frame with crop, split and resize through top five | 4,009,093 | 40.091 |
+| YOLOv10n, 320×320 planar input through decode, profiled | 31,773,558 | 317.736 |
+
+Use the target timer around the graph. Boot, TFTP, live capture, display
+and output comparisons are outside the interval. Profiling drains each
+detector slice. The 28 dense 3×3 layers accounted for 18,111,208 profile
+cycles across 54 submissions and issued 1,778 mapped MACs. Use the
+[Gen1 attention reference](#cross-checking-the-detector) for the six
+head comparisons. It reproduces the intermediate precision of this
+target. The mathematical reference retains higher precision.
+
+The [trace monitor](../../../tools/verilator/fpu_check.svh) counts a dry
+cycle when the DP has no pending issue. A quiet cycle also requires
+the monitored engines to be idle. Count between pushes inside each
+submission and exclude its completion command.
+
+- On MobileNetV3, all 228 RGB groups per frame issued four FPU commands
+  through one DP entry each. The five submissions for operators 000,
+  006 and 007 used 2,855 pushes per frame with zero dry or quiet cycles
+  in their bodies. Across all 79 operators after packing, the planar
+  run had 440 dry cycles, including 32 quiet cycles before a padded
+  depthwise input transfer (`cnn_dw.m`, tag 9225). The camera run had
+  322 dry and zero quiet cycles in the same interval. Packing and
+  resizing had separate gaps.
+- On YOLOv10n, the 54 dense submissions used 46,153 DP pushes. After
+  the first module transfer, their bodies had 48,188 dry cycles,
+  including 11,553 quiet cycles. All the quiet cycles occurred by the
+  first RGB or tap MAC push of each submission. The following 45,170
+  pushes had 7,491 dry and zero quiet cycles. Work was still in flight
+  during those dry cycles.
 
 ### Reproduce the tensor checks
 

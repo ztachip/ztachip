@@ -251,7 +251,7 @@ TFTP (Trivial File Transfer Protocol) lets the board download model files from y
 
 For the classifier alone, select **mobilenetv3**. The board reads
 `MOBILENETV3.ZUF` over TFTP on entering the MobileNetV3 view after YOLO.
-See the [camera and model walkthrough](../SW/models/mobilenetv3/README.md).
+See the [VisionAI classifier example](visionai_programmer_guide.md#3142-build-the-camera-graph) and the [camera and model walkthrough](../SW/models/mobilenetv3/README.md).
 
 <a id="port-a-model-with-ai"></a>
 
@@ -623,7 +623,7 @@ The **diamond** marks the transfer request. The **light dashes** show the wait u
 <div class="transfer-key"><span>Pending</span><span>Estimated activity</span></div>
 </div>
 
-**Pending = 3,910 − 3,721 = 189 clocks** (1.512 µs at 125 MHz). The **solid bar** estimates activity, including later stalls. **Completion unknown** means the trace cannot confirm when the transfer ended.
+**Pending = 3,910 − 3,721 = 189 clocks** (1.890 µs at 100 MHz, or 1.512 µs at the 125 MHz used for this example). The **solid bar** estimates activity, including later stalls. **Completion unknown** means the trace cannot confirm when the transfer ended.
 
 Hover over the paired **DDR read**. Its first data is estimated four clocks earlier, at 3,906, giving **185 pending clocks**. The waits overlap, so don’t add them. HART 0 can use the bus while HART 1 waits.
 

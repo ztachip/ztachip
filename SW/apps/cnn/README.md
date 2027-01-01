@@ -42,7 +42,13 @@ planes with separate SPU normalization maps. Its single live output is a
 `MOBILENETV3.ZUF` and shows five scores. To run directly on Gen1, use
 `-DZTA_MOBILENET_FIRST` and optionally `-DZTA_CNN_PROFILE`. Both models
 share [profile.cpp](profile.cpp). The old `-DZTA_YOLO_PROFILE` switch
-also enables the shared profiler.
+also enables the shared profiler. The [VisionAI guide](../../../Documentation/visionai_programmer_guide.md#3142-build-the-camera-graph)
+shows the fused and portable input paths. See the [Programmer's Guide](../../../Documentation/ztachip_programmer_guide.md#254-fpu-result-remapping)
+for the difference between the three PCORE input maps and four FPU output maps.
+
+At 100 MHz the [four-core replay](OPTIMIZATION.md#four-core-replay-at-100-mhz)
+took 36.880 ms for a planar image and 40.091 ms including the crop,
+channel split and resize. These timers stop after top-five decoding.
 
 The original [Gen1 camera profile](gen1-224-board.csv) contains all 79 measured
 operations, their shapes and corresponding planar simulation times.
@@ -51,9 +57,9 @@ before comparing a layer, a classifier or the full camera loop.
 
 The four-core [RGB and 16-input pointwise schedule](OPTIMIZATION.md#four-core-rgb-and-short-pointwise-convolutions)
 reduced the camera-input HW-sim replay from 37.44 to 34.09 ms.
-With [FPU maps](OPTIMIZATION.md#fpu-maps-on-gen1) the same frame takes
+With [FPU maps](OPTIMIZATION.md#fpu-maps-on-gen1) the same frame took
 [32.462 ms](../../models/mobilenetv3/DEVELOPMENT.md#four-core-regression-record)
-including the crop, resize and top-five decoding. Measure the initial
+at 125 MHz including the crop, resize and top-five decoding. Measure the initial
 TFTP transfer, live capture and display separately.
 
 The [earlier planar RTL profile](gen1-224-fast-sim.csv) and
@@ -166,23 +172,25 @@ both layouts without a second weight or activation buffer.
 
 - On 3×3 layers with complete 64-channel groups and side 20 at the
   output, or side 10 with stride two, use the packed 4×4 path. B0/B1
-  split each adjacent channel pair. The SPU maps the FPU results as they
+  split each adjacent channel pair. In [cnn_dwp.m](kernels/cnn_dwp.m), the PCORE SPU maps the FPU results as they
   enter PCORE. Rejoin the bytes in PCORE for a full 128-bit store.
 - Other layers assign eight channels per group. Use two pixels per
   thread except for 5×5 stride two, where one pixel keeps the halo
   within the shared register file. The default tile is 8×4 for pairs
   and 4×4 for singles. For 10×10 outputs from a 3×3 or 7×7 filter,
   two stacked 5×3 planes use 15 threads. The 16th repeats a pixel and
-  the store skips it. The SPU maps results on the output store.
+  the store skips it. [cnn_dw.m](kernels/cnn_dw.m) issues
+  `REMAP(0) FPU.V.MAC` and stores the mapped bytes from SCRATCH.
 - On four PCOREs the unpacked path alternates HARTs and uses spare cores
   for other rows on short channel groups. For 3×3 and 5×5 layers whose
   output width divides into sevens but leaves an eight-column tail,
   14 threads cover 7×4, 7×2 or 14×2 tiles. The MAC program exports
-  its own accumulators. A separate shared plane holds the previous tile
-  for SPU writeback. Check the lifetime of the input halo and the two
-  `LATEST` conditions before moving either transfer. See the
-  [four-core measurements and scheduling rules](OPTIMIZATION.md#four-core-depthwise-scheduling)
-  for the timing, register layout and data hazards.
+  its own accumulators. The previous tile stays in SCRATCH until
+  the byte store. It must drain before the following mapped MAC writes
+  that region. The input halo in [cnn_dw.p](kernels/cnn_dw.p) can be
+  replaced after its last MAC. See the
+  [four-core measurements](OPTIMIZATION.md#four-core-depthwise-scheduling)
+  for the earlier PCORE writeback schedule.
 
 Depthwise graph steps cover at most 40 output rows in camera mode. This
 gives one call per layer at 320. The standalone suite also exercises
@@ -204,7 +212,8 @@ make run TARGET=fpga TEST_KERNEL=cnn
 
 Expect `RUN cnn`, one line of attention timing and `PASS` on the UART.
 A mismatch stops in `kernel_failed`. Read `yolo_attention_cycles` from GDB
-for the same 125 MHz cycle count. The timer covers a single 10×10 two-head
+for the raw cycle count. The UART converts it to microseconds with
+`MAIN_CLOCK_HZ` from [config.h](../../base/config.h). The timer covers a single 10×10 two-head
 attention operation, including key transposition and conversion back to INT8.
 
 Build with both `-DZTA_YOLO_FIRST` and `-DZTA_YOLO_PROFILE` for the profiling

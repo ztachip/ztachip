@@ -2,7 +2,7 @@
 
 # ZTACHIP VisionAI Programmer’s Guide
 
-[Graph nodes](#3-graph-nodes) · [Model files](#41-choose-the-model-files) · [Troubleshooting](#45-install-and-verify-models)
+[MobileNetV3](#47-create-and-run-mobilenetv3) · [Graph nodes](#3-graph-nodes) · [Model files](#41-choose-the-model-files) · [Troubleshooting](#45-install-and-verify-models)
 
 **After a fresh checkout, generate the models again.** Use [ZTA Control → Model](GettingStarted.md#model-tab) or [Make](#41-choose-the-model-files). For FPGA, copy the new files to the TFTP folder served at `10.10.10.10`.
 
@@ -38,6 +38,9 @@
   - [3.12 NeuralNet](#312-neuralnet)
   - [3.13 TfliteNn](#313-tflitenn)
   - [3.14 GraphNodeClassification](#314-graphnodeclassification)
+    - [3.14.1 Class interface](#3141-class-interface)
+    - [3.14.2 Build the camera graph](#3142-build-the-camera-graph)
+    - [3.14.3 Where inference runs](#3143-where-inference-runs)
 - [4. Model files](#4-model-files)
   - [4.1 Choose the model files](#41-choose-the-model-files)
   - [4.2 Create a YOLOv10n model](#42-create-a-yolov10n-model)
@@ -45,6 +48,7 @@
   - [4.4 Upgrade existing models](#44-upgrade-existing-models)
   - [4.5 Install and verify models](#45-install-and-verify-models)
   - [4.6 Add a model](#46-add-a-model)
+  - [4.7 Create and run MobileNetV3](#47-create-and-run-mobilenetv3)
 
 </details>
 
@@ -52,7 +56,7 @@
 
 A graph connects camera input, image processing and inference. PC Sim runs the reference kernels on the host. The board runs the accelerated kernels. Both use the same graph and model IDs.
 
-Start with the [YOLOv10n detector](#3114-run-the-detector) or the [MicroPython examples](../micropython/MicropythonUserGuide.md#128-graphnodeobjectdetectioninput).
+Start with the [MobileNetV3 classifier](#47-create-and-run-mobilenetv3), the [YOLOv10n detector](#3114-run-the-detector) or the [MicroPython examples](../micropython/MicropythonUserGuide.md#128-graphnodeobjectdetectioninput).
 
 ## 2. Graph framework
 
@@ -649,7 +653,7 @@ float GetSigma();
 
 | Name | Description |
 | --- | --- |
-| `input` | Planar UINT8 image of shape `[C, H, W]`. |
+| `input` | For `Create`, a planar UINT8 image of shape `[C, H, W]`. For `CreateCropRGB`, an interleaved RGB UINT8 image. |
 | `_sigma` | Standard deviation of the Gaussian filter. The initial value is approximately 0.841. |
 
 #### 3.3.3 Output parameters
@@ -721,20 +725,29 @@ ZtaStatus Create(TENSOR *input1, TENSOR *x_gradient,
 ```cpp
 GraphNodeResize(TENSOR *input, TENSOR *output, int w, int h);
 ZtaStatus Create(TENSOR *input, TENSOR *output, int w, int h);
+bool CreateCropRGB(TENSOR *input, TENSOR *output, int x, int y,
+                   int w, int h, int dw, int dh);
 ```
+
+`CreateCropRGB` takes an interleaved RGB UINT8 frame, a source rectangle
+`(x, y, w, h)` and the destination dimensions `dw` and `dh`. It returns
+`true` when the accelerator can crop, split and resize in one node. On PC Sim
+or for unsupported geometry it returns `false`. Then use
+[GraphNodeColorAndReshape](#32-graphnodecolorandreshape) and planar `Create`
+as in the [classifier example](#3142-build-the-camera-graph).
 
 #### 3.6.2 Input parameters
 
 | Name | Description |
 | --- | --- |
-| `input` | Planar UINT8 image of shape `[C, H, W]`. |
-| `w`, `h` | Positive output width and height in pixels. For a square detector, use its `Size()` for both values. |
+| `input` | For `Create`, a planar UINT8 image of shape `[C, H, W]`. For `CreateCropRGB`, an interleaved RGB UINT8 image. |
+| `w`, `h` | Output dimensions for `Create`. Source rectangle dimensions for `CreateCropRGB`. |
 
 #### 3.6.3 Output parameters
 
 | Name | Description |
 | --- | --- |
-| `output` | Planar UINT8 image of shape `[C, h, w]` with the original object type. `Verify()` checks that the scaling ratio fits the kernel. |
+| `output` | Planar UINT8 image. The shape is `[C, h, w]` for `Create` and `[3, dh, dw]` for `CreateCropRGB`. `Verify()` checks the scaling ratio. |
 
 ### 3.7 GraphNodeVisionEncoder
 
@@ -879,7 +892,7 @@ float GetContrast();
 
 | Name | Description |
 | --- | --- |
-| `input` | Planar UINT8 image of shape `[C, H, W]`. |
+| `input` | For `Create`, a planar UINT8 image of shape `[C, H, W]`. For `CreateCropRGB`, an interleaved RGB UINT8 image. |
 | `_contrast` | Histogram clipping factor. `Verify()` sets it to 2.0. Use zero to disable the correction. |
 
 #### 3.9.3 Output parameters
@@ -891,7 +904,7 @@ float GetContrast();
 
 ### 3.10 GraphNodeCNN
 
-[GraphNodeCNN](../SW/apps/cnn/cnn.h) is the abstract base class for CNN nodes. It validates the graph, maps the weights, allocates the workspace and runs the operators. Use a concrete node such as [GraphNodeYolo](#311-graphnodeyolo) in an application.
+[GraphNodeCNN](../SW/apps/cnn/cnn.h) is the abstract base class for CNN nodes. It validates the graph, maps the weights, allocates the workspace and runs the operators. Use [GraphNodeClassification](#314-graphnodeclassification) for whole-image labels or [GraphNodeYolo](#311-graphnodeyolo) for boxes. Both use the same convolution scheduler.
 
 #### 3.10.1 Class interface
 
@@ -1047,46 +1060,112 @@ ZtaStatus Unload();
 
 ### 3.14 GraphNodeClassification
 
-[GraphNodeClassification](../SW/apps/cnn/classification.h) classifies
-one image with MobileNetV3-Small. The C++ node takes a planar RGB UINT8
-tensor with shape `[3,224,224]`. It normalizes the input while packing it.
-Pass the original bytes without applying a second mean or scale.
+[GraphNodeClassification](../SW/apps/cnn/classification.h) ranks the five most
+likely ImageNet classes for a single crop. The current C++ adapter accepts
+MobileNetV3-Small, width 1.0, with 224 × 224 RGB input. To try the bundled
+camera application first, [generate the model and run the demo](#47-create-and-run-mobilenetv3).
 
-Build with `make -C SW/models/mobilenetv3 check`. The [camera demo](../SW/src/vision_ai.cpp)
-feeds the classifier from a centered crop. Here `frame` is a 640 × 480
-interleaved RGB UINT8 camera tensor. The crop side is 480 × 224 / 256.
-Add the producer of each tensor before its consumer.
+#### 3.14.1 Class interface
 
 ```cpp
-GraphNodeColorAndReshape crop;
-GraphNodeResize resize;
-GraphNodeClassification classifier;
-TENSOR square, input;
-Graph graph;
-if (crop.Create(&frame, &square, TensorObjTypeRGB, TensorFormatSplit,
-                TensorDataTypeUint8, 110, 30, 420, 420) != ZtaStatusOk)
-    return ZtaStatusFail;
-if (resize.Create(&square, &input, 224, 224) != ZtaStatusOk) return ZtaStatusFail;
-if (classifier.Create(&input, "MOBILENETV3") != ZtaStatusOk) return ZtaStatusFail;
-graph.Add(&crop);
-graph.Add(&resize);
-graph.Add(&classifier);
-if (graph.Verify() != ZtaStatusOk) return ZtaStatusFail;
-
-// Repeat for each new camera frame.
-if (graph.Prepare() != ZtaStatusOk) return ZtaStatusFail;
-if (graph.RunUntilCompletion() != ZtaStatusOk) return ZtaStatusFail;
-for (int rank = 0; rank < classifier.TopK; ++rank) {
-    const auto &p = classifier.Result(rank);
-    printf("%d  %s  %d%%\n", p.id, p.label, int(p.score * 100 + 0.5f));
-}
+struct Prediction { int id; float score; const char *label; };
+static constexpr int TopK = 5;
+ZtaStatus Create(TENSOR *input, const char *id = "MOBILENETV3");
+int Size() const;                       // Inherited from GraphNodeCNN
+const Prediction &Result(int rank) const;
 ```
 
-`Result(0)` is the winner. Ranks 0 through 4 return a zero-based class ID,
-a borrowed label string and a probability normalized over all 1,000 classes.
-Copy the label before releasing the model. For live video use the bounded
-`Run(1)` loop in the demo so display work can continue between submissions.
-See the [ONNX conversion and replay instructions](../SW/models/mobilenetv3/README.md).
+| Call | Contract |
+| --- | --- |
+| `Create` | Supply a live input tensor and the model ID without a path or extension. Load once per node. The node validates the `MobileNetV3/classification` identity, `small-1.0` variant, one 1 × 1 × 1000 output and 1,000 labels. |
+| `Size` | Read the required side length after `Create` succeeds. The producer can allocate its output during graph verification. |
+| `Verify` | The input must now be `TensorObjTypeRGB`, `TensorDataTypeUint8`, `TensorFormatSplit` with shape `[3,224,224]`. Pass unnormalized R, G and B planes in that order. |
+| `Result(rank)` | Read ranks 0 through 4 after successful completion. Rank 0 wins. Class IDs are zero-based, and the lower ID wins an equal-logit tie. Scores are probabilities over all 1,000 classes. The five displayed scores need not sum to one. |
+
+The next completed inference replaces the predictions. Labels point into the
+resident model. Copy the label text if it must outlive the classifier.
+
+#### 3.14.2 Build the camera graph
+
+For a 640 × 480 interleaved RGB frame, take seven eighths of the shorter
+side. The resulting 420 × 420 square begins at `(110, 30)`. Center cropping
+preserves the aspect ratio. The FPGA can split the channels during the
+horizontal resize pass, saving the intermediate square. PC Sim uses the
+two-node reference path. Both supply the same planar input to the classifier.
+
+The following C++ example keeps the graph and model alive between frames.
+Call `create(frame)` once with the camera tensor, then call `runFrame()`
+after each new image is available. Keep `frame` alive and its pixels stable
+until the graph finishes. If the application already owns a planar
+224 × 224 RGB tensor, pass it straight to `classifier.Create` and add only
+the classifier to the graph.
+
+```cpp
+#include "apps/cnn/classification.h"
+#include "apps/color/color.h"
+#include "apps/resize/resize.h"
+#include <cstdio>
+
+struct ClassifierView {
+    TENSOR square, input;
+    GraphNodeColorAndReshape crop;
+    GraphNodeResize resize;
+    GraphNodeClassification classifier;
+    Graph graph;
+
+    ZtaStatus create(TENSOR &frame) {
+        if (classifier.Create(&input) != ZtaStatusOk) return ZtaStatusFail;
+        const int side = classifier.Size();
+        if (!resize.CreateCropRGB(&frame, &input, 110, 30, 420, 420, side, side)) {
+            if (crop.Create(&frame, &square, TensorObjTypeRGB, TensorFormatSplit,
+                            TensorDataTypeUint8, 110, 30, 420, 420) != ZtaStatusOk)
+                return ZtaStatusFail;
+            if (resize.Create(&square, &input, side, side) != ZtaStatusOk)
+                return ZtaStatusFail;
+            graph.Add(&crop);
+        }
+        graph.Add(&resize);
+        graph.Add(&classifier);
+        return graph.Verify();
+    }
+
+    ZtaStatus runFrame() {
+        if (graph.Prepare() != ZtaStatusOk) return ZtaStatusFail;
+        if (graph.RunUntilCompletion() != ZtaStatusOk) {
+            graph.Abort();
+            return ZtaStatusFail;
+        }
+        for (int rank = 0; rank < classifier.TopK; ++rank) {
+            const auto &p = classifier.Result(rank);
+            std::printf("%d  %s  %d%%\n", p.id, p.label, int(p.score * 100 + 0.5f));
+        }
+        return ZtaStatusOk;
+    }
+};
+```
+
+For live video, [vision_ai.cpp](../SW/src/vision_ai.cpp) calls `Prepare` once
+per inference and advances the classifier graph with `Run(1)`. A pending
+status lets it service the display between steps. When the camera and
+display share a buffer, the demo waits for the first node's DMA reads to
+finish before drawing over the frame. The direct display path adds one
+capture interval to the preview.
+
+#### 3.14.3 Where inference runs
+
+1. **Pack the pixels.** [channel.m](../SW/apps/cnn/kernels/channel.m) applies
+   three PCORE maps while reading the R, G and B planes. It writes interleaved
+   signed bytes in NHWC order. Applying mean and scale in the application
+   would normalize the image twice.
+2. **Run the graph.** Gen1 executes 79 lowered operations, including
+   depthwise convolutions, channel averaging, gates and the final projection.
+   The RGB stem uses [four FPU maps in one batch](ztachip_programmer_guide.md#2541-four-maps-in-one-batch)
+   for four groups of output channels. The packed YOLOv10n 3×3 path uses
+   one curve per layer. Both paths share the same tensor kernels.
+3. **Decode the logits.** The accelerator returns 1,000 signed INT8 logits.
+   [Decode](../SW/apps/cnn/classification.cpp) ranks them on the host and
+   sums 1,000 exponential lookups for the probability denominator. The node
+   prepares the 256 possible logit differences once during `Create`.
 
 <a id="4-ai-stack"></a>
 <a id="4-ai-models-and-deployment"></a>
@@ -1099,7 +1178,7 @@ Each ZUF contains a model’s settings and weights. The installer prepares the c
 
 | Demo | Folder in `SW/models` | Model ID | PC Sim file | FPGA file |
 | --- | --- | --- | --- | --- |
-| Image classification (C++) | [mobilenetv3](../SW/models/mobilenetv3/README.md) | `MOBILENETV3` | `MOBILENETV3.ZUF` | `MOBILENETV3.ZUF` |
+| Image classification (C++) | [mobilenetv3](#47-create-and-run-mobilenetv3) | `MOBILENETV3` | `MOBILENETV3.ZUF` | `MOBILENETV3.ZUF` |
 | Object detection | [yolov10](#42-create-a-yolov10n-model) | `YOLOV10` | `YOLOV10.ZUF` | `YOLOV10.ZUF` |
 | Text and visual chat | [smolVLM2](#43-create-smolvlm2-models) | `SMOLVLM2` | `SMOLVLM2_PC.ZUF` | `SMOLVLM2.ZUF` |
 
@@ -1167,3 +1246,70 @@ Restart the app after updating the files. If a model is missing or incompatible,
 - Reuse a converter in `SW/models/tools` when possible. For a new converter family, put its Python dependencies in the family’s `requirements.txt`. Use [zuf.py](../tools/zuf/README.md) to store the model name, component, schema, shapes and quantization settings.
 - For a CNN, add a header and source alongside [cnn.h](../SW/apps/cnn/cnn.h). Derive the new class from [GraphNodeCNN](#310-graphnodecnn). Its `Create()` selects the model and its `Decode()` interprets the outputs. Override `Configure()` to validate model-specific requirements and `RunCustom()` for extra operators. Both application builds find the new source automatically.
 - Check the PC output against the source model on the same inputs. Test a wrong identity and invalid layout. Verify accelerated kernels in Verilator before measuring the application on the board.
+
+### 4.7 Create and run MobileNetV3
+
+Open the repository root in VS Code. Under **ZTA Control → Model**, select
+**mobilenetv3**. For the FPGA, enable **Copy to TFTP** and select the root
+folder served by the host at `10.10.10.10`. For PC Sim, leave it unchecked.
+Click **Generate**. The [converter](../SW/models/tools/cnn/mobilenetv3.py)
+downloads the pinned ONNX model and calibration inputs on first use and
+writes `SW/models/mobilenetv3/generated/MOBILENETV3.ZUF`. Both targets use
+this file, including its labels.
+
+The equivalent commands from the repository root are below. Replace the
+example server directory with your own. Skip the last command for PC Sim.
+
+```sh
+make -C SW/models build MODEL=mobilenetv3
+python3 tools/zuf/zuf.py SW/models/mobilenetv3/generated/MOBILENETV3.ZUF --expect MobileNetV3 classification --list
+make -C SW/models tftp MODEL=mobilenetv3 TFTP_DIR="/media/sf_VM/work"
+```
+
+**Run the main demo.** Choose **Bare metal** and use `SW/src/main.cpp`.
+From Multitask, press and release a user button to reach YOLOv10n, then
+press and release again for MobileNetV3. The classifier has its own
+full-screen view. Multitask keeps YOLOv10n in its detection tile. On PC,
+`F1` advances the view and `F2` changes the image.
+
+To start directly on the classifier, choose the commands for your target.
+This path needs only the classifier model.
+
+```sh
+# PC Sim
+ZTA_MOBILENET_FIRST=1 make run TARGET=pc-sim MODE=bare-metal
+
+# FPGA
+make rebuild TARGET=fpga MODE=bare-metal DEBUG=no EXTRA_CFLAGS="-DZTA_MOBILENET_FIRST"
+make run TARGET=fpga MODE=bare-metal DEBUG=no EXTRA_CFLAGS="-DZTA_MOBILENET_FIRST"
+```
+
+**Check the load.** The [TFTP_ONLY marker](../SW/models/mobilenetv3/TFTP_ONLY)
+keeps this model out of the embedded filesystem. On entering the view the
+board probes the ZUF header, then requests the full file into DDR. Two
+requests are normal. Look for `Loading model file MOBILENETV3.ZUF` on the
+115200 baud UART. The first completed frame prints `MobileNetV3 top 1`
+with its class ID, label and elapsed milliseconds. The display shows five
+labels and the latest completed time. Re-enter the view to load a replacement
+file. If generation is missing from the panel, check `make -C SW/models list-models`
+in the same checkout and reopen the Model tab.
+
+**Check results and timing.** Choose the test that matches the question.
+
+| Command or option | What it measures |
+| --- | --- |
+| `make -C SW/models/mobilenetv3 check` | Host classification checks and the board TFTP client against a simulated server. |
+| `make verify TEST_KERNEL=cnn` | Standalone kernel fixtures including the REMAP transitions. No model file or TFTP server is required. |
+| `make -C SW/models/mobilenetv3 replay` | Verilator compares a planar image and an interleaved camera frame against PC results. Test-only input files are linked into the replay ELF because the simulated HAL has no Ethernet. |
+| `-DZTA_CNN_PROFILE` | Append to both FPGA flag strings above. The demo reports the second frame over UART. Press `p` for another sample. Rebuild without profiling for normal operation. |
+
+`cnn_replay_cycles` covers packing through top-five decode. `cnn_camera_cycles`
+also includes the crop, channel split and resize. Convert either count to
+milliseconds using `cycles × 1000 / main_clock_c`. At 100 MHz, 100,000 cycles
+take one millisecond. In the [four-core HW-sim replay](../SW/apps/cnn/OPTIMIZATION.md#four-core-replay-at-100-mhz),
+the two timers read 36.880 ms and 40.091 ms respectively. Both inputs
+selected class 282, tiger cat. Live display timing includes camera service while the
+graph runs. TFTP and the UART report are outside the interval. See the
+[model walkthrough](../SW/models/mobilenetv3/README.md) for per-layer
+profiling and [the kernel notes](../SW/apps/cnn/OPTIMIZATION.md) for earlier
+measurements at 125 MHz.

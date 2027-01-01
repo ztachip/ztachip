@@ -611,7 +611,21 @@ def _profile_config():
     hz = integer("main_clock_c")
     log_bytes = integer("INTERNAL_BUS_LOG2_WIDTH")
     bits = 8 << log_bytes if log_bytes is not None and log_bytes <= 8 else 128
-    return hz or 125000000, "config.vhd" if hz else "assumed", bits
+    if hz:
+        return hz, "config.vhd", bits
+    # A VHDL expression is not a decimal literal. Use the mirrored ZTA
+    # parameter also when a firmware checkout lacks the hardware sources.
+    try:
+        header = (_sw_dir() / "base/config.h").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        header = ""
+    # Require a complete literal. The first number of an expression like
+    # "100 * 1000000" on its own would silently give the wrong units.
+    header = re.sub(r"/\*.*?\*/|//[^\n]*", " ", header, flags=re.S)
+    match = re.search(r"^\s*#\s*define\s+MAIN_CLOCK_HZ\s+([0-9]+)[uUlL]*\s*$", header, re.M)
+    if match and int(match[1]):
+        return int(match[1]), "config.h", bits
+    return 125000000, "assumed", bits
 
 
 def _busy(spans, mask):

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+#include "build/rtl_clock.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -9,7 +10,8 @@
 // Standalone kernel GPIO and serial pins.
 // All simulated time is advanced by Sim::advance, including UART bit timing.
 class Devices {
-    static constexpr unsigned ticks=125000000/115200; // config.vhd and uart.vhd
+    // Match the integer baud divider in uart.vhd, even during DDR sweeps.
+    static constexpr unsigned ticks=ZTA_RTL_CLOCK_HZ/115200;
     std::string dir;
     std::ifstream input;
     std::ofstream output;

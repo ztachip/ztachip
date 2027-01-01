@@ -54,7 +54,16 @@ test-tap:
 build/Vsim_top.mk: $(SV) Makefile fpu_check.svh
 	$(VERILATOR) $(VFLAGS) $(SV) --exe $(abspath sim.cpp) -o zta-sim
 
-$(SIM): build/Vsim_top.mk sim.cpp debug.hpp gdb.hpp ddr.hpp devices.hpp tap.hpp tap_server.hpp
+# Export the elaborated hardware clock for the C++ UART and DDR models.
+# Keep this work library separate from the parallel RTL conversion.
+build/rtl_clock.hpp: $(HW)/src/config.vhd sim_clock.vhd | build
+	mkdir -p build/clock
+	$(GHDL)/ghdl/bin/ghdl -a --std=08 --workdir=build/clock $^
+	$(GHDL)/ghdl/bin/ghdl -r --std=08 --workdir=build/clock sim_clock > $@.tmp
+	mv $@.tmp $@
+
+$(SIM): build/Vsim_top.mk sim.cpp debug.hpp gdb.hpp ddr.hpp devices.hpp tap.hpp tap_server.hpp \
+        build/rtl_clock.hpp ../../SW/base/config.h
 	$(MAKE) -C build -f Vsim_top.mk -j$(JOBS) VM_PARALLEL_BUILDS=1 OPT_FAST=-O1
 
 smoke-elf: build/smoke.elf
@@ -62,7 +71,7 @@ build/smoke.elf: smoke.S | build
 	$(CROSS)gcc -g -march=rv32im -mabi=ilp32 -nostdlib \
 	   -Wl,--section-start=.reset=0,-Ttext=0x4000 -o $@ $<
 
-build/test-ddr: test_ddr.cpp ddr.hpp | build
+build/test-ddr: test_ddr.cpp ddr.hpp build/rtl_clock.hpp | build
 	$(CXX) -std=c++17 -O2 -Wall -Wextra $< -o $@
 
 test: $(SIM) build/test-ddr

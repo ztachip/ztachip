@@ -68,16 +68,10 @@ static BYTE CardType;
 
 static void dly_us (UINT n)	/* Delay n microseconds (avr-gcc -Os) */
 {
-	uint32_t tick;
-	int elapsedTime;
-
-	n = n*120;
-	tick = Time2Get();
-	for(;;) {
-		elapsedTime = (((int)Time2Get()-(int)tick));
-		if(elapsedTime >= n)
-			break;
-	}
+	/* Round up so even a fractional-MHz clock meets the minimum delay. */
+	uint32_t cycles = (uint32_t)(((uint64_t)n * MAIN_CLOCK_HZ + 999999) / 1000000);
+	uint32_t tick = Time2Get();
+	while ((uint32_t)(Time2Get() - tick) < cycles) {}
 }
 
 /*-----------------------------------------------------------------------*/

@@ -466,14 +466,14 @@ void UartWrite(uint8_t byte) { putchar(byte); fflush(stdout); }
 
 // TimeGet and Time2Get replace the APB timer macros in src/soc.h.
 // TimeGet reports elapsed milliseconds. Time2Get converts the SDL counter
-// to the board's 120 MHz units. It cannot predict FPGA execution time.
+// to the configured ZTA clock. It cannot predict FPGA execution time.
 uint32_t TimeGet(void) { return SDL_GetTicks(); }
 
 uint32_t Time2Get(void) {
     // Split whole seconds from the remainder before scaling to limit overflow.
     const uint64_t t = SDL_GetPerformanceCounter();
     const uint64_t hz = SDL_GetPerformanceFrequency();
-    return (uint32_t)((t/hz)*120000000u + (t%hz)*120000000u/hz);
+    return (uint32_t)((t/hz)*MAIN_CLOCK_HZ + (t%hz)*MAIN_CLOCK_HZ/hz);
 }
 
 // ztaAllocSharedMem and ztaFreeSharedMem replace the pair in base/ztalib.c.

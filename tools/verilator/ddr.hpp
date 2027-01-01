@@ -1,5 +1,6 @@
 // DDR3 timing at the memory controller boundary. Time is in DRAM clocks (CK).
 #pragma once
+#include "build/rtl_clock.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -13,7 +14,7 @@ using Time = uint64_t;
 struct Config {
     // GHRD/mig.prj: x16, 3 ns CK, CL5/CWL5, 14 row and 10 column bits.
     unsigned width = 16, period_ps = 3000, mib = 256, cl = 5, cwl = 5;
-    unsigned rfc_ns = 160, refi_ns = 7800, soc_mhz = 125, controller = 3;
+    unsigned rfc_ns = 160, refi_ns = 7800, soc_hz = ZTA_RTL_CLOCK_HZ, controller = 3;
     unsigned rcd_ps = 13500, rp_ps = 13500, ras_ps = 36000, wr_ps = 15000;
     void gen1() {
         width = 32; period_ps = 2500; mib = 1024; cl = 6; cwl = 5; rfc_ns = 260;
@@ -26,13 +27,14 @@ struct Config {
     }
     void check() const {
         if ((width != 16 && width != 32 && width != 64) || mib < 1 || mib > 1024 ||
-            soc_mhz < 1 || soc_mhz > 1000 || cl < 4 || cl > 31 || cwl < 4 || cwl > 31 ||
+            soc_hz < 1000000 || soc_hz > 1000000000 || cl < 4 || cl > 31 || cwl < 4 || cwl > 31 ||
             rfc_ns < 1 || rfc_ns > 2000 || controller > 1000 ||
             refi_ns < 2500 || refi_ns > 100000 || !rcd_ps || !rp_ps || !ras_ps || !wr_ps ||
             std::max({rcd_ps,rp_ps,ras_ps,wr_ps}) > 100000)
             throw std::runtime_error("Invalid DDR geometry, timing or SoC frequency");
     }
     Time limit() const { return Time(mib)<<20; }
+    double soc_mhz() const { return soc_hz / 1000000.0; }
     double mt() const { return 2000000.0 / period_ps; }
 };
 
@@ -46,11 +48,18 @@ class Ddr {
     Time cmd = 0, data_end = 0, column = 0, next_refresh;
     bool last_write = false;
     Time ck(unsigned ps) const { return (ps + cfg.period_ps-1)/cfg.period_ps; }
-    Time from_soc(Time cycle) const {
-        Time divisor = Time(cfg.period_ps)*cfg.soc_mhz;
-        return (cycle*1000000 + divisor-1)/divisor;
+    // Round up to the next edge in either domain. Hz preserves fractional
+    // MHz clocks. Widen before multiplying so long replays cannot wrap.
+    static constexpr Time ps_per_second = 1000000000000ULL;
+    static Time scale(Time t, Time mul, Time div) {
+        return (__uint128_t(t)*mul+div-1)/div;
     }
-    Time to_soc(Time t) const { return (t*cfg.period_ps*cfg.soc_mhz+999999)/1000000; }
+    Time from_soc(Time cycle) const {
+        return scale(cycle,ps_per_second,Time(cfg.period_ps)*cfg.soc_hz);
+    }
+    Time to_soc(Time t) const {
+        return scale(t,Time(cfg.period_ps)*cfg.soc_hz,ps_per_second);
+    }
 
     void refresh(Time now) {
         while (next_refresh <= now) {

@@ -14,7 +14,20 @@ from cnn_format import ADD, AVERAGE, CONCAT, CONV, GATE, POOL, SLICE, UP, read_g
 ATTENTION, VALUE = 7, 8
 
 
-def report(model, log, output, cores=4):
+def replay_clock(log, clock_hz=None):
+    # A log can outlive the checkout that produced it. --soc-mhz changes
+    # only the DDR model, so its AXI banner cannot identify the timer rate.
+    rates = {int(hz) for hz in re.findall(r'^RTL clock (\d+) Hz\s*$', log, re.M)}
+    if clock_hz is not None:
+        rates.add(clock_hz)
+    if not rates:
+        raise ValueError('Older replay log without an RTL clock. Supply --clock-hz in Hz')
+    if len(rates) != 1 or min(rates) <= 0:
+        raise ValueError('Invalid or conflicting RTL clock frequencies')
+    return rates.pop()
+
+
+def report(model, log, output, cores=4, clock_hz=None):
     """Require a complete passing replay. Never average partial or repeated runs."""
     data = model.read_bytes()
     entries = zuf.index_zuf(data)
@@ -32,6 +45,8 @@ def report(model, log, output, cores=4):
             set(samples) != {'Pack', 'Decode', 'Other', *ids}):
         raise ValueError('Need one passing profiled replay and its matching ZUF')
 
+    hz = replay_clock(log, clock_hz)
+
     def shape(index):
         side, channels = tensors[index][:2]
         return f'{side}x{side}x{channels}'
@@ -42,7 +57,7 @@ def report(model, log, output, cores=4):
     # This is effective throughput, not a counter of PCORE busy cycles.
     # Gen1 uses 4 PCOREs x 8 lanes. Interleaved threads fill the
     # pipeline. They do not multiply the issue rate. B0/B1 select
-    # packed bytes in two separate instructions. The clock is 125 MHz.
+    # packed bytes in two separate instructions.
     # Eight cores double available lanes, with the same number of
     # useful products in the fixed graph. Never infer peak from the
     # DDR profile name. Both configurations use the Gen1 timing model.
@@ -54,7 +69,7 @@ def report(model, log, output, cores=4):
     def row(slot, name, geometry='', stride='-', macs=0):
         calls, cycles = samples[slot]
         rows.writerow([slot if slot.isdigit() else '-', name, geometry, stride, calls,
-                       cycles, f'{cycles/125:.3f}', macs or '', f'{macs/cycles:.2f}' if macs else '',
+                       cycles, f'{cycles*1000000/hz:.3f}', macs or '', f'{macs/cycles:.2f}' if macs else '',
                        f'{100*macs/(peak*cycles):.2f}' if macs else ''])
 
     row('Pack', 'Pack', shape(0) + ' planar -> NHWC')
@@ -85,5 +100,7 @@ if __name__ == '__main__':
     parser.add_argument('log', type=Path)
     parser.add_argument('--cores',type=int,choices=(4,8),default=4,
                         help='NUM_PCORE used for this hardware simulation')
+    parser.add_argument('--clock-hz', type=int,
+                        help='RTL main_clock_c in Hz for older logs without a clock line')
     args = parser.parse_args()
-    report(args.model, args.log.read_text(), sys.stdout, args.cores)
+    report(args.model, args.log.read_text(), sys.stdout, args.cores, args.clock_hz)

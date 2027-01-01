@@ -5,6 +5,7 @@ from collections import deque
 import importlib.util
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import gdb
 
@@ -966,6 +967,30 @@ def check_projection(zta):
         zta._target = target
 
 
+def check_profile_clock(zta):
+    # Exercise a firmware-only checkout, then add the hardware mirror.
+    original = zta._sw_dir
+    try:
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            zta._sw_dir = lambda: root / "SW"
+            header = root / "SW/base/config.h"
+            hardware = root / "HW/src/config.vhd"
+            header.parent.mkdir(parents=True)
+            hardware.parent.mkdir(parents=True)
+            assert zta._profile_config() == (125000000, "assumed", 128)
+            header.write_text("#define MAIN_CLOCK_HZ 100 * 1000000\n")
+            assert zta._profile_config()[1] == "assumed"
+            header.write_text("#define MAIN_CLOCK_HZ 62500000u  // 62.5 MHz\n")
+            assert zta._profile_config() == (62500000, "config.h", 128)
+            hardware.write_text("constant main_clock_c:integer:=125_000_000/2;\n")
+            assert zta._profile_config() == (62500000, "config.h", 128)
+            hardware.write_text("constant main_clock_c:integer:=100_000_000;\n")
+            assert zta._profile_config() == (100000000, "config.vhd", 128)
+    finally:
+        zta._sw_dir = original
+
+
 def check_source():
     for command, label, macro in [
             ("zta break vlm.m:760", "vlm.m:760", "ZTA_TRANSFER_760"),
@@ -999,6 +1024,7 @@ gdb.write("ZTACHIP first-write tests passed.\n")
 check_launches(extension)
 check_bus_usage(extension)
 gdb.write("ZTACHIP bus width and usage tests passed.\n")
+check_profile_clock(extension)
 check_profiles(extension)
 check_inspection(extension)
 check_symbols(extension)

@@ -3,9 +3,9 @@
 ## 1. Prerequisites
 To proceed with this document. Please familiar yourself with the software and hardware architecture of ztachip
 
-[ztachip Hardware Architecture](https://github.com/ztachip/ztachip/blob/master/Documentation/HardwareArchitecture.md)
+[ztachip Hardware Architecture](HardwareDesign.md)
 
-[ztachip Software Architecture](https://github.com/ztachip/ztachip/blob/master/Documentation/SoftwareArchitecture.md)
+[ztachip Software Architecture](SoftwareDesign.md)
 
 ## 2. Overview
 
@@ -181,7 +181,7 @@ Global variables can only be set by mcore programs.
 
 Global variables can only be of integer type.
 
-Below is an example of global variables from [conv.p](https://github.com/ztachip/ztachip/blob/master/software/target/apps/nn/kernels/conv.p)
+Below is an example of global variables from [conv.p](../SW/apps/nn/kernels/conv.p)
 ```
 // idx and idx2 are integers with global scope
 _kernel_ void convolution1x1::exe8(_global int idx,_global int idx2) {
@@ -255,11 +255,17 @@ You would normally assigned the result to _VMASK.
 
 ## 5. Examples
 
-[Example of a pcore program implementing convolution operator](https://github.com/ztachip/ztachip/blob/master/software/target/apps/nn/kernels/conv.p)
+For a packed 3×3 convolution, [cnn.p](../SW/apps/cnn/kernels/cnn.p)
+exports each signed sum in two halves. Its partner [cnn.m](../SW/apps/cnn/kernels/cnn.m)
+uses `PACK32` to form INT32 input for [FPU result remapping](ztachip_programmer_guide.md#254-fpu-result-remapping).
+Select the map in the tensor program. The same PCORE loop can feed
+different activation curves.
 
-[Example of a pcore program implementing Canny edge detection](https://github.com/ztachip/ztachip/blob/master/software/target/apps/canny/kernels/canny.p)
+[Example of a pcore program implementing convolution operator](../SW/apps/nn/kernels/conv.p)
 
-[Example of a pcore program implementing image resize](https://github.com/ztachip/ztachip/blob/master/software/target/apps/resize/kernels/resize.p)
+[Example of a pcore program implementing Canny edge detection](../SW/apps/canny/kernels/canny.p)
+
+[Example of a pcore program implementing image resize](../SW/apps/resize/kernels/resize.p)
 
 
 

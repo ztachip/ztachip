@@ -291,6 +291,10 @@ For example, `TEST_KERNEL=simple` defines the C/C++ macros `TEST_KERNEL` and `TE
 
 A kernel function offloads work to the accelerator. Its `.m` source describes RISC-V orchestration, transfers and launches with `>` instructions. Its `.p` partner describes the PCORE computation and local variables. Update both sides when a shape or lane layout changes.
 
+For a mapped convolution, follow the [REMAP example](ztachip_programmer_guide.md#2541-four-maps-in-one-batch).
+Keep the accumulator halves in `.p` and the table upload, `PACK32` order and map IDs in `.m`.
+Check the [map-transition test](../SW/apps/cnn/test/fpu_maps.cpp) and compare the [replay tensors](../SW/apps/cnn/OPTIMIZATION.md#reproduce-the-tensor-checks) after a scheduling change.
+
 The [kernel generator rules](../SW/makefile.kernels) create `.m.c`, `.m.h` and `.p.img` beside the originals. Use `.m.c` to set or interpret source breakpoints and `.m.h` to inspect register writes. Edit the originals. After the first standalone build, an optional expanded listing is available with the same host compiler.
 
 ```bash
@@ -770,7 +774,7 @@ A snapshot waits briefly for activity to settle, then captures the trace even if
 
 **Choose a compatible capture.** The [simple setup](../SW/apps/simple/test/setup.gdb) selects compact capture on supported hardware to preserve the full benchmark. Memory edges between transaction events are omitted. Use `zta profile source`, `zta profile pending` and the AXI CSV there. Summary, overlap, stalls and all reject compact traces. `TAP=manual` still loads the setup file. Use a fresh `resize` or `delta` session to exercise full capture. Clearing the ring does not reset the capture mode.
 
-Most profiles need two timed samples at distinct cycles. The window spans the first to last timed sample. Activity after the last sample is not extrapolated to the breakpoint. Time uses `main_clock_c` from [config.vhd](../HW/src/config.vhd), with 125 MHz as the fallback. Convert cycles to microseconds by multiplying by 1,000,000 and dividing by the clock frequency. Check that frequency against the hardware or simulator settings.
+Most profiles need two timed samples at distinct cycles. The window spans the first to last timed sample. Activity after the last sample is not extrapolated to the breakpoint. GDB reads `main_clock_c` from [config.vhd](../HW/src/config.vhd) or its mirror `MAIN_CLOCK_HZ` from [config.h](../SW/base/config.h). If both are missing, GDB marks the historical 125 MHz assumption. For HW-sim use the [RTL clock in the run log](../tools/verilator/README.md#main-clock). Convert cycles to microseconds by multiplying by 1,000,000 and dividing by the clock frequency. Check that frequency against the hardware or simulator settings.
 
 ### 7.3 Distinguish waiting from data movement
 

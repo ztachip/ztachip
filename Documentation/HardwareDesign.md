@@ -17,6 +17,7 @@
   - [3.1 Interfaces](#31-interfaces)
   - [3.2 Subcomponents](#32-subcomponents)
   - [3.3 Functions](#33-functions)
+  - [3.4 Mapped FPU writeback](#34-mapped-fpu-writeback)
 - [4. ztachip.core](#4-ztachipcore)
   - [4.1 Interfaces](#41-interfaces)
   - [4.2 Subcomponents](#42-subcomponents)
@@ -145,7 +146,8 @@ to DDR external memory can occur at the same time as data transfer from the scra
 
 | Name | Description |
 | --- | --- |
-| [cmd_fifo](../HW/src/util/fifo.vhd) | holds FPU instructions issued from RISCV. Each FPU instruction is associated with a HART context. There are 2 cmd_fifo for each of the HART context. |
+| [cmd_fifo](../HW/src/util/fifow.vhd) | One command FIFO per HART. A single DP launch can release a group of FPU commands. |
+| [lane_map](../HW/src/fpu/falu_vector.vhd) | One dedicated [stream processor](../HW/src/pcore/stream.vhd) per FPU lane. Each stores a copy of the four maps shared by the HARTs. |
 | [B_fifo_i](../HW/src/util/fifo.vhd) | used to store B parameters associated with B+C*X*Y opcode. FPU executions are pipelined with all data input being prefetched and pipelined. |
 | [X_fifo_i](../HW/src/util/fifo.vhd) | used to store X parameters associated with B+C*X*Y opcode. FPU executions are pipelined with all data input being prefetched and pipelined. |
 | [Y_fifo_i](../HW/src/util/fifo.vhd) | used to store Y parameters associated with B+C*X*Y opcode. FPU executions are pipelined with all data input being prefetched and pipelined. |
@@ -171,6 +173,45 @@ FPU operates from SRAM memory space only
 - FPU results must be transferred to PCORE or DDR space from SRAM space by DP instructions
 
 For highest performance, FPU should be used under both HART context. There is 1 FPU hardware instance but it can operate under different HART context. One can use one HART context to transfer data between SRAM and DDR/PCORE while the other HART context is still busy executing FPU instructions. This way, all memory overhead are overlapped with FPU execution.
+
+### 3.4 Mapped FPU writeback
+
+Gen1 has two FPU lanes. Each lane uses its own instance of the same
+interpolator as the PCORE transfer path. The FPU instances have separate
+table RAM from the PCORE instances. The two FPU lanes read different input
+values each cycle and receive the same table writes.
+
+1. **Program the curves.** [ztaInitFpuStream](../SW/apps/main/kernels/main.m)
+   copies the payload to SCRATCH. The [FPU controller](../HW/src/fpu/fpu.vhd)
+   drains older results and registered SCRATCH writes before the first
+   `PROGRAM_SPU` write. The scalar X reader broadcasts one slope and
+   intercept pair per accepted word. The controller holds completion until
+   the final registered table write commits.
+2. **Carry the map ID with the result.** A mapped MAC reuses the existing
+   three-bit result precision field. Its low bit selects mapped writeback
+   and its upper two bits carry the map ID. Normal two- and four-byte
+   precisions are even. The command FIFO needs no extra map field.
+3. **Keep the paths aligned.** In [falu_vector](../HW/src/fpu/falu_vector.vhd)
+   interpolation runs in parallel with the four-stage reduction and bypass
+   path. The delayed tag selects the result for that element, including
+   across stalls and changes of map. Each mapped element advances the store
+   address by one byte. The write mask protects adjacent bytes on short rows.
+
+The compiler encodes [`FPU_EXE_REMAP(id)`](../SW/base/zta.h) in the
+`REG_FPU_EXE` write for each MAC. The controller converts this encoding
+to the precision field as the command enters the FIFO.
+
+| Write data bits | Meaning |
+| --- | --- |
+| 19 | Enable mapped MAC writeback |
+| 18–17 | Map ID from 0 through 3 |
+| 16–1 | Additional repetitions `R` |
+| 0 | Last command in the group |
+
+[The four-command example](ztachip_programmer_guide.md#2541-four-maps-in-one-batch)
+uses four FPU command slots and one DP instruction FIFO entry. The
+[transition test](../SW/apps/cnn/test/fpu_maps.cpp) checks map changes,
+ordinary writes and reprogramming while older work is still in flight.
 
 ## 4. ztachip.core
 

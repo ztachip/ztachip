@@ -6,6 +6,12 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <iomanip>
+#include "../../SW/base/config.h"
+
+#if MAIN_CLOCK_HZ != ZTA_RTL_CLOCK_HZ
+#warning "SW/base/config.h MAIN_CLOCK_HZ differs from HW/src/config.vhd main_clock_c. HW-sim uses the VHDL clock."
+#endif
 
 static std::array<uint32_t,4096> tcm{};
 extern "C" int tcm_word(int i) { return tcm.at(i); }
@@ -176,16 +182,17 @@ int main(int argc,char **argv) try {
         else if (opt=="--trp-ps") cfg.rp_ps=n;
         else if (opt=="--tras-ps") cfg.ras_ps=n;
         else if (opt=="--twr-ps") cfg.wr_ps=n;
-        else if (opt=="--soc-mhz") cfg.soc_mhz=n;
+        else if (opt=="--soc-mhz" && n>=1 && n<=1000) cfg.soc_hz=n*1000000;
         else if (opt=="--controller-cycles") cfg.controller=n;
         else throw std::runtime_error("Invalid option or value "+opt+" "+val);
     }
     if (set_cl) cfg.cl=cl;
     if (set_cwl) cfg.cwl=cwl;
     cfg.check();
+    std::cout<<"RTL clock "<<ZTA_RTL_CLOCK_HZ<<" Hz\n";
     std::cout<<"DDR3 "<<cfg.mt()<<" MT/s x"<<cfg.width<<"  "<<cfg.mib<<" MiB  CL"<<cfg.cl
              <<" CWL"<<cfg.cwl<<"  peak "<<cfg.mt()*cfg.width/8<<" MB/s"
-             <<"  AXI 128-bit "<<cfg.soc_mhz<<" MHz\n";
+             <<"  AXI 128-bit "<<std::setprecision(10)<<cfg.soc_mhz()<<" MHz\n";
     Sim sim(cfg);
     if (repeat && (elf.empty() || port || !sim.devices.enabled()))
         throw std::runtime_error("Use make run with a standalone kernel");
@@ -201,7 +208,7 @@ int main(int argc,char **argv) try {
         std::ofstream settings;
         settings.exceptions(std::ios::failbit | std::ios::badbit);
         settings.open(axi_path + ".json");
-        settings << "{\"soc_mhz\":" << cfg.soc_mhz << ",\"ddr_width\":" << cfg.width
+        settings << "{\"soc_mhz\":" << std::setprecision(10) << cfg.soc_mhz() << ",\"ddr_width\":" << cfg.width
                  << ",\"ddr_mt\":" << cfg.mt() << "}\n";
         settings.close();
         sim.axi_log << "cycle,channel,address,strobe\n";

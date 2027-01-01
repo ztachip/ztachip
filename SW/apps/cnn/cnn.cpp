@@ -560,7 +560,7 @@ void CnnProfile::begin() {
 }
 
 // Use an unsigned delta between adjacent marks. A frame may exceed the
-// 32-bit counter period (34.36 s at 125 MHz). The totals use 64 bits.
+// 32-bit counter period (2^32 / MAIN_CLOCK_HZ seconds). The totals use 64 bits.
 // Attribute elapsed ticks to the completed interval, then restart from the same
 // timestamp.
 void CnnProfile::mark(unsigned slot) {

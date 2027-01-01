@@ -20,7 +20,9 @@ make verify TEST_KERNEL=simple
 ```
 
 For the AXI saturation demonstration, give the simulated memory interface
-more bandwidth. The AXI data channels stay at 128 bits and 125 MHz.
+more bandwidth. The AXI data channels stay at 128 bits and use the
+[configured main clock](../../../../tools/verilator/README.md#main-clock).
+The examples below were measured at 125 MHz.
 
 ```sh
 make verify TEST_KERNEL=simple DDR="--profile gen1 --ddr-mt 1600 --ddr-width 64 --strict-axi"

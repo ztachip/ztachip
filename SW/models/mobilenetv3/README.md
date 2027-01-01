@@ -130,7 +130,7 @@ also accelerates cropping, color splitting, resizing and RGB packing.
 The demo adds top-five classification **after** that ONNX output.
 `GraphNodeClassification::Decode` currently runs on RV32. It ranks
 the signed codes and sums 1,000 table lookups for the probability
-denominator. `Create` computes the 256 exponentials once. The optimized planar Gen1 RTL
+denominator. `Create` computes the 256 exponentials once. The earlier 125 MHz planar Gen1 RTL
 profile assigns 93,996 cycles (0.752 ms) to Decode. Keep the raw logits
 as the interface for checking any future change to this boundary.
 RV32 also manages the model, graph, camera and display.
@@ -181,7 +181,11 @@ offset. Divide by 50176 for the plane and use the remainder for the
 row and column at width 224. All validation is outside the timers.
 `cnn_replay_cycles` measures pack through decode. `cnn_camera_cycles`
 also includes cropping, color splitting and the camera graph's resize
-filter. Divide by 125000 for milliseconds on the Gen1 profile.
+filter. Convert with `cycles × 1000 / main_clock_c` for milliseconds.
+At 100 MHz divide by 100,000. For the earlier 125 MHz results divide by 125,000.
+The [simulator clock](../../../tools/verilator/README.md#main-clock) comes from the RTL configuration.
+See the [100 MHz measurements](../../apps/cnn/OPTIMIZATION.md#four-core-replay-at-100-mhz)
+for both timer scopes and the DP issue gaps.
 The simulator's final `Cycles` line also counts boot, validation and the
 test itself. The ordinary CNN suite needs no downloaded model.
 
@@ -199,6 +203,8 @@ make -C SW/models/mobilenetv3 replay PROFILE=yes >build/mobilenetv3-profile.log 
 python3 SW/models/tools/cnn/rtl_profile.py build/mobilenetv3-replay/model.zuf build/mobilenetv3-profile.log >build/mobilenetv3-profile.csv
 ```
 
+The report uses the `RTL clock` line recorded at simulation time. For an
+older log, supply the matching frequency, for example `--clock-hz 125000000`.
 The IDs are zero-based indices in `graph.operations`. Each row sums
 all slices of that operation. The [optimized profile](../../apps/cnn/gen1-224-fast-sim.csv)
 includes logical convolution MACs, effective MACs per elapsed cycle and

@@ -104,8 +104,8 @@ static Time stream(unsigned width,unsigned rate) {
             if (b.SDRAM_araddr==bytes) b.SDRAM_arvalid=0;
         }
         if (mem.read_bytes==bytes) {
-            double mb=double(bytes)*cfg.soc_mhz/(cycle+1);
-            assert(mb<=std::min(16.0*cfg.soc_mhz,cfg.mt()*width/8));
+            double mb=double(bytes)*cfg.soc_mhz()/(cycle+1);
+            assert(mb<=std::min(16.0*cfg.soc_mhz(),cfg.mt()*width/8));
             assert(mem.ddr.refreshes>0);
             std::cout<<rate<<" MT/s x"<<width<<"  64 KiB sequential read "<<mb<<" MB/s\n";
             return cycle+1;
@@ -114,8 +114,12 @@ static Time stream(unsigned width,unsigned rate) {
     throw std::runtime_error("Stream timed out");
 }
 
-int main() {
-    Ddr d(Config{});
+// Hold the memory timings fixed and check a known refresh edge for
+// each SoC rate. The stream sweep below uses the configured clock.
+static void timing(unsigned soc_hz, Time refresh) {
+    Config cfg;
+    cfg.soc_hz=soc_hz;
+    Ddr d(cfg);
     auto cold=d.burst(0,0,false);
     auto hit=d.burst(100,16,false)-100;
     auto conflict=d.burst(200,16384,false)-200;
@@ -124,15 +128,27 @@ int main() {
     d.burst(300,16384,true);
     auto turn=d.burst(300,16384,false)-300;
     assert(turn>cold && d.turns==2);
-    d.advance(975);
-    assert(d.refreshes==1 && d.burst(975,16384,false)-975>cold);
+    d.advance(refresh-1);
+    assert(d.refreshes==0);
+    d.advance(refresh);
+    assert(d.refreshes==1 && d.burst(refresh,16384,false)-refresh>cold);
     assert(d.misses==2);
+}
+
+int main() {
+    // 7800 ns at each frequency, rounded up to a whole SoC cycle.
+    timing(62500000,488);
+    timing(100000000,780);
+    timing(125000000,975);
     handshakes();
     invalid();
     auto slow=stream(16,400);
     auto x16=stream(16,800);
     auto x32=stream(32,800);
     auto x64=stream(64,1600);
-    assert(slow>x16 && x16>x32 && x64>0);
+    // At low frequencies the 128-bit AXI channel can saturate before
+    // even x16 DDR. More DRAM bandwidth then gives the same throughput.
+    assert(slow>=x16 && x16>=x32 && x64>0);
+    if (Config{}.soc_hz>=100000000) assert(slow>x16 && x16>x32);
     std::cout<<"PASS DDR timing and AXI handshakes\n";
 }

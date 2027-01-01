@@ -131,8 +131,8 @@ static void testAttention() {
     }
     unsigned long ticks=yolo_attention_cycles;
     char msg[96];
-    snprintf(msg,sizeof(msg),"PSA 10x10 2 heads  %lu cycles  %lu us at 125 MHz\r\n",
-             ticks,(ticks+62)/125);
+    snprintf(msg,sizeof(msg),"PSA 10x10 2 heads  %lu cycles  %lu us at %u %s\r\n",
+             ticks,cnn::ticksToUs(ticks),cnn::clockRate,cnn::clockUnit);
     for(const char *p=msg;*p;p++) {
         while(!UartWriteAvailable()) {}
         UartWrite(*p);

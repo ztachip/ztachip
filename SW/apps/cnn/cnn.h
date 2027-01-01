@@ -12,7 +12,19 @@
 struct CnnProfile;
 #endif
 
-namespace cnn { struct Model; struct Op; }
+namespace cnn {
+struct Model;
+struct Op;
+
+// The profile and attention test use the same free-running cycle counter.
+// Convert the total once, with 64-bit arithmetic and nearest-us rounding.
+// Print Hz for clocks that cannot be expressed as a whole number of MHz.
+constexpr unsigned clockRate = MAIN_CLOCK_HZ%1000000 ? MAIN_CLOCK_HZ : MAIN_CLOCK_HZ/1000000;
+constexpr const char *clockUnit = MAIN_CLOCK_HZ%1000000 ? "Hz" : "MHz";
+inline unsigned long ticksToUs(uint64_t ticks) {
+    return (unsigned long)((ticks*1000000ULL+MAIN_CLOCK_HZ/2)/MAIN_CLOCK_HZ);
+}
+}
 
 #ifdef ZTA_VERILATOR
 // Time2Get is stubbed in the standalone HAL. The simulated SoC still

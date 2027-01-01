@@ -6,7 +6,7 @@
 --
 -- 
 -- This file contains tunable parameters for ztachip
--- SW/src/config.h must also be updated to match changes
+-- SW/base/config.h must also be updated to match changes
 -- in hardware configuration parameters
 -- 
 --
@@ -57,7 +57,7 @@ constant min_mem_depth_c:integer:=512;
 constant exmem_data_width_c:integer:=128;
 
 ---------------------------------------------------------------
--- Main clock speed
+-- Main clock in Hz. Match MAIN_CLOCK_HZ in SW/base/config.h.
 ---------------------------------------------------------------
 
 constant main_clock_c:integer:=100000000;

@@ -165,6 +165,32 @@ and bus patterns. Review those adapters when changing the generator or the
 CPU. All translation takes place under `build`. The FPGA RTL, Scala sources
 and existing `tools/ghdl/soc.v` are left alone.
 
+## Main clock
+
+Set the ZTA main clock in Hz in the two matching configuration files.
+
+| Parameter | Gen1 value | Used by |
+| --- | ---: | --- |
+| [`main_clock_c`](../../HW/src/config.vhd) | `100000000` | RTL timer and UART, HW-sim serial pins and default DDR timing ratio |
+| [`MAIN_CLOCK_HZ`](../../SW/base/config.h) | `100000000` | Firmware cycle conversions, CNN profiling and the PC timer scale |
+
+GHDL evaluates `main_clock_c` during the simulator build. Make regenerates
+`build/rtl_clock.hpp` automatically. The C++ build warns if the mirror differs
+and uses the VHDL value. On a clock change update both files, match the
+board clock generator to the hardware setting and rebuild the simulator
+and firmware. The fast clock remains twice the main clock. PC Sim scales
+host elapsed time to the same units and does no cycle-accurate modeling.
+
+```sh
+make -C tools/verilator test test-devices
+```
+
+Check the `RTL clock` line and both `UART 5a 00 a5` results. The DDR banner
+shows the effective AXI frequency separately. A memory timing sweep can
+change this ratio without changing the UART divider or the cycle counter.
+Use the recorded RTL clock for elapsed time, including when reading old
+logs on a checkout configured for a different board.
+
 ## Choose a DDR configuration
 
 The standalone simulator defaults to `ghrd`. Kernel simulation and
@@ -197,7 +223,7 @@ tools/verilator/build/zta-sim --ddr-mt 1600 --ddr-width 64 --verbose
 | `--trcd-ps`, `--trp-ps`, `--tras-ps`, `--twr-ps` | Activate-to-column, precharge, active row and write recovery times. Defaults are 13500, 13500, 36000 and 15000 ps. |
 | `--trefi-ns`, `--trfc-ns` | Refresh interval (7800 ns) and refresh duration. |
 | `--controller-cycles` | Request pipeline delay in SoC clocks, default 3. |
-| `--soc-mhz` | Main clock rate for the memory timing ratio, default 125. The fast clock remains 2×. Firmware constants stay unchanged. |
+| `--soc-mhz` | Override the DDR model’s SoC frequency in whole MHz. Defaults to `main_clock_c`. The hardware timer, UART and firmware keep their configured rates. |
 | `--strict-axi` | Stop at a 4 KiB boundary crossing. By default the model warns and continues. |
 | `--axi-trace FILE` | Write accepted AXI data beats to a CSV file during execution. The vector add test enables this automatically. |
 | `--verbose` | Log AXI addresses, GDB requests and standalone decode PC changes. |
@@ -213,7 +239,7 @@ reads, and snapshots read data at AR acceptance. Each burst is scheduled in
 arrival order. The model has no adaptive MIG scheduling, training, PHY,
 electrical timing, ECC or board calibration.
 
-At 125 MHz the AXI read limit is 16 bytes × 125 MHz = 2.00 GB/s. A wider
+At 100 MHz the AXI read limit is 16 bytes × 100 MHz = 1.60 GB/s. A wider
 memory interface can reduce turnaround and burst costs but cannot exceed
 that read limit. Use `make -C tools/verilator test` for a 64 KiB sequential
 read sweep, timing and backpressure tests and three SoC smoke runs. Run

@@ -2387,18 +2387,16 @@ void kernel_tick()
 // --------------------------------------------------------------------------
 // kernel_tock
 //
-// Wait for accelerator completion and return
-//   ((int)Time2Get()-(int)mytick)/120,
-// using integer division and the existing signed casts. This is timer ticks
-// scaled by 120; interpreting it as microseconds requires a 120 MHz timer.
-// No clock calibration or explicit counter-wrap handling is performed here.
+// Wait for accelerator completion, then return elapsed whole microseconds.
+// Unsigned subtraction handles one wrap of the 32-bit cycle counter.
 // --------------------------------------------------------------------------
 
 uint32_t kernel_tock()
 {
    ztaJobDone(ztaGetNextJobId(MAX_JOB_QUEUE-1)); 
    while(!ztaIsJobQueueDone(MAX_JOB_QUEUE-1));
-   return (((int)Time2Get()-(int)mytick))/120;
+   uint32_t elapsed = Time2Get() - mytick;
+   return (uint32_t)((uint64_t)elapsed * 1000000 / MAIN_CLOCK_HZ);
 }
 
 // Device scratch only. The integer attention kernels defer division

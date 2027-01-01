@@ -12,6 +12,7 @@ from onnx import helper, numpy_helper, TensorProto
 from PIL import Image
 from cnn_format import TENSOR, OP, read_graph, write_graph, zuf
 from onnx_graph import compile_model, lower
+from rtl_profile import replay_clock
 from yolo_format import read as read_yolo
 from yolov10n import network
 
@@ -48,6 +49,16 @@ class CnnTest(unittest.TestCase):
         graph = compile_model(model, 32, [image], plan, ['out'])
         write_graph(cls.path, 'Probe', 'features', *graph)
         cls.data, cls.keys = zuf.read(cls.path, 'Probe', 'features')
+
+    def test_replay_clock(self):
+        # The AXI rate can be overridden independently of the timer.
+        banner = 'AXI 128-bit 125 MHz\n'
+        log = 'RTL clock 100000000 Hz\n' + banner
+        self.assertEqual(replay_clock(log), 100000000)
+        self.assertEqual(replay_clock(banner, 62500000), 62500000)
+        for text, hz in [(banner, None), (log, 125000000), (banner, 0)]:
+            with self.assertRaises(ValueError):
+                replay_clock(text, hz)
 
     def test_independent_graph(self):
         side, outputs, tensors, ops, _ = read_graph(self.data, self.keys)
